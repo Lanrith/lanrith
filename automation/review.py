@@ -55,11 +55,13 @@ def manual_validation_policy(repo, number, policy, *, files=None):
 
 
 def validation_runs(repo, pr, policy, *, get=api, clock=None, manual=False):
-    clock = clock or datetime.datetime.now(datetime.timezone.utc)
     results, pending = [], []
     for path, required_jobs in policy['required_workflows'].items():
         filename = path.rsplit('/', 1)[-1]
         value = get('repos/'+repo+'/actions/workflows/'+filename+'/runs?event=pull_request&head_sha='+pr['head']['sha']+'&per_page=100')
+        # A run can finish during the read or a transient-read retry. Compare
+        # with observation time, while preserving explicit test/audit clocks.
+        observed_at = clock if clock is not None else datetime.datetime.now(datetime.timezone.utc)
         runs = [r for r in value['workflow_runs'] if r['head_sha'] == pr['head']['sha'] and r['event'] == 'pull_request' and
                 r['path'] == path and r.get('head_repository', {}).get('full_name') ==
                 (pr['head']['repo']['full_name'] if manual else repo)]
@@ -69,7 +71,7 @@ def validation_runs(repo, pr, policy, *, get=api, clock=None, manual=False):
             continue
         require(runs, 'Required validation has no run for this source and repository: '+path)
         run = max(runs, key=lambda r: r['id'])
-        require(datetime.timedelta(0) <= clock-timestamp(run['updated_at']) <=
+        require(datetime.timedelta(0) <= observed_at-timestamp(run['updated_at']) <=
                 datetime.timedelta(hours=policy['maximum_validation_age_hours']), 'Validation is stale or future-dated: '+path)
         # GitHub's PR association must identify this PR and the tested head/base pair.
         associations = run.get('pull_requests', [])

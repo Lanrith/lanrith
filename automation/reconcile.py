@@ -6,6 +6,7 @@ import os
 from .common import api, canonical, contents, document, now, pages, require, sha, timestamp
 from .review import ValidationPending, manual_validation_policy, validation_runs
 from .common import MaintenanceError
+from . import archive_recovery
 
 TITLE = 'Security automation reconciliation'
 
@@ -99,8 +100,10 @@ def reconcile(repo, output, *, apply=False):
     pulls = pages('repos/'+repo+'/pulls?state=open&per_page=100')
     require(len(pulls) <= 100, 'Too many open PRs for bounded maintenance reconciliation.')
     subjects = {str(p['number'])+':'+p['head']['sha']+':'+main for p in pulls}
-    attempts = {k: v for k, v in attempts.items() if k in subjects}
-    actions, blockers = [], []
+    attempts = {k: v for k, v in attempts.items() if k in subjects or k.startswith('archive:')}
+    actions, blockers, archives = archive_recovery.decisions(repo, attempts, get=api)
+    attempts = {k: v for k, v in attempts.items() if k in subjects or k in archives}
+    require(len(attempts) <= 1000, 'Recovery reservation history exceeds its bound.')
     for pr in pulls:
         proposed, failed = decision(pr, policy, attempts, main=main)
         for action in proposed:
@@ -129,6 +132,9 @@ def reconcile(repo, output, *, apply=False):
         from .notifications import assign_attention
         assign_attention(repo, issue['number'])
     for action in actions:
+        if action['kind'] == 'archive':
+            archive_recovery.dispatch(repo, action, request=api)
+            continue
         require(api('repos/'+repo+'/commits/main')['sha'] == main,
                 'Protected main advanced before recovery dispatch.')
         current = api('repos/'+repo+'/pulls/'+str(action['pr']))

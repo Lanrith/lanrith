@@ -214,6 +214,8 @@ class ReconciliationTests(unittest.TestCase):
             calls, reads = [], []
             def api(endpoint, **kwargs):
                 calls.append((endpoint, kwargs))
+                if '/actions/runs?' in endpoint:
+                    return {'total_count': 0, 'workflow_runs': []}
                 if endpoint.endswith('/commits/main'):
                     reads.append(True)
                     return {'sha': ('d' if advanced and len(reads) > 1 else 'c')*40}
