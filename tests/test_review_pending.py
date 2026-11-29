@@ -51,6 +51,22 @@ class PendingValidationTests(unittest.TestCase):
     def evaluate(self):
         return review.validation_runs(REPO, self.pr, self.policy, get=self.get, clock=self.clock)
 
+    def test_validation_finishing_during_a_read_is_compared_with_observation_time(self):
+        current = self.clock
+        def get(endpoint):
+            nonlocal current
+            if '/workflows/' in endpoint:
+                current += datetime.timedelta(seconds=30)
+                self.run.update(status='completed',conclusion='success',updated_at=current.isoformat())
+            return self.get(endpoint)
+        class Clock(datetime.datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return current
+        with patch.object(review.datetime,'datetime',Clock):
+            result = review.validation_runs(REPO,self.pr,self.policy,get=get)
+        self.assertEqual(result[0]['conclusion'],'success')
+
     def assert_failure(self):
         with self.assertRaises(MaintenanceError) as caught:
             self.evaluate()

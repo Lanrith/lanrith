@@ -219,6 +219,18 @@ for path in (root/'.github/workflows').glob('*.yml'):
         assert publisher['run'] == 'python3 tools/scripts/publish-release.py', 'Never execute publisher code from the downloaded artifact'
         assert upload['uses'].startswith('actions/upload-artifact@'), path.name
         text = (root/'scripts/publish-release.py').read_text()
-    if path.name in ('archive-evidence.yml', 'publish-release.yml'):
+    if path.name == 'archive-evidence.yml':
+        publisher = value['jobs']['publish']
+        assert publisher['permissions'] == {'contents': 'write'}, path.name
+        checkout = next(s['with'] for s in publisher['steps'] if s.get('uses', '').startswith('actions/checkout@'))
+        assert checkout == {'repository': '${{ job.workflow_repository }}', 'ref': '${{ job.workflow_sha }}',
+                            'path': 'tools', 'persist-credentials': False}, 'Archive writer must execute only reviewed source'
+        assert publisher['steps'][-1]['run'] == 'python3 tools/scripts/archive-evidence.py', path.name
+        attester = value['jobs']['attest']
+        upload = next(s for s in attester['steps'] if s.get('id') == 'upload')
+        assert upload['with']['retention-days'] == 30, 'Retain signed audit envelopes through bounded publication recovery'
+        seal = next(s['run'] for s in attester['steps'] if s.get('name') == 'Check the bounded evidence envelope without executing it')
+        assert "archive-record.json" in seal and "'source_artifact_id'" in seal, 'Seal the complete archive inventory and producer identity'
+    if path.name == 'publish-release.yml':
         assert '--draft' in text and '--draft=false' in text and '--clobber' not in text.replace('# No overwrite or --clobber path is available, including on retries.', ''), path.name
 print('Workflow trust boundaries verified.')

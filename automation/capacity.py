@@ -9,6 +9,7 @@ import tempfile
 import time
 import zipfile
 
+from . import audit_archive
 from .common import api, canonical, contents, digest, document, now, require, run, sha
 
 REPO = 'Lanrith/lanrith'
@@ -143,9 +144,18 @@ def inspect(repo, event, source, *, get=api, read_source=contents, load_report=a
 def verify_archive(plan, tag, source, *, get=api):
     require(re.fullmatch('audit-capacity-plan-'+re.escape(os.environ['GITHUB_RUN_ID'])+r'-[1-9][0-9]*', tag or ''), 'Retry archive belongs to another controller run.')
     archived = get(f'repos/{REPO}/releases/tags/{tag}')
-    require(archived.get('immutable') is True and not archived['draft'] and archived['target_commitish'] == source and
+    require(archived.get('immutable') is True and not archived['draft'] and
             any(a['name'] == 'capacity-record.json' and a['digest'] == 'sha256:'+digest(canonical(plan)) for a in archived['assets']),
             'Exact retry intent is not durably archived.')
+    if any(a['name'] == audit_archive.MANIFEST for a in archived['assets']):
+        attempt = int(tag.rsplit('-', 1)[1])
+        require(audit_archive.verified(REPO, int(os.environ['GITHUB_RUN_ID']),
+                {'head_sha': source, 'run_attempt': attempt}, 'capacity-plan', attempt, get=get) == tag,
+                'Retry archive lacks authenticated original-source provenance.')
+    else:
+        # Older archives predate the signed inventory and used the source as
+        # their tag anchor. Both formats still verify the exact intent below.
+        require(archived['target_commitish'] == source, 'Legacy retry archive identifies another source.')
     with tempfile.TemporaryDirectory(prefix='capacity-intent.') as temporary:
         directory = Path(temporary)
         run('gh', 'release', 'download', tag, '--repo', REPO, '--pattern', 'capacity-record.json',

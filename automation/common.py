@@ -10,6 +10,7 @@ from pathlib import Path, PurePosixPath
 import re
 import subprocess
 import tarfile
+import time
 import urllib.parse
 import urllib.request
 
@@ -83,6 +84,19 @@ def run(*arguments, **kwargs):
                           timeout=kwargs.pop('timeout', 120), **kwargs)
 
 
+def transient_api_error(error):
+    """Only transport failures and explicitly temporary HTTP responses are retriable."""
+    raw = error if isinstance(error, bytes) else str(error).encode()
+    if re.search(rb'HTTP (?:408|429|500|502|503|504)\b', raw):
+        return True
+    if re.search(rb'HTTP [0-9]{3}\b', raw):
+        return False
+    return any(item in raw.lower() for item in (
+        b'i/o timeout', b'context deadline exceeded', b'tls handshake timeout',
+        b'connection reset by peer', b'temporary failure in name resolution',
+        b'unexpected eof', b'connection timed out', b'api operation timed out'))
+
+
 def api(endpoint, *, method='GET', payload=None, paginate=False, missing_ok=False):
     require((endpoint.startswith(('repos/', 'orgs/', 'users/', 'app/')) or
              endpoint == 'graphql' and method == 'POST') and
@@ -92,10 +106,23 @@ def api(endpoint, *, method='GET', payload=None, paginate=False, missing_ok=Fals
         command += ['--paginate', '--slurp']
     if payload is not None:
         command += ['--input', '-']
-    result = subprocess.run(command, input=canonical(payload) if payload is not None else None,
-                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=180, check=False)
+    attempts = 3 if method == 'GET' and payload is None else 1
+    for attempt in range(attempts):
+        try:
+            # Retry the entire read, including pagination. Partial output from
+            # a failed request must never become an inventory or authorization.
+            result = subprocess.run(command, input=canonical(payload) if payload is not None else None,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=180, check=False)
+        except subprocess.TimeoutExpired:
+            if attempt+1 == attempts:
+                raise MaintenanceError('GitHub API operation timed out: '+method+' '+endpoint) from None
+        else:
+            if result.returncode == 0 or not transient_api_error(result.stderr) or attempt+1 == attempts:
+                break
+        time.sleep((1, 3)[attempt])
     if result.returncode and missing_ok and method == 'GET' and re.fullmatch(
-            r'repos/Lanrith/(?:lanrith|discovery-bridge|router-policy-agent)/actions/artifacts/[0-9]+', endpoint) and \
+            r'repos/Lanrith/(?:lanrith|discovery-bridge|router-policy-agent)/(?:actions/artifacts/[0-9]+|'
+            r'releases/tags/audit-[a-z-]+-[0-9]+-[0-9]+)', endpoint) and \
             b'HTTP 404' in result.stderr:
         return None
     require(result.returncode == 0, 'GitHub API operation failed: '+method+' '+endpoint+

@@ -255,6 +255,26 @@ class CapacityArchiveTests(CapacityFixture, unittest.TestCase):
         self.assertEqual(verify[verify.index('--signer-digest')+1],SOURCE)
         self.assertIn('--deny-self-hosted-runners',verify)
 
+    def test_main_storage_anchor_requires_signed_original_source_and_exact_intent(self):
+        plan=self.inspect()
+        self.archive.update(target_commitish='main',assets=[
+            {'name':'capacity-record.json','digest':'sha256:'+digest(canonical(plan))},
+            {'name':'archive-record.json','digest':'sha256:'+'c'*64}])
+        tag='audit-capacity-plan-100-1'
+        def command(*args,**kwargs):
+            if args[:3]==('gh','release','download'):
+                folder=Path(args[args.index('--dir')+1])
+                (folder/'capacity-record.json').write_bytes(canonical(plan))
+                (folder/'evidence.intoto.jsonl').write_text('bundle fixture')
+            return SimpleNamespace(stdout=b'')
+        with patch.dict(os.environ,{'GITHUB_RUN_ID':'100'}),patch.object(capacity,'run',side_effect=command), \
+                patch.object(capacity.audit_archive,'verified',return_value=tag) as verified:
+            self.assertEqual(capacity.verify_archive(plan,tag,SOURCE,get=self.get),self.archive['html_url'])
+            verified.assert_called_once_with(REPO,100,{'head_sha':SOURCE,'run_attempt':1},'capacity-plan',1,get=self.get)
+        with patch.dict(os.environ,{'GITHUB_RUN_ID':'100'}), \
+                patch.object(capacity.audit_archive,'verified',return_value=None),self.assertRaises(MaintenanceError):
+            capacity.verify_archive(plan,tag,SOURCE,get=self.get)
+
 
 class CapacityEnvelopeTests(unittest.TestCase):
     def test_only_one_small_regular_json_report_can_be_read(self):
@@ -283,6 +303,7 @@ class CapacityCleanupTests(unittest.TestCase):
             if kwargs.get('paginate'):return [{'artifacts':artifacts}]
             return {'name':'Recover insufficient runner capacity','status':'in_progress' if endpoint.endswith('/5') else 'completed',
                     'updated_at':(clock-datetime.timedelta(hours=3)).isoformat()}
-        result=cleanup.plan(REPO,get=get,clock=clock)
+        with patch.object(cleanup.audit_archive,'verified',return_value='authenticated-archive'):
+            result=cleanup.plan(REPO,get=get,clock=clock)
         self.assertEqual([a['id'] for a in result['artifacts']],[1,2,3,4])
         self.assertEqual(result['bytes'],4096)

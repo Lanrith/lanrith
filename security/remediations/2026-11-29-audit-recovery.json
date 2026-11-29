@@ -1,0 +1,42 @@
+{
+  "schema": 1,
+  "kind": "audit-publication-and-api-recovery",
+  "requires_human": true,
+  "reason": "A transient GitHub connection timeout aborted artifact cleanup. Separately, archive publication failed after protected main advanced past the original workflow source, and subsequent cleanup deleted the unarchived evidence.",
+  "cleanup_timeout_run": "https://github.com/Lanrith/lanrith/actions/runs/46230563065",
+  "archive_failure_run": "https://github.com/Lanrith/lanrith/actions/runs/46003925865",
+  "changes": [
+    "Retry read-only GitHub API calls at most three times for temporary transport errors and explicit temporary HTTP statuses; discard partial paginated responses and never blindly retry mutations.",
+    "Anchor maintenance archive tags on protected main while signing the original source commit, run, attempt, artifact identity and complete file inventory. Production release source binding is unchanged.",
+    "Resume incomplete draft archives by verifying all existing digests and uploading only missing assets. Published archives must be complete and immutable; conflicting assets are never replaced.",
+    "Retain the signed recovery envelope for 30 days. Reconciliation reserves and dispatches only the failed publisher job, at most three total run attempts, with explicit blockers for missing evidence or other failures.",
+    "Require an authenticated complete immutable archive before actively deleting audit handoffs, both during planning and immediately before deletion. Normal large build handoff cleanup remains bounded by its existing grace period and active-run protection."
+  ],
+  "historical_gap": {
+    "status": "original-evidence-unrecoverable",
+    "run_id": 46003925865,
+    "run_attempt": 1,
+    "source_commit": "2b9108fbdc309c8e226d771162d0149e5c8a6a8f",
+    "missing_archive": "audit-decision-46003925865-1",
+    "deleted_artifacts": [
+      {"id": 15200690495, "name": "attested-maintenance-decision-1", "size_in_bytes": 7803},
+      {"id": 15200585485, "name": "security-admission-decision", "size_in_bytes": 1150},
+      {"id": 15198819274, "name": "security-decision", "size_in_bytes": 610}
+    ],
+    "authenticated_deletion_plan": "https://github.com/Lanrith/lanrith/releases/tag/audit-cleanup-46027808156-1",
+    "deletion_plan_sha256": "38fbf3415e91a26ac53292e773fb65f7a749b82a17f896d4181a07b8e9584b3f",
+    "authenticated_deletion_result": "https://github.com/Lanrith/lanrith/releases/tag/audit-cleanup-result-46027808156-1",
+    "deletion_result_sha256": "8616845418e4ef3446f67bfb94d09c0e54480966932f966a2dee672d61bf620e",
+    "surviving_approval_and_validation": "https://github.com/Lanrith/lanrith/pull/115",
+    "approved_head": "ede3206dc74d35a97e5a7e199dbad57761b15edc",
+    "surviving_immutable_release": "https://github.com/Lanrith/lanrith/releases/tag/v0.1.37",
+    "limitation": "This record documents the loss using surviving independent records. It neither reconstructs the original decision nor grants approval or an audit receipt."
+  },
+  "other_historical_failures": [
+    {"run": "https://github.com/Lanrith/lanrith/actions/runs/45808034664", "source_commit": "ec7481231b31f7f0f98cfcad5d267b4e6fbf17f4", "finding": "Decision publisher failed; no original artifacts remain available. This is an evidence gap, not a recovered archive."},
+    {"run": "https://github.com/Lanrith/lanrith/actions/runs/45651452617", "source_commit": "119d1c8b69b49bb7dd1e23844fbdab87914a2fe8", "finding": "Decision publisher failed; no original artifacts remain available. This is an evidence gap, not a recovered archive."},
+    {"run": "https://github.com/Lanrith/lanrith/actions/runs/45808034545", "source_commit": "ec7481231b31f7f0f98cfcad5d267b4e6fbf17f4", "finding": "Cleanup application and its result publisher both failed; no original artifacts remain available. Automatic publication-only recovery is ineligible."}
+  ],
+  "validation": "Regression coverage exercises transient reads, interrupted publication, conflicting and mutable archives, exact source and invocation binding, forged manifests, capacity retry intent, deletion rechecks and recovery budgets. A live read-only inventory found no recoverable failed publishers across the three maintenance repositories, and root cleanup had no eligible artifacts. Full hosted checks and package qualification are required on the final PR head.",
+  "approval": "Independent human approval of the final head after successful builds, followed by normal protected merge and qualified immutable release. This record grants no approval."
+}

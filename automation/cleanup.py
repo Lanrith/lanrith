@@ -4,7 +4,7 @@ import datetime
 import re
 
 from .common import api, canonical, digest, now, repository, require, timestamp
-from . import cache_cleanup
+from . import audit_archive, cache_cleanup
 
 
 TEMPORARY = re.compile(r'^(?:unsigned-package-(?:qualification|stage)|qualified-base|attested-base|package-stage|'
@@ -52,6 +52,7 @@ def plan(repo, *, get=api, clock=None):
             if eligible:
                 retained = [max(eligible,key=lambda a:a['id'])]
     retained_ids = {a['id'] for a in retained}
+    audit_checks, retained_audits = {}, []
     for artifact,run_id,run in candidates:
         # Active consumers and the short retry window are always protected.
         if artifact['id'] in retained_ids:
@@ -59,12 +60,25 @@ def plan(repo, *, get=api, clock=None):
         if run['status'] != 'completed' or run['name'] not in WORKFLOWS or \
                 clock-timestamp(run['updated_at']) < datetime.timedelta(hours=2):
             continue
+        protected = audit_archive.protected_topic(artifact['name'])
+        if protected:
+            topic, attempt = protected
+            source_id = None if attempt is not None else artifact['id']
+            key = run_id, topic, attempt, source_id
+            if key not in audit_checks:
+                audit_checks[key] = audit_archive.verified(repo, run_id, run, topic, attempt,
+                                                          get=get, artifact_id=source_id)
+            if not audit_checks[key]:
+                retained_audits.append({'id': artifact['id'], 'name': artifact['name'], 'run_id': run_id,
+                    'size_in_bytes': artifact['size_in_bytes'], 'reason': 'No authenticated complete immutable audit archive.'})
+                continue
         result.append({'id': artifact['id'], 'name': artifact['name'], 'size_in_bytes': artifact['size_in_bytes'],
                        'run_id': run_id, 'completed_at': run['updated_at']})
     return {'schema': 1, 'kind': 'temporary-artifact-cleanup', 'repository': repo, 'created_at': clock.isoformat(),
             'reason': 'Completed workflow handoffs and duplicate build outputs; durable release assets are excluded.',
             'bytes': sum(a['size_in_bytes'] for a in result), 'artifacts': result,
             'build_caches': cache_cleanup.plan(repo, get=get, clock=clock),
+            'retained_audit_artifacts': retained_audits,
             'retained_retry_artifacts': [{'id':a['id'],'name':a['name'],'run_id':a['workflow_run']['id'],
                 'size_in_bytes':a['size_in_bytes'],'reason':'Latest failed release final attested bundle; maximum one day.'}
                 for a in retained]}
@@ -80,12 +94,22 @@ def execute(record, *, progress=None):
         if progress:
             progress(result)
     save()
+    audit_checks = {}
     try:
         for artifact in record['artifacts']:
             require(TEMPORARY.fullmatch(artifact['name']), 'Cleanup record contains a durable or unknown artifact.')
             current = api('repos/'+record['repository']+'/actions/runs/'+str(artifact['run_id']))
             require(current['status'] == 'completed' and current['name'] in WORKFLOWS and
                     current['updated_at'] == artifact['completed_at'], 'A workflow changed after cleanup planning.')
+            protected = audit_archive.protected_topic(artifact['name'])
+            if protected:
+                topic, attempt = protected
+                source_id = None if attempt is not None else artifact['id']
+                key = artifact['run_id'], topic, attempt, source_id
+                if key not in audit_checks:
+                    audit_checks[key] = audit_archive.verified(record['repository'], artifact['run_id'], current,
+                                                               topic, attempt, get=api, artifact_id=source_id)
+                require(audit_checks[key], 'Audit evidence has no authenticated immutable archive; deletion refused.')
             actual = api('repos/'+record['repository']+'/actions/artifacts/'+str(artifact['id']), missing_ok=True)
             if actual is None:
                 # GitHub may expire an artifact between planning and deletion.
