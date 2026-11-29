@@ -20,7 +20,8 @@ def decisions(repo, reservations, *, get=api, clock=None):
     query = urllib.parse.urlencode({'branch': 'main', 'status': 'failure', 'per_page': 100,
                                    'created': '>='+(clock-datetime.timedelta(days=7)).isoformat()})
     response = get('repos/'+repo+'/actions/runs?'+query)
-    require(response['total_count'] <= 100, 'Failed-run recovery inventory exceeds its bound.')
+    require(response['total_count'] == len(response['workflow_runs']) <= 100,
+            'Failed-run recovery inventory is incomplete or exceeds its bound.')
     actions, blockers, subjects = [], [], set()
     for producer in response['workflow_runs']:
         path = producer['path']
@@ -33,7 +34,8 @@ def decisions(repo, reservations, *, get=api, clock=None):
             continue
         run_id, attempt = producer['id'], producer['run_attempt']
         jobs = get('repos/'+repo+'/actions/runs/'+str(run_id)+'/jobs?filter=latest&per_page=100')
-        require(jobs['total_count'] <= 100, 'Archive recovery job inventory exceeds its bound.')
+        require(jobs['total_count'] == len(jobs['jobs']) <= 100,
+                'Archive recovery job inventory is incomplete or exceeds its bound.')
         failed = [j for j in jobs['jobs'] if j['conclusion'] == 'failure']
         publishers = []
         for job in failed:
@@ -46,7 +48,8 @@ def decisions(repo, reservations, *, get=api, clock=None):
             blockers.append('Run '+str(run_id)+': archive recovery also has non-publication failures; human repair required.')
             continue
         artifacts = get('repos/'+repo+'/actions/runs/'+str(run_id)+'/artifacts?per_page=100')
-        require(artifacts['total_count'] <= 100, 'Archive recovery artifact inventory exceeds its bound.')
+        require(artifacts['total_count'] == len(artifacts['artifacts']) <= 100,
+                'Archive recovery artifact inventory is incomplete or exceeds its bound.')
         for job, topic in publishers:
             subject = 'archive:'+str(run_id)+':'+str(attempt)+':'+str(job['id'])
             subjects.add(subject)

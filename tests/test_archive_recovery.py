@@ -68,6 +68,17 @@ class ArchiveRecoveryTests(unittest.TestCase):
         self.run['event'] = 'pull_request_target'
         self.assertEqual(self.decisions()[0], [])
 
+    def test_partial_inventories_cannot_hide_other_failures_or_missing_evidence(self):
+        for target in ('/runs?', '/jobs?', '/artifacts?'):
+            def incomplete(endpoint,**kwargs):
+                result=copy.deepcopy(self.get(endpoint,**kwargs))
+                if target in endpoint:
+                    result['total_count']+=1
+                return result
+            with self.subTest(target=target),self.assertRaises(MaintenanceError):
+                recovery.decisions('Lanrith/lanrith',{},get=incomplete,clock=self.clock)
+        self.assertEqual(self.writes,[])
+
     def test_changed_attempt_or_job_cannot_be_dispatched(self):
         action = copy.deepcopy(self.decisions()[0][0])
         self.run['run_attempt'] = 2
