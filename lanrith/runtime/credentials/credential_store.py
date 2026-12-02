@@ -18,11 +18,11 @@ from pathlib import Path, PurePosixPath
 
 from lanrith.contracts.credentials import extension_credential_values as scoped
 from lanrith.contracts.credentials.credential_values import FORMAT_UNITS, validate, validate_catalog
+from lanrith.contracts.release.image_contract import installed_identity
 from lanrith.contracts.release.release import canonical, require, unique
 from lanrith.runtime.credentials import activation
 from lanrith.runtime.policy import policy_runtime
 from lanrith.runtime.snmp import service
-from lanrith.runtime.update import image_operation
 
 PRIVATE_FILE_MODE = 0o600
 MAX_ENCODED_CREDENTIAL_LENGTH = 8192
@@ -111,7 +111,7 @@ class Store:
             self.validate_value, self.decoded = scoped.validate, scoped.decoded
             self.descriptor = lambda item: scoped.descriptor(extension, item)
             self.value_limit, control = scoped.VALUE_LIMIT, scoped.control_path(extension)
-        self.identity = image_operation.identity(installed)
+        self.identity = installed_identity(installed)
         self.catalog = self.validate_catalog(
             json.loads(canonical(catalog), object_pairs_hook=unique)
         )
@@ -391,7 +391,7 @@ class Store:
             'Pending credential transaction differs.',
         )
 
-        image_operation.identity(value['identity'])
+        installed_identity(value['identity'])
         self.validate_catalog(value['catalog'])
         require(
             value['catalog_sha256'] == digest(canonical(value['catalog']))

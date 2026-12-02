@@ -127,6 +127,7 @@ def qualify(
             '--pull=never',
             '--network',
             'none',
+            '--sysctl=net.ipv4.ip_forward=1',
             '--cap-add=NET_ADMIN',
             '--cap-add=SYS_ADMIN',
             '--cap-add=NET_RAW',
