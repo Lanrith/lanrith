@@ -143,7 +143,7 @@ class UpdatePlanTests(unittest.TestCase):
                     patch.object(update, 'geometry', return_value=[]),
                     patch.object(update, 'upload_limits', return_value=dict.fromkeys(files, 4096)),
                     patch.object(
-                        update.shutil, 'disk_usage', return_value=SimpleNamespace(free=1024**3)
+                        staging.shutil, 'disk_usage', return_value=SimpleNamespace(free=1024**3)
                     ),
                     patch.object(staging, 'authenticated_manifest', return_value=manifest),
                     patch.object(staging, 'verify', return_value=manifest),
