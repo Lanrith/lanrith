@@ -1,9 +1,8 @@
 """The actual workflow seals original evidence before immutable publication."""
 
-import contextlib
 import json
-import os
-import runpy
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -28,31 +27,38 @@ class AuditPublicationTests(unittest.TestCase):
         step = next(s for s in workflow['jobs']['attest']['steps'] if s.get('run'))
         cls.program = step['run'].split("python3 - <<'PY'\n", 1)[1].rsplit('\nPY', 1)[0]
 
-    def execute(
-        self, *, immutable: bool = True, wrong_bytes: bool = False, forged_manifest: bool = False
-    ) -> None:
+    def seal(self, workspace: Path) -> subprocess.CompletedProcess[str]:
+        """Run the reviewed sealing step with only the workflow's declared inputs."""
+        return subprocess.run(
+            [sys.executable, '-I', '-S', '-'],
+            cwd=workspace,
+            env={
+                'GITHUB_REPOSITORY': 'Lanrith/lanrith',
+                'ARCHIVE_TOPIC': 'cleanup',
+                'GITHUB_SHA': SOURCE,
+                'GITHUB_RUN_ID': '123',
+                'GITHUB_RUN_ATTEMPT': '1',
+                'SOURCE_ARTIFACT_ID': '456',
+            },
+            input=self.program,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+
+    def execute(self, *, immutable: bool = True, wrong_bytes: bool = False) -> None:
         """Seal the fixture with the workflow program and verify the published assets."""
-        with tempfile.TemporaryDirectory() as temporary, contextlib.chdir(temporary):
-            root = Path('evidence')
+        with tempfile.TemporaryDirectory() as temporary:
+            workspace = Path(temporary)
+            root = workspace / 'evidence'
             root.mkdir()
             raw = b'{"schema":1,"kind":"temporary-artifact-cleanup"}\n'
             (root / 'cleanup-record.json').write_bytes(raw)
-            if forged_manifest:
-                (root / 'archive-record.json').write_text('{"schema":1}')
-            with patch.dict(
-                os.environ,
-                {
-                    'GITHUB_REPOSITORY': 'Lanrith/lanrith',
-                    'ARCHIVE_TOPIC': 'cleanup',
-                    'GITHUB_SHA': SOURCE,
-                    'GITHUB_RUN_ID': '123',
-                    'GITHUB_RUN_ATTEMPT': '1',
-                    'SOURCE_ARTIFACT_ID': '456',
-                },
-            ):
-                script = Path('seal.py')
-                script.write_text(self.program)
-                runpy.run_path(str(script), run_name='__main__')
+
+            result = self.seal(workspace)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
             record = json.loads((root / 'archive-record.json').read_text())
             self.assertEqual(record['files'], {'cleanup-record.json': 'sha256:' + digest(raw)})
             self.assertEqual(record['source_commit'], SOURCE)
@@ -94,5 +100,16 @@ class AuditPublicationTests(unittest.TestCase):
 
     def test_input_cannot_supply_its_own_archive_manifest(self) -> None:
         """Input cannot supply its own archive manifest."""
-        with self.assertRaises(AssertionError):
-            self.execute(forged_manifest=True)
+        with tempfile.TemporaryDirectory() as temporary:
+            workspace = Path(temporary)
+            evidence = workspace / 'evidence'
+            evidence.mkdir()
+            (evidence / 'cleanup-record.json').write_text('{"schema":1}')
+            supplied = evidence / 'archive-record.json'
+            supplied.write_text('{"schema":1}')
+
+            result = self.seal(workspace)
+
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('AssertionError', result.stderr)
+            self.assertEqual(supplied.read_text(), '{"schema":1}')
