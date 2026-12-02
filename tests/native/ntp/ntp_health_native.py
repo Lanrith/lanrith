@@ -17,6 +17,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(ROOT := Path(__file__).resolve().parents[3]))
 sys.path.insert(1, str(ROOT / 'tests'))
+from lanrith.build.runtime_files import STEADY_MODULES, install_modules, module_files
 from lanrith.compiler import render as config
 from lanrith.runtime.ntp import ntp_health_runtime as runtime
 from tests.support.checks import check_fixture
@@ -60,16 +61,10 @@ def _stage_observer_programs() -> tuple[Path, Path, Path]:
     # Stage exact runtime bytes outside potentially private checkout parents.
     library = Path('/run/ntp-native/lanrith')
     library.mkdir(parents=True)
-    for name in (
-        '__init__.py',
-        'contracts/release/release.py',
-        'runtime/policy/policy_runtime.py',
-        'runtime/metrics/router_metrics_runtime.py',
-        'runtime/ntp/ntp_health_runtime.py',
-    ):
-        (library / name).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(ROOT / 'lanrith' / name, library / name)
+    install_modules(library, STEADY_MODULES)
+    for name in module_files(STEADY_MODULES):
         (library / name).chmod(0o644)
+
     entry = library.parent / 'observe.py'
     entry.write_text(
         'import os,pathlib\nfrom lanrith.runtime.ntp.ntp_health_runtime import main\n'
