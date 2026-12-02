@@ -69,10 +69,7 @@ def download(item: dict, destination: Path, *, debian_pool_path: str | None = No
         and 0 < item['size'] <= 16 * 1024**2,
         'Invalid checksum-locked Debian package download.',
     )
-    sources = [
-        (host, 'https://' + host + '/file/' + item['locator'] + '/' + item['filename'])
-        for host in HOSTS
-    ]
+    sources = [(host, 'https://' + host + '/file/' + item['locator']) for host in HOSTS]
     if debian_pool_path is not None:
         require(
             re.fullmatch(
@@ -143,7 +140,7 @@ def download(item: dict, destination: Path, *, debian_pool_path: str | None = No
                 output.replace(destination)
                 return
             require(
-                result.returncode in (5, 6, 7, 18, 22, 28, 52, 55, 56)
+                result.returncode in (5, 6, 7, 18, 22, 28, 52, 55, 56, 92)
                 and result.stdout
                 in ('000', '403', '404', '410', '429', '500', '502', '503', '504', '200'),
                 'APT security bootstrap failed a permanent HTTP or TLS check (' + diagnostic + ').',

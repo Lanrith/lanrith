@@ -66,6 +66,10 @@ class AptSecurityTests(unittest.TestCase):
         self.assertEqual((self.root / 'package').read_bytes(), self.body)
         self.assertEqual(len(self.calls), 1)
 
+        self.assertEqual(
+            self.calls[0][-1], 'https://snapshot.debian.org/file/' + self.item['locator']
+        )
+
     def test_transient_outage_can_use_only_the_official_alternate(self) -> None:
         """Transient outage can use only the official alternate."""
         with patch.object(
@@ -91,6 +95,17 @@ class AptSecurityTests(unittest.TestCase):
                 with self.assertRaisesRegex(ReleaseError, 'SHA-256'):
                     security.download(self.item, self.root / 'package')
                 self.assertFalse((self.root / 'package').exists())
+
+    def test_interrupted_http2_body_is_discarded_before_trying_the_other_mirror(self) -> None:
+        """Verify a complete second response when an HTTP/2 stream resets after its headers."""
+        replies = [(92, '200', self.body[:5]), (0, '200', self.body)]
+        with patch.object(security.subprocess, 'run', side_effect=self.runner(replies)):
+            security.download(self.item, self.root / 'package')
+
+        self.assertEqual((self.root / 'package').read_bytes(), self.body)
+        self.assertEqual(
+            self.calls[1][-1], 'https://snapshot-cloudflare.debian.org/file/' + self.item['locator']
+        )
 
     def test_both_origins_unavailable_and_symlink_destination_fail_closed(self) -> None:
         """Both origins unavailable and symlink destination fail closed."""
@@ -309,10 +324,7 @@ class AptSecurityTests(unittest.TestCase):
                 self.assertEqual(destination.read_bytes(), self.body)
                 self.assertEqual(
                     self.calls[1][-1],
-                    'https://snapshot-cloudflare.debian.org/file/'
-                    + self.item['locator']
-                    + '/'
-                    + self.item['filename'],
+                    'https://snapshot-cloudflare.debian.org/file/' + self.item['locator'],
                 )
 
     def test_authenticated_pool_precedes_snapshots_and_missing_live_package_falls_back(
@@ -329,10 +341,7 @@ class AptSecurityTests(unittest.TestCase):
         self.assertEqual(self.calls[0][-1], 'https://deb.debian.org/debian/' + path)
         self.assertEqual(
             self.calls[1][-1],
-            'https://snapshot.debian.org/file/'
-            + self.item['locator']
-            + '/'
-            + self.item['filename'],
+            'https://snapshot.debian.org/file/' + self.item['locator'],
         )
         self.assertEqual((self.root / 'package').read_bytes(), self.body)
 
