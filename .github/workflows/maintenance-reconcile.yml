@@ -1,5 +1,8 @@
 name: Reconcile security automation
 on:
+  workflow_run:
+    workflows: [Security freshness watchdog]
+    types: [completed]
   schedule:
     - cron: '47 * * * *'
   workflow_dispatch:

@@ -233,6 +233,7 @@ class ReconciliationTests(unittest.TestCase):
                 return [] if '/issues?' in endpoint else [self.pr]
             with self.subTest(advanced=advanced), tempfile.TemporaryDirectory() as temporary, \
                     patch.object(reconcile, 'api', side_effect=api), patch.object(reconcile, 'pages', side_effect=pages), \
+                    patch.object(reconcile, 'maintenance_decisions', return_value=([], [], set())), \
                     patch.object(reconcile, 'contents', return_value=json.dumps(self.policy).encode()), \
                     patch.dict(os.environ, {'GITHUB_RUN_ID': '123'}):
                 if advanced:

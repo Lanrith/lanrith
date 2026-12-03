@@ -29,7 +29,8 @@
     "Bind npm overrides and direct ranges to installed lockfile versions and exact advisory fixes. Allow only the minimum existing transitive dependency required by an authenticated fixed parent, with registry-bound constraints and integrity.",
     "Patch the six current Alloy UI advisories, record the required companion update, advance the local package revision and synchronize policy and input hashes.",
     "Check the failed job and step before reading disk-preparation source. Non-capacity failures are ignored without retrying compilation or security failures.",
-    "Use minimum security floors in regression tests instead of historical exact versions so subsequent verified patches remain eligible."
+    "Use minimum security floors in regression tests instead of historical exact versions so subsequent verified patches remain eligible.",
+    "Recover missed retained-security scans and dependency evaluations from watchdog activity, with active-run checks, persisted dispatch reservations and current-main binding."
   ],
   "security_updates": [
     {
@@ -111,8 +112,21 @@
       "reason_validation": "pass"
     },
     "regressions": "Draft invisibility, lost publication responses, manifest/bytes/signature/source/invocation tampering, complete run pagination, already recovered archives, override and range binding, authenticated companion updates, malicious graph/hooks/engine changes, non-capacity failures, workflow trust boundaries.",
-    "local_environment_limit": "The full local suite lacks dpkg for seven Debian-version checks; final hosted unit, native and package qualification remain mandatory.",
-    "focused_tests": "196 tests passed, including archive recovery, dependency review, cleanup, capacity and workflow boundaries."
+    "focused_tests": "196 tests passed, including archive recovery, dependency review, cleanup, capacity and workflow boundaries.",
+    "full_local_suite": "1679 tests passed, with 100 platform-dependent skips, using the distribution-signed dpkg binary extracted into a temporary directory.",
+    "draft_lookup": "Live lookup succeeded with a repository-scoped installation token using the same contents:write permission as the publisher. A contents:read token cannot see drafts.",
+    "complete_proposer": {
+      "candidate_id": "4bdaa55d9aa948ccde165951b8071c45aba31d64c15034f73567fb0d1e0a9da7",
+      "requires_human": false,
+      "changed_files": [
+        "build-inputs.json",
+        "builders/alloy/source.json",
+        "builders/alloy/ui-dependencies.patch",
+        "security/policy.json"
+      ],
+      "reason_count": 7,
+      "mode": "Isolated full proposal generation against protected main; no approval, merge or publication performed."
+    }
   },
   "trust_boundaries": {
     "untrusted": "PR files, npm discovery results, draft assets and Actions inventory",
