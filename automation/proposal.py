@@ -108,15 +108,25 @@ def npm_updates(pin, patch, policy):
         patch_path = root/'existing.patch'
         patch_path.write_bytes(patch)
         run('git', 'apply', str(patch_path), cwd=root, capture_output=True)
+        package_path = ui/'package.json'
+        requested = document(package_path.read_bytes())
+        for name, fixed in fixes.items():
+            if name in requested.get('overrides', {}):
+                require(isinstance(requested['overrides'][name], str) and
+                        re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', requested['overrides'][name]),
+                        'UI override requires a reviewed migration: '+name)
+                requested['overrides'][name] = fixed
+        package_path.write_text(json.dumps(requested, indent=2)+'\n')
         run('npm', 'install', '--package-lock-only', '--ignore-scripts', '--no-audit', '--no-fund', '--save-exact',
             *(name+'@'+value for name, value in sorted(targets.items())), cwd=ui,
             env={**os.environ, 'npm_config_cache': str(root/'npm-cache')}, capture_output=True, timeout=300)
         # Temporarily request exact transitive fixes so npm supplies their registry
         # metadata. Restore the original direct dependency set before reconciliation;
         # a fix must still satisfy its existing parents without adding dependencies.
-        package_path = ui/'package.json'
         selected_package = document(package_path.read_bytes())
         final_package = document(before[0])
+        if 'overrides' in requested:
+            final_package['overrides'] = requested['overrides']
         for group in ('dependencies', 'devDependencies'):
             for name in direct:
                 if name in final_package.get(group, {}):
@@ -148,6 +158,16 @@ def npm_updates(pin, patch, policy):
             require(matching and len(set(matching)) == 1, 'UI fix did not resolve every affected instance consistently.')
             final_reasons.append(inputs.reason(r['id'], 'npm', r['package'], r['installed'], matching[0]))
         reasons = final_reasons
+        for path, old in lock['packages'].items():
+            if not path or path not in new_lock or old.get('version') == new_lock[path].get('version'):
+                continue
+            name = path.rsplit('node_modules/', 1)[-1]
+            if name in targets:
+                continue
+            parents = [r for r in reasons if r['type'] == 'security-fix' and
+                       name in new_lock.get('node_modules/'+r['package'], {}).get('dependencies', {})]
+            require(parents, 'npm changed an unrelated dependency: '+name)
+            reasons.append(inputs.npm_dependency_reason(parents[0], name, old['version'], new_lock[path]['version']))
         inputs.validate_npm_manifests(before, after, reasons, policy)
         result = run('git', 'diff', '--no-ext-diff', '--', 'internal/web/ui/package.json',
                      'internal/web/ui/package-lock.json', cwd=root, capture_output=True).stdout

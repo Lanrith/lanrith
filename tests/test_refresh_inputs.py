@@ -4,6 +4,7 @@ import datetime
 import hashlib
 import importlib.util
 import json
+import re
 from pathlib import Path
 import unittest
 
@@ -49,7 +50,9 @@ class SnapshotSelectionTests(unittest.TestCase):
         self.assertEqual(policy['required_exact_packages']['alloy'], alloy['package_version'])
         self.assertEqual(policy['required_exact_packages']['prometheus-node-exporter'],
                          exporter['package_version'])
-        self.assertEqual(policy['required_exact_packages']['unbound'], '1.26.2-0+deb13u1')
+        from automation.inputs import lock_values
+        unbound = lock_values((root/'builders/unbound-source.lock').read_bytes())['UNBOUND_VERSION']
+        self.assertEqual(policy['required_exact_packages']['unbound'], unbound)
         for component, minimum in (('discovery-bridge', (0, 1, 1)), ('router-policy-agent', (0, 1, 4))):
             pin = selection['component_releases'][component]
             self.assertGreaterEqual(tuple(map(int, pin['tag'].removeprefix('v').split('.'))), minimum)
@@ -59,15 +62,16 @@ class SnapshotSelectionTests(unittest.TestCase):
                 self.assertEqual(policy['required_exact_packages'][name], pin['tag'][1:])
                 self.assertEqual(policy['local_package_sources'][name]['version'], pin['tag'][1:])
         ui_patch = (root/'builders/alloy/ui-dependencies.patch').read_text()
-        for dependency, vulnerable, fixed in (('@vitest/mocker', '4.1.11', '4.1.12'),
-                                              ('undici', '7.29.1', '7.30.1'),
-                                              ('minimatch', '3.1.5', '11.0.1'),
-                                              ('minimatch', '10.2.6', '11.0.1'),
-                                              ('vite', '7.3.5', '7.3.7')):
+        for dependency, minimum in (('@vitest/mocker', (4, 1, 12)), ('undici', (7, 30, 1)),
+                                    ('minimatch', (11, 0, 8)), ('vite', (7, 3, 7)),
+                                    ('cross-spawn', (7, 1, 0)), ('react-router', (7, 18, 5))):
             with self.subTest(dependency=dependency):
-                self.assertIn('"version": "'+fixed+'"', ui_patch)
-                self.assertNotIn(' "version": "'+vulnerable+'"',
-                                 '\n'.join(line for line in ui_patch.splitlines()
-                                           if line.startswith(('+', ' '))))
+                # A minimum security floor must accept later verified patches.
+                # Exact historical versions would break every future update.
+                prefix = 'https://registry.npmjs.org/'+dependency+'/-/'+dependency.rsplit('/', 1)[-1]+'-'
+                selected = re.findall(r'^\+\s+"resolved": "'+re.escape(prefix)+r'([0-9]+\.[0-9]+\.[0-9]+)\.tgz"',
+                                      ui_patch, re.MULTILINE)
+                self.assertTrue(selected, dependency)
+                self.assertTrue(all(tuple(map(int, value.split('.'))) >= minimum for value in selected), dependency)
         for name, expected in selection['custom_package_inputs'].items():
             self.assertEqual(hashlib.sha256((root/name).read_bytes()).hexdigest(), expected, name)

@@ -42,7 +42,7 @@ class AuditPublicationTests(unittest.TestCase):
             published = {'tag_name':'audit-cleanup-123-1', 'immutable':immutable, 'draft':False, 'prerelease':True,
                 'assets':[{'name':p.name, 'digest':'sha256:'+('f'*64 if wrong_bytes else digest(p.read_bytes()))}
                           for p in root.iterdir()]}
-            with patch.object(audit_archive, 'api', return_value=published) as api, patch.object(audit_archive, 'run') as run:
+            with patch.object(audit_archive, 'find_release', return_value=published) as api, patch.object(audit_archive, 'run') as run:
                 self.assertEqual(audit_archive.publish(root, 'Lanrith/lanrith', 123, 2, SOURCE), 'audit-cleanup-123-1')
                 self.assertEqual(api.call_count, 1)
                 run.assert_not_called()

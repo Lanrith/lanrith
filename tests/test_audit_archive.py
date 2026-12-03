@@ -33,6 +33,7 @@ class ArchiveTests(unittest.TestCase):
         self.uploads = []
         self.lose_upload = False
         self.lose_publication = False
+        self.lose_creation = False
 
     def seal(self):
         (self.root/archive.MANIFEST).write_bytes(canonical(self.record))
@@ -41,12 +42,23 @@ class ArchiveTests(unittest.TestCase):
 
     def api(self, endpoint, **kwargs):
         method = kwargs.get('method', 'GET')
+        if endpoint == 'graphql':
+            found = None if self.release is None else {
+                'databaseId': self.release['id'], 'tagName': self.release['tag_name']}
+            return {'data': {'repository': {'release': found}}}
+        if '/releases/tags/' in endpoint and (not self.release or self.release['draft']):
+            if kwargs.get('missing_ok'):
+                return None
+            raise MaintenanceError('gh: Not Found (HTTP 404)')
         if method == 'POST':
             self.creates += 1
             self.assertEqual(kwargs['payload']['target_commitish'], 'main')
             self.assertIn(SOURCE, kwargs['payload']['body'])
             self.release = {'id': 99, 'tag_name': 'audit-decision-123-1', 'draft': True,
                             'prerelease': True, 'immutable': False, 'assets': []}
+            if self.lose_creation:
+                self.lose_creation = False
+                raise MaintenanceError('GitHub API operation timed out: POST')
         if method == 'PATCH':
             self.release.update(draft=False, immutable=True)
             if self.lose_publication:
@@ -78,6 +90,25 @@ class ArchiveTests(unittest.TestCase):
         # A rerun keeps the original evidence attempt and makes no new writes.
         self.assertEqual(self.publish(), 'audit-decision-123-1')
         self.assertEqual(self.creates, 1)
+
+    def test_draft_missing_from_rest_tag_lookup_can_be_created_and_published(self):
+        self.assertEqual(self.publish(), 'audit-decision-123-1')
+        self.assertTrue(self.release['immutable'])
+        self.assertEqual(self.creates, 1)
+
+    def test_lost_create_response_resumes_the_existing_draft(self):
+        self.lose_creation = True
+        self.assertEqual(self.publish(), 'audit-decision-123-1')
+        self.assertEqual(self.creates, 1)
+
+    def test_graphql_errors_and_wrong_identity_cannot_authorize_creation(self):
+        for response in ({'errors': [{'message': 'permission denied'}]},
+                         {'data': {'repository': None}},
+                         {'data': {'repository': {'release': {'databaseId': 99, 'tagName': 'other'}}}}):
+            with self.subTest(response=response), patch.object(archive, 'api', return_value=response) as request:
+                with self.assertRaises(MaintenanceError):
+                    archive.find_release(REPO, 'audit-decision-123-1')
+                self.assertEqual(request.call_count, 1)
 
     def test_conflicting_or_partial_published_release_fails_closed(self):
         for draft, assets in ((True, [{'name': 'update-record.json', 'digest': 'sha256:'+'f'*64}]),

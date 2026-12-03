@@ -2,6 +2,7 @@
 import copy
 import datetime
 import unittest
+from unittest.mock import patch
 
 from automation import archive_recovery as recovery
 from automation.common import MaintenanceError
@@ -28,7 +29,9 @@ class ArchiveRecoveryTests(unittest.TestCase):
         if '/artifacts?' in endpoint:
             return {'total_count': len(self.artifacts), 'artifacts': self.artifacts}
         if '/runs?' in endpoint:
-            return {'total_count': 1, 'workflow_runs': [self.run]}
+            return [{'total_count': 1, 'workflow_runs': [self.run]}]
+        if '/releases/tags/' in endpoint:
+            return None
         return self.jobs[0] if '/jobs/' in endpoint else self.run
 
     def decisions(self, reservations=None):
@@ -41,6 +44,29 @@ class ArchiveRecoveryTests(unittest.TestCase):
         self.assertEqual(subjects, {'archive:123:1:456'})
         recovery.dispatch('Lanrith/lanrith', actions[0], request=self.get)
         self.assertEqual(self.writes, ['repos/Lanrith/lanrith/actions/jobs/456/rerun'])
+
+    def test_actual_nested_release_publisher_name_is_recoverable(self):
+        self.run.update(path='.github/workflows/release.yml', event='push')
+        self.jobs[0]['name'] = 'build / publish / archive / publish'
+        self.artifacts[0]['name'] = 'attested-maintenance-publication-1'
+        actions, blockers, _ = self.decisions()
+        self.assertEqual(blockers, [])
+        self.assertEqual(actions[0]['topic'], 'publication')
+
+    def test_archive_recovered_by_current_code_does_not_rerun_the_old_job(self):
+        with patch.object(recovery, 'archived', return_value=True):
+            self.assertEqual(self.decisions(), ([], [], set()))
+        self.assertEqual(self.writes, [])
+
+    def test_complete_paginated_inventory_can_exceed_one_page(self):
+        runs = [dict(self.run, id=number, path='.github/workflows/check.yml') for number in range(101)]
+        def get(endpoint, **kwargs):
+            if '/runs?' in endpoint:
+                self.assertTrue(kwargs['paginate'])
+                return [{'total_count': 101, 'workflow_runs': runs[:100]},
+                        {'total_count': 101, 'workflow_runs': runs[100:]}]
+            raise AssertionError(endpoint)
+        self.assertEqual(recovery.decisions('Lanrith/lanrith', {}, get=get, clock=self.clock), ([], [], set()))
 
     def test_missing_evidence_does_not_recreate_or_rerun_the_decision(self):
         self.artifacts = []
@@ -73,7 +99,7 @@ class ArchiveRecoveryTests(unittest.TestCase):
             def incomplete(endpoint,**kwargs):
                 result=copy.deepcopy(self.get(endpoint,**kwargs))
                 if target in endpoint:
-                    result['total_count']+=1
+                    (result[0] if isinstance(result, list) else result)['total_count']+=1
                 return result
             with self.subTest(target=target),self.assertRaises(MaintenanceError):
                 recovery.decisions('Lanrith/lanrith',{},get=incomplete,clock=self.clock)

@@ -62,6 +62,8 @@ for path in (root/'.github/workflows').glob('*.yml'):
         preparation_source = (root/'scripts/prepare-runner.py').read_text()
         assert 'MINIMUM_FREE_BYTES = 60 * 1024**3' in preparation_source, 'The reviewed 60 GiB build budget must remain enforced'
     if path.name == 'package-check.yml':
+        assert value['concurrency']['cancel-in-progress'] == "${{ github.event_name == 'pull_request' }}", \
+            'Superseded PR qualification must not block the current head or waste build storage'
         jobs = value['jobs']
         assert jobs['preflight']['uses'] == './.github/workflows/check.yml', path.name
         assert jobs['cache']['needs'] == 'preflight', 'Cache handoffs must wait for source qualification'
@@ -219,6 +221,22 @@ for path in (root/'.github/workflows').glob('*.yml'):
         assert publisher['run'] == 'python3 tools/scripts/publish-release.py', 'Never execute publisher code from the downloaded artifact'
         assert upload['uses'].startswith('actions/upload-artifact@'), path.name
         text = (root/'scripts/publish-release.py').read_text()
+    if path.name == 'maintenance-reconcile.yml':
+        recovery = value['jobs']['recover-archives']
+        assert recovery['permissions'] == {'contents': 'read', 'actions': 'read'}, path.name
+        assert recovery['if'] == "github.ref == 'refs/heads/main'", path.name
+        checkout = recovery['steps'][0]['with']
+        assert checkout == {'repository': '${{ job.workflow_repository }}', 'ref': '${{ job.workflow_sha }}',
+                            'persist-credentials': False}, 'Archive recovery must use exact reviewed source'
+        token = recovery['steps'][1]
+        assert token['uses'].startswith('actions/create-github-app-token@') and token['with'] == {
+            'app-id': '${{ vars.LANRITH_UPDATE_APP_ID }}',
+            'private-key': '${{ secrets.LANRITH_UPDATE_APP_PRIVATE_KEY }}',
+            'owner': '${{ github.repository_owner }}', 'repositories': '${{ github.event.repository.name }}',
+            'permission-contents': 'write'}, 'Archive recovery needs a repository-scoped contents-only token'
+        assert recovery['steps'][2]['run'] == 'python3 scripts/recover-audit-drafts.py' and \
+            recovery['steps'][2]['env'] == {'GH_TOKEN': '${{ steps.archive-token.outputs.token }}'}, path.name
+        assert value['jobs']['reconcile']['needs'] == 'recover-archives', path.name
     if path.name == 'archive-evidence.yml':
         publisher = value['jobs']['publish']
         assert publisher['permissions'] == {'contents': 'write'}, path.name

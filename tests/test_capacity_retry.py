@@ -72,6 +72,16 @@ class CapacityFixture:
             progress=progress,pause=lambda _:None)
 
 class CapacityTests(CapacityFixture, unittest.TestCase):
+    def test_build_failure_with_relocated_scripts_does_not_read_capacity_source(self):
+        self.pull_request()
+        self.jobs['jobs'][0]['steps'] = [
+            {'name': 'Prepare hosted runner disk', 'conclusion': 'success'},
+            {'name': 'Compile and assess packages without privileged containers', 'conclusion': 'failure'}]
+        with patch.object(self, 'source', side_effect=AssertionError('Relocated source must not be read')):
+            result = self.inspect()
+        self.assertFalse(result['eligible'])
+        self.assertEqual(self.mutations, [])
+
     def test_exact_capacity_failure_is_eligible_for_one_job_retry(self):
         plan=self.inspect()
         self.assertTrue(plan['eligible']);self.assertTrue(plan['archive'])

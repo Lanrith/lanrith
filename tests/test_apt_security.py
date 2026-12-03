@@ -54,12 +54,71 @@ class AptSecurityTests(unittest.TestCase):
                 with self.assertRaisesRegex(ReleaseError,'SHA-256'):security.download(self.item,self.root/'package')
                 self.assertFalse((self.root/'package').exists())
 
-    def test_tls_redirect_and_missing_package_fail_without_fallback(self):
-        for code,status in ((60,'000'),(0,'302'),(22,'404'),(63,'200')):
+    def test_tls_redirect_and_oversized_package_fail_without_fallback(self):
+        for code,status in ((60,'000'),(0,'302'),(63,'200')):
             self.calls=[]
             with self.subTest(code=code),patch.object(security.subprocess,'run',side_effect=self.runner([(code,status,b'')])):
                 with self.assertRaisesRegex(ReleaseError,'permanent'):security.download(self.item,self.root/'package')
                 self.assertEqual(len(self.calls),1)
+
+    def test_unavailable_snapshot_can_use_only_the_same_locked_alternate(self):
+        for status in ('403','404','410'):
+            self.calls=[]
+            destination=self.root/status
+            with self.subTest(status=status),patch.object(security.subprocess,'run',
+                    side_effect=self.runner([(22,status,b''),(0,'200',self.body)])):
+                security.download(self.item,destination)
+                self.assertEqual(destination.read_bytes(),self.body)
+                self.assertEqual(self.calls[1][-1], 'https://snapshot-cloudflare.debian.org/file/'+
+                    self.item['locator']+'/'+self.item['filename'])
+
+    def test_authenticated_pool_precedes_snapshots_and_missing_live_package_falls_back(self):
+        path='pool/main/a/apt/'+self.item['filename']
+        with patch.object(security.subprocess,'run',
+                side_effect=self.runner([(22,'404',b''),(0,'200',self.body)])):
+            security.download(self.item,self.root/'package',debian_pool_path=path)
+        self.assertEqual(self.calls[0][-1],'https://deb.debian.org/debian/'+path)
+        self.assertEqual(self.calls[1][-1],'https://snapshot.debian.org/file/'+
+            self.item['locator']+'/'+self.item['filename'])
+        self.assertEqual((self.root/'package').read_bytes(),self.body)
+
+    def test_pool_cannot_substitute_content_or_redirect_to_unapproved_sources(self):
+        path='pool/main/a/apt/'+self.item['filename']
+        with patch.object(security.subprocess,'run',side_effect=self.runner([(0,'200',b'x'*len(self.body))])):
+            with self.assertRaisesRegex(ReleaseError,'SHA-256'):
+                security.download(self.item,self.root/'package',debian_pool_path=path)
+        self.assertEqual(len(self.calls),1)
+        for altered in ('https://example.com/'+path, '../'+path, path+'?unreviewed',
+                        path.replace('/apt/','/../'), path.replace('3.0.4','3.0.5')):
+            with self.subTest(path=altered),patch.object(security.subprocess,'run') as command:
+                with self.assertRaisesRegex(ReleaseError,'pool path'):
+                    security.download(self.item,self.root/'package',debian_pool_path=altered)
+                command.assert_not_called()
+
+    def test_timeout_uses_alternate_and_diagnostics_never_include_upstream_output(self):
+        first=True
+        runner=self.runner([(0,'200',self.body)])
+        def timeout_then_success(argv,**kwargs):
+            nonlocal first
+            if first:
+                first=False
+                raise subprocess.TimeoutExpired(argv,70,stderr='private-upstream-canary')
+            return runner(argv,**kwargs)
+        with patch.object(security.subprocess,'run',side_effect=timeout_then_success):
+            security.download(self.item,self.root/'package')
+        for code,status,message in ((60,'000','permanent'),(22,'404','unavailable')):
+            with self.subTest(code=code),patch.object(security.subprocess,'run',
+                    side_effect=self.runner([(code,status,b'')]*2)):
+                with self.assertRaisesRegex(ReleaseError,message) as failure:
+                    security.download(self.item,self.root/'missing')
+                self.assertIn('snapshot.debian.org: curl='+str(code)+', HTTP='+status,str(failure.exception))
+                self.assertNotIn('private-upstream-canary',str(failure.exception))
+
+    def test_malformed_transport_status_is_rejected_without_echoing_it(self):
+        with patch.object(security.subprocess,'run',side_effect=self.runner([(22,'private-upstream-canary',b'')])):
+            with self.assertRaisesRegex(ReleaseError,'Malformed') as failure:
+                security.download(self.item,self.root/'package')
+        self.assertNotIn('private-upstream-canary',str(failure.exception))
 
     def test_both_origins_unavailable_and_symlink_destination_fail_closed(self):
         with patch.object(security.subprocess,'run',side_effect=self.runner([(22,'503',b'')]*2)):

@@ -106,7 +106,7 @@ def validate_reason(record):
 def has_reason(reasons, ecosystem, package, before, after):
     require(any(r['type'] == 'security-fix' and r['ecosystem'] == ecosystem and r['package'] == package and
                 r['installed'] == before and r['fixed'] == after for r in reasons),
-            'A version change has no matching security-fix reason.')
+            'A version change has no matching security-fix reason: '+ecosystem+' '+package+' '+str(before)+' -> '+str(after))
 
 
 def validate_go(before, after, reasons, policy):
@@ -138,19 +138,101 @@ def npm_requires_human(name, before, after, policy):
         name not in policy['npm_packages'] or old[:2] != new[:2])
 
 
+def npm_direct_version(name, requested, lock):
+    """Bind a direct range to its installed version before authorizing a fix."""
+    require(isinstance(requested, str) and re.fullmatch(r'[~^]?[0-9]+\.[0-9]+\.[0-9]+', requested),
+            'UI direct dependency range requires a reviewed migration.')
+    installed = lock['packages'].get('node_modules/'+name, {}).get('version')
+    require(isinstance(installed, str), 'UI direct dependency has no locked version.')
+    actual, lower = version(installed), version(requested.lstrip('~^'))
+    if requested.startswith('~'):
+        matches = actual[:2] == lower[:2] and actual >= lower
+    elif requested.startswith('^'):
+        prefix = 1 if lower[0] else 2 if lower[1] else 3
+        matches = actual[:prefix] == lower[:prefix] and actual >= lower
+    else:
+        matches = actual == lower
+    require(matches, 'UI direct dependency differs from its locked version.')
+    return installed
+
+
+def npm_registry_source(name, selected):
+    version(selected)
+    require(re.fullmatch(r'(?:@[a-z0-9._-]+/)?[a-z0-9._-]+', name), 'Invalid npm package identity.')
+    return 'https://registry.npmjs.org/'+urllib.parse.quote(name, safe='')+'/'+selected
+
+
+def npm_dependency_reason(parent, name, installed, selected):
+    """Record the minimum existing dependency required by an advisory-fixed parent."""
+    require(parent['type'] == 'security-fix' and parent['ecosystem'] == 'npm',
+            'A companion update needs an advisory-fixed parent.')
+    source = npm_registry_source(parent['package'], parent['fixed'])
+    metadata = fetch_json(source)
+    requested = metadata.get('dependencies', {}).get(name)
+    require(isinstance(requested, str) and re.fullmatch(r'[~^]?[0-9]+\.[0-9]+\.[0-9]+', requested),
+            'Companion dependency has no simple stable lower bound.')
+    require(selected == requested.lstrip('~^') and version(installed) < version(selected) and
+            version(installed)[0] == version(selected)[0],
+            'Companion update must be the required minimum within its existing major.')
+    return {'id': 'npm-required:'+parent['package']+'@'+parent['fixed']+':'+name+'@'+selected,
+            'type': 'npm-security-dependency', 'ecosystem': 'npm', 'package': name,
+            'installed': installed, 'fixed': selected, 'source': source,
+            'evidence_sha256': digest(canonical(metadata))}
+
+
+def validate_npm_dependency_reason(record, reasons):
+    parents = [r for r in reasons if r['type'] == 'security-fix' and r['ecosystem'] == 'npm' and
+               npm_registry_source(r['package'], r['fixed']) == record['source']]
+    require(parents, 'Companion update has no authenticated security-fix parent.')
+    parent = parents[0]
+    require(npm_dependency_reason(parent, record['package'], record['installed'], record['fixed']) == record,
+            'Companion dependency evidence changed.')
+    return parent
+
+
+def has_npm_reason(reasons, name, installed, selected, old, new):
+    matching = [r for r in reasons if r['ecosystem'] == 'npm' and r['package'] == name and
+                r['installed'] == installed and r['fixed'] == selected]
+    if any(r['type'] == 'security-fix' for r in matching):
+        return
+    companions = [r for r in matching if r['type'] == 'npm-security-dependency']
+    require(companions, 'UI dependency change has no advisory or required companion reason: '+name)
+    instances = [path for path in old if path and path.rsplit('node_modules/', 1)[-1] == name]
+    require(instances == ['node_modules/'+name] and
+            all(name not in old.get('', {}).get(group, {}) for group in ('dependencies', 'devDependencies')),
+            'Companion update must identify one existing transitive dependency.')
+    for companion in companions:
+        parent = validate_npm_dependency_reason(companion, reasons)
+        path = 'node_modules/'+parent['package']
+        require(old.get(path, {}).get('version') == parent['installed'] and
+                new.get(path, {}).get('version') == parent['fixed'] and
+                name in new[path].get('dependencies', {}),
+                'Companion update is disconnected from its locked security fix.')
+
+
 def validate_npm_manifests(before, after, reasons, policy):
     old_package, old_lock = (document(v) for v in before)
     new_package, new_lock = (document(v) for v in after)
     manual = False
     fields = changed_fields(old_package, new_package)
-    require(fields <= {'dependencies', 'devDependencies'}, 'UI manifest changed commands, overrides or metadata.')
+    require(fields <= {'dependencies', 'devDependencies', 'overrides'}, 'UI manifest changed commands or metadata.')
+    old_overrides, new_overrides = old_package.get('overrides', {}), new_package.get('overrides', {})
+    for name in changed_fields(old_overrides, new_overrides):
+        old_value, new_value = old_overrides[name], new_overrides[name]
+        require(all(isinstance(v, str) and re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', v)
+                    for v in (old_value, new_value)), 'UI override must remain an exact stable version.')
+        has_reason(reasons, 'npm', name, old_value, new_value)
+        manual = npm_requires_human(name, old_value, new_value, policy) or manual
     for group in ('dependencies', 'devDependencies'):
         old, new = old_package.get(group, {}), new_package.get(group, {})
         for name in changed_fields(old, new):
+            installed = npm_direct_version(name, old[name], old_lock)
+            require(new_lock['packages'].get('node_modules/'+name, {}).get('version') == new[name],
+                    'UI direct fix must pin the new locked version exactly.')
             if policy.get('automatic_minor_security_updates', False):
-                has_reason(reasons, 'npm', name, old[name], new[name])
-            if npm_requires_human(name, old[name], new[name], policy):
-                has_reason(reasons, 'npm', name, old[name], new[name])
+                has_reason(reasons, 'npm', name, installed, new[name])
+            if npm_requires_human(name, installed, new[name], policy):
+                has_reason(reasons, 'npm', name, installed, new[name])
                 manual = True
     require(changed_fields(old_lock, new_lock) <= {'packages'} and new_lock.get('lockfileVersion') == 3,
             'UI lockfile changed its format or unrelated metadata.')
@@ -167,15 +249,18 @@ def validate_npm_manifests(before, after, reasons, policy):
                 require(new[path].get(group) == new_package.get(group), 'UI manifest and lock disagree.')
             continue
         fields = changed_fields(old[path], new[path])
-        require(fields <= {'version', 'resolved', 'integrity', 'dependencies', 'peerDependencies'},
+        require(fields <= {'version', 'resolved', 'integrity', 'dependencies', 'peerDependencies', 'engines'},
                 'UI dependency changed installation hooks, executables or unrelated metadata.')
         name = path.rsplit('node_modules/', 1)[-1]
         if policy.get('automatic_minor_security_updates', False):
-            has_reason(reasons, 'npm', name, old[path]['version'], new[path]['version'])
+            has_npm_reason(reasons, name, old[path]['version'], new[path]['version'], old, new)
         if npm_requires_human(name, old[path]['version'], new[path]['version'], policy):
-            has_reason(reasons, 'npm', name, old[path]['version'], new[path]['version'])
+            has_npm_reason(reasons, name, old[path]['version'], new[path]['version'], old, new)
             manual = True
         metadata = fetch_json('https://registry.npmjs.org/'+urllib.parse.quote(name, safe='')+'/'+new[path]['version'])
+        for field in fields & {'dependencies', 'peerDependencies', 'engines'}:
+            require(new[path].get(field) == metadata.get(field),
+                    'UI dependency constraints differ from its registry metadata.')
         dist = metadata['dist']
         require(new[path]['resolved'] == dist['tarball'] and new[path]['integrity'] == dist['integrity'] and
                 urllib.parse.urlsplit(dist['tarball']).hostname == 'registry.npmjs.org' and
@@ -189,6 +274,10 @@ def validate_npm_manifests(before, after, reasons, policy):
                         v.get('version') == r['installed']]
             require(matching and all(new[p]['version'] == r['fixed'] for p, _ in matching),
                     'UI patch did not apply the recorded fix to all affected instances.')
+    for name in changed_fields(old_overrides, new_overrides):
+        instances = [value for path, value in new.items() if path and path.rsplit('node_modules/', 1)[-1] == name]
+        require(instances and all(value['version'] == new_overrides[name] for value in instances),
+                'UI override does not match every locked instance.')
     return manual
 
 

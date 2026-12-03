@@ -11,6 +11,35 @@ from . import archive_recovery
 TITLE = 'Security automation reconciliation'
 
 
+def maintenance_decisions(repo, main, attempts, *, get=api, clock=None):
+    """Recover missed cron evaluations once per observed run, never a PR build."""
+    if repo != 'Lanrith/lanrith':
+        return [], [], set()
+    actions, blockers, subjects = [], [], set()
+    for workflow, hours in (('security-audit.yml', 12), ('update-inputs.yml', 6)):
+        rows = get('repos/'+repo+'/actions/workflows/'+workflow+'/runs?branch=main&per_page=100')['workflow_runs']
+        observed = clock or datetime.datetime.now(datetime.timezone.utc)
+        if any(r['status'] != 'completed' for r in rows):
+            continue
+        completed = [r for r in rows if not (r.get('event') == 'workflow_run' and r['conclusion'] == 'skipped')]
+        latest = max(completed, key=lambda r: r['id']) if completed else None
+        age = observed-timestamp(latest['updated_at']) if latest else datetime.timedelta(days=1)
+        if age < datetime.timedelta(0):
+            blockers.append(workflow+': evaluation completion is future-dated.')
+            continue
+        if age < datetime.timedelta(hours=hours):
+            continue
+        subject = 'maintenance:'+workflow+':'+main+':'+str(latest['id'] if latest else 0)
+        subjects.add(subject)
+        if attempts.get(subject):
+            blockers.append(workflow+': stale evaluation recovery is already reserved; inspect its dispatch.')
+        else:
+            actions.append({'kind': 'maintenance', 'subject': subject, 'workflow': workflow,
+                            'previous_run': latest['id'] if latest else None, 'head': main,
+                            'reason': 'No completed evaluation within '+str(hours)+' hours.'})
+    return actions, blockers, subjects
+
+
 def decision(pr, policy, attempts, *, main, clock=None):
     """Return only safe recovery actions; a failed build is never blindly rerun."""
     clock = clock or datetime.datetime.now(datetime.timezone.utc)
@@ -100,9 +129,12 @@ def reconcile(repo, output, *, apply=False):
     pulls = pages('repos/'+repo+'/pulls?state=open&per_page=100')
     require(len(pulls) <= 100, 'Too many open PRs for bounded maintenance reconciliation.')
     subjects = {str(p['number'])+':'+p['head']['sha']+':'+main for p in pulls}
-    attempts = {k: v for k, v in attempts.items() if k in subjects or k.startswith('archive:')}
+    attempts = {k: v for k, v in attempts.items() if k in subjects or k.startswith(('archive:', 'maintenance:'))}
     actions, blockers, archives = archive_recovery.decisions(repo, attempts, get=api)
-    attempts = {k: v for k, v in attempts.items() if k in subjects or k in archives}
+    maintenance, stale, evaluations = maintenance_decisions(repo, main, attempts, get=api)
+    actions.extend(maintenance)
+    blockers.extend(stale)
+    attempts = {k: v for k, v in attempts.items() if k in subjects or k in archives or k in evaluations}
     require(len(attempts) <= 1000, 'Recovery reservation history exceeds its bound.')
     for pr in pulls:
         proposed, failed = decision(pr, policy, attempts, main=main)
@@ -137,6 +169,14 @@ def reconcile(repo, output, *, apply=False):
             continue
         require(api('repos/'+repo+'/commits/main')['sha'] == main,
                 'Protected main advanced before recovery dispatch.')
+        if action['kind'] == 'maintenance':
+            # The normal cron may have started since planning. Re-observe it
+            # before dispatch; the persisted reservation also covers a lost reply.
+            current, _, _ = maintenance_decisions(repo, main, {}, get=api)
+            if any(item['subject'] == action['subject'] for item in current):
+                api('repos/'+repo+'/actions/workflows/'+action['workflow']+'/dispatches',
+                    method='POST', payload={'ref': 'main'})
+            continue
         current = api('repos/'+repo+'/pulls/'+str(action['pr']))
         require(current['state'] == 'open' and current['head']['sha'] == action['head'] and
                 current['base']['ref'] == 'main' and current['base']['sha'] == action['pr_base_sha'],
