@@ -4,28 +4,28 @@
   "component_releases": {
     "discovery-bridge": {
       "files": {
-        "discovery-bridge_0.1.14_amd64.deb": "a1aed96af05c88514592b566a981c0156670519e0e2e72f554528d9dfc3f8d69",
-        "release.json": "5cc3ddc46a5e1a81b6acc2039d3aea918444d94907d83e0def622fe98ba2a6ae",
-        "update-record.json": "c69aeec37a1c3517df0e4dc005536f9a899c5e3f981fe5d8a2bca205b3853557"
+        "discovery-bridge_0.1.15_amd64.deb": "ba23b1a136a264eb3cb561467825e73758be04c0725e586ea4858a5d7cd6967e",
+        "release.json": "3c82be7b6702f398bf918ee4e40fb17ac98172f928914d2cea8efbf02004cec5",
+        "update-record.json": "30353f90d6aa9dd52dbcdcd01df69fab6dc46fc5c1c68163709880e3c1b6d341"
       },
       "repository": "Lanrith/discovery-bridge",
-      "source_commit": "f96c84ecad890e7f0d7236d60b745e9cf7382354",
-      "tag": "v0.1.14",
-      "workflow_commit": "f96c84ecad890e7f0d7236d60b745e9cf7382354"
+      "source_commit": "6fe3d845edb46b87d37615825407de6e6520fb4d",
+      "tag": "v0.1.15",
+      "workflow_commit": "6fe3d845edb46b87d37615825407de6e6520fb4d"
     },
     "router-policy-agent": {
       "files": {
-        "component-release.json": "d87911c207eca18e9714df32279544b8cfb0c5b47148245092e4a7c689f96177",
-        "router-policy-collector_0.1.19_amd64.deb": "06890a3394add48c216d62dfc9b964503d18e5abea416cbc25a4a1b7501489d1",
-        "router-policy-helper_0.1.19_amd64.deb": "0a957776820a384e6b4026ae0f813b9e65cffad9b2dce7ccd325d3ee093875c9",
-        "router-policy-reader_0.1.19_amd64.deb": "a84e36cb50fea57db43c08d9f5fb9cb0b42d75cd2d0fca6c9f1262f09ecffa09",
-        "security.txt": "eae97dd1b80f1d42b59aa6265173f46cd174e62847172a83e673ebc97137bd63",
-        "update-record.json": "cfc3c93679f0085e7c176ce319021acfeb0e35f91942977b9feb4ba3d83893fd"
+        "component-release.json": "a341dff8bb99eddce661a0870f562281f20066ee9f6c970ea2dc08dc6baddc87",
+        "router-policy-collector_0.1.20_amd64.deb": "38560ffea609b593059e02ff5ee94bf2e17070a384e070a5790fa6a3ed810cf0",
+        "router-policy-helper_0.1.20_amd64.deb": "dfbc2eaec0234eda3d7dfff43ac3554e6ade1af2d68dabca745baa4513f4076c",
+        "router-policy-reader_0.1.20_amd64.deb": "31bfaf4ac4f7923a928f32461121f299d729452cf36aaaab2b71cbc4d161407b",
+        "security.txt": "c977799b8d5c2caaa0afeb0c695ba5ad12636fab65a09b83c06c3a7bc72c9a23",
+        "update-record.json": "3d3f9256686a7920a9e91873df2cf8e295b57bb4438a98997c8f5ee0c04613c9"
       },
       "repository": "Lanrith/router-policy-agent",
-      "source_commit": "b4c13f64ecd1cb9214d81a67593d49e259cf58fb",
-      "tag": "v0.1.19",
-      "workflow_commit": "b4c13f64ecd1cb9214d81a67593d49e259cf58fb"
+      "source_commit": "45ecdafa3ae38e085d47fd28e70648bb0aa002ce",
+      "tag": "v0.1.20",
+      "workflow_commit": "45ecdafa3ae38e085d47fd28e70648bb0aa002ce"
     }
   },
   "custom_package_inputs": {
