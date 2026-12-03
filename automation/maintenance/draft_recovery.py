@@ -156,7 +156,16 @@ def recover(repo: str, output: Path, *, limit: int = MAX_DRAFTS) -> dict:
     for release in drafts[:limit]:
         try:
             result['recovered'].append(restore(repo, release))
-        except (OSError, ValueError, LookupError, TypeError, subprocess.SubprocessError) as error:
+        except (
+            AttributeError,
+            LookupError,
+            OSError,
+            OverflowError,
+            RecursionError,
+            TypeError,
+            ValueError,
+            subprocess.SubprocessError,
+        ) as error:
             result['blocked'].append({'tag': release['tag_name'], 'reason': str(error)[-2000:]})
         output.write_bytes(canonical(result))
 

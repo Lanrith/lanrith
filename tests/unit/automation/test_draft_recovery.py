@@ -3,6 +3,7 @@
 import base64
 import json
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -118,6 +119,27 @@ class DraftRecoveryTests(unittest.TestCase):
             with self.assertRaises(subprocess.CalledProcessError):
                 self.restore()
             publish.assert_not_called()
+
+    def test_batch_records_malformed_draft_and_attempts_the_next_one(self) -> None:
+        """Keep the failed draft in the report after recovering a later draft."""
+        first = {**self.release, 'created_at': '2026-01-01T00:00:00Z'}
+        second = {**first, 'id': first['id'] + 1, 'tag_name': 'audit-publication-124-1'}
+        failure = AttributeError('Malformed producer metadata')
+
+        with tempfile.TemporaryDirectory() as temporary:
+            output = Path(temporary) / 'recovery.json'
+            with (
+                patch.object(recovery, 'pages', return_value=[second, first]),
+                patch.object(recovery, 'restore', side_effect=[failure, second['tag_name']]),
+                self.assertRaisesRegex(MaintenanceError, 'requires attention'),
+            ):
+                recovery.recover(REPO, output)
+
+            report = json.loads(output.read_bytes())
+            self.assertEqual(
+                report['blocked'], [{'tag': first['tag_name'], 'reason': str(failure)}]
+            )
+            self.assertEqual(report['recovered'], [second['tag_name']])
 
     def test_tampered_or_missing_evidence_cannot_be_recovered(self) -> None:
         """Reject incomplete drafts and mismatched evidence."""
