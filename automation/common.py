@@ -94,7 +94,8 @@ def transient_api_error(error):
     return any(item in raw.lower() for item in (
         b'i/o timeout', b'context deadline exceeded', b'tls handshake timeout',
         b'connection reset by peer', b'temporary failure in name resolution',
-        b'unexpected eof', b'connection timed out', b'api operation timed out'))
+        b'unexpected eof', b'unexpected end of json input',
+        b'connection timed out', b'api operation timed out'))
 
 
 def api(endpoint, *, method='GET', payload=None, paginate=False, missing_ok=False):
