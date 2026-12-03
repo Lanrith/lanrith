@@ -162,7 +162,7 @@ def update_controller(root, selected):
     for filename, title, cron in (
             ('maintenance-reconcile.yml', 'Reconcile security automation', '47 * * * *'),
             ('prepare-workflow-updates.yml', 'Prepare complete workflow updates', '37 */6 * * *')):
-        permissions = ('      contents: write\n      actions: write\n      pull-requests: read\n'
+        permissions = ('      contents: read\n      actions: write\n      pull-requests: read\n'
                        '      checks: read\n      issues: write\n') if filename.startswith('maintenance-') else (
                        '      contents: read\n      actions: read\n      pull-requests: read\n')
         (root/'.github/workflows'/filename).write_text('name: '+title+'\non:\n  schedule:\n'

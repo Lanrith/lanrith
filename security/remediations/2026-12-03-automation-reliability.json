@@ -30,7 +30,8 @@
     "Patch the six current Alloy UI advisories, record the required companion update, advance the local package revision and synchronize policy and input hashes.",
     "Check the failed job and step before reading disk-preparation source. Non-capacity failures are ignored without retrying compilation or security failures.",
     "Use minimum security floors in regression tests instead of historical exact versions so subsequent verified patches remain eligible.",
-    "Recover missed retained-security scans and dependency evaluations from watchdog activity, with active-run checks, persisted dispatch reservations and current-main binding."
+    "Recover missed retained-security scans and dependency evaluations from watchdog activity, with active-run checks, persisted dispatch reservations and current-main binding.",
+    "Use a repository-scoped contents-only updater App token for authenticated draft recovery, retaining the reusable workflow caller permissions supported by already-deployed controllers."
   ],
   "security_updates": [
     {
@@ -126,7 +127,45 @@
       ],
       "reason_count": 7,
       "mode": "Isolated full proposal generation against protected main; no approval, merge or publication performed."
-    }
+    },
+    "existing_archive_recovery": [
+      {
+        "tag": "audit-publication-46323760709-1",
+        "source_commit": "ef4613c8323def2352d2d3f3edaad31a22070b6e",
+        "original_run": 46323760709,
+        "original_attempt": 1,
+        "assets": 3,
+        "authentication": "pass",
+        "publication": "not performed"
+      },
+      {
+        "tag": "audit-proposal-47061923277-1",
+        "source_commit": "ef4613c8323def2352d2d3f3edaad31a22070b6e",
+        "original_run": 47061923277,
+        "original_attempt": 1,
+        "assets": 4,
+        "authentication": "pass",
+        "publication": "not performed"
+      },
+      {
+        "tag": "audit-decision-46981827086-1",
+        "source_commit": "ef4613c8323def2352d2d3f3edaad31a22070b6e",
+        "original_run": 46981827086,
+        "original_attempt": 1,
+        "assets": 3,
+        "authentication": "pass",
+        "publication": "not performed"
+      },
+      {
+        "tag": "audit-cleanup-47062175846-1",
+        "source_commit": "ef4613c8323def2352d2d3f3edaad31a22070b6e",
+        "original_run": 47062175846,
+        "original_attempt": 1,
+        "assets": 3,
+        "authentication": "pass",
+        "publication": "not performed"
+      }
+    ]
   },
   "trust_boundaries": {
     "untrusted": "PR files, npm discovery results, draft assets and Actions inventory",
