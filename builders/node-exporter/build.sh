@@ -12,4 +12,4 @@ go test ./...
 CGO_ENABLED=0 go build -trimpath -buildvcs=true \
     -ldflags "-X github.com/prometheus/common/version.Version=$LANRITH_PACKAGE_VERSION" \
     -o /work/node_exporter .
-python3 /work/collect-notices.py go --output /work/exporter-notices.txt
+python3 /work/collect_notices.py go --output /work/exporter-notices.txt

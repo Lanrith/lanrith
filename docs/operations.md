@@ -175,7 +175,7 @@ Rotate credentials by building a new image. Each slot retains its own
 credentials. Before cutover, generate a plan from the mounted, verified roots.
 
 ```bash
-tool=scripts/qualify-credential-rotation.py
+tool=scripts/qualify/credentials/qualify_credential_rotation.py
 slots=(--candidate "$candidate_root" --fallback "$fallback_root")
 python3 "$tool" "${slots[@]}" plan > rotation.json
 ```
@@ -384,7 +384,7 @@ state volume or update slots.
 Create a USB installer from the owner's authenticated factory release directory:
 
 ```sh
-sudo python3 scripts/make-media.py /path/to/factory --certificate /independent/trust/boot.crt \
+sudo python3 scripts/build/make_media.py /path/to/factory --certificate /independent/trust/boot.crt \
   --target /dev/disk/by-id/usb-selected-device
 ```
 
@@ -406,9 +406,9 @@ final. Prepare the strict `campaign.json` binding described in
 and run:
 
 ```sh
-python3 scripts/evidence-bundle.py seal /absolute/path/to/campaign \
+python3 scripts/release/evidence_bundle.py seal /absolute/path/to/campaign \
   --key /independent/evaluation.key
-python3 scripts/evidence-bundle.py verify /absolute/path/to/campaign \
+python3 scripts/release/evidence_bundle.py verify /absolute/path/to/campaign \
   --certificate /independent/evaluation.crt
 ```
 

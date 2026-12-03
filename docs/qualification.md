@@ -28,7 +28,7 @@ Qualification prereleases remain ineligible for production until these gates
 pass. Private owner topologies and their evidence stay in the owner's repository.
 Do not transplant qualification claims from an earlier repository or release.
 
-`tests/packets.py` exercises the generated firewall using real IPv4 and IPv6
+`tests/native/firewall/packets.py` exercises the generated firewall using real IPv4 and IPv6
 connections in disposable namespaces. It checks management access, unsolicited
 uplink traffic, inter-network isolation, directional port grants, disabled
 service ports, spoof rejection, NAT44 and IPv6 source preservation.
@@ -58,7 +58,7 @@ runs, median goodput, packets per second, per-core utilization, retransmissions,
 TUN and NIC drops, and UDP loss and p95 RTT during load. Identify the
 saturated link, shaper or CPU before changing production settings.
 
-`tests/nat64_capacity_native.py` exercises this measurement path in the
+`tests/native/translation/nat64_capacity_native.py` exercises this measurement path in the
 disconnected systemd fixture with all three translators. It accepts
 `--seconds`, `--rounds`, an optional `--wan-mbit` CAKE rate and a candidate
 `--tayga-deb`. It tests PTB on a 1,492-byte IPv4 bottleneck with a larger
@@ -66,7 +66,7 @@ synthetic IPv6 ingress. The client must receive ICMPv6 type 2, code 0 with MTU
 1,512, then receive a reply to a boundary-sized and a smaller datagram.
 Physical qualification requires a receipt for the intended hardware and traffic mix.
 
-The required native parser check also runs `tests/dhcp_native.py`. In private
+The required native parser check also runs `tests/native/dhcp/dhcp_native.py`. In private
 mount/network namespaces it loads an older-schema synthetic Kea lease file with
 an explicit subnet ID, checks native assigned-address counts before renewal,
 receives DHCPACK, restarts Kea and repeats. It verifies that the lease retains
@@ -74,7 +74,7 @@ its ID, that canonical owner snapshots preserve it and that Kea accepts the
 supported upper bound. Actual owner lease import and populated-image upgrade/
 rollback still require the corresponding owner artifacts and state.
 
-Run `python3 tests/extensions_native.py --result /output/extension-systemd.json`
+Run `python3 tests/native/extensions/extensions_native.py --result /output/extension-systemd.json`
 in an uninitialized, offline systemd container with a synchronized host clock.
 In the dedicated no-NIC QEMU guest booted with `rdinit=/fixture-init`, add
 `--fixture-clock` to establish the native policy helper's clock prerequisite
@@ -85,13 +85,13 @@ core acceptance intact. A separate mandatory failure blocks the native
 boot-complete target. The report records the clock mode and any of the four
 allow-listed container mount failures reset by the fixture.
 
-`tests/storage.py` creates a signed synthetic EROFS image and expands it with
+`tests/native/factory/storage.py` creates a signed synthetic EROFS image and expands it with
 the matching builder's `systemd-repart`. It verifies that the second slot and
 state appear without moving or changing signed data, hashes or signatures.
 It uses regular files and a disposable test authority. TPM and encrypted-state
 boot behavior remain separate qualification requirements.
 
-`tests/logs_native.py` qualifies the selected Alloy binary in an offline
+`tests/native/logs/logs_native.py` qualifies the selected Alloy binary in an offline
 namespace. It imports missing, empty and ordinary journal messages. The first
 two produce the fixed body `journal message absent`. The test checks the
 stopped queue files for unselected fields and reads the redacted bodies, native
@@ -109,7 +109,7 @@ and the rendered Service, Deployment and CiliumNetworkPolicy in one or more
 YAML files. The following names are examples.
 
 ```sh
-python3 scripts/check-log-receiver.py --image-root ./image \
+python3 scripts/qualify/logs/check_log_receiver.py --image-root ./image \
   --service monitoring/router-ingest ./rendered-router-ingest.yaml
 ```
 
@@ -133,7 +133,7 @@ host=$(cat ./image/etc/hostname)
 curl --fail --silent --show-error --get "$LOKI_READ_URL/loki/api/v1/query_range" \
   --data-urlencode "query={host=\"$host\",job=\"router-journal\",unit=\"lanrith-telemetry-heartbeat.service\"}" \
   --data-urlencode 'since=5m' --data-urlencode 'limit=100' -o ./range.json &&
-python3 scripts/check-heartbeat-receipts.py --image-root ./image \
+python3 scripts/qualify/logs/check_heartbeat_receipts.py --image-root ./image \
   --status ./accepted-status.json ./range.json
 ```
 
@@ -173,7 +173,7 @@ while that reader cannot read the exporter credential and unrelated service
 identities cannot read the observation. The health collector rejects stale or
 previous-boot observations; it does not replace unavailable counters with zero.
 
-`tests/directory_native.py` qualifies the directory reader's generated host
+`tests/native/directory/directory_native.py` qualifies the directory reader's generated host
 egress and the separate TLS observer in an offline namespace. Synthetic peers
 exercise both address families, LDAPS, StartTLS, incorrect names and authorities,
 expired certificates, plaintext refusal and slow peers. Working alternate
@@ -201,20 +201,20 @@ keeps its expiry. Record the provider artifact, search mode and reader/helper
 digests. A successful TLS bind alone establishes neither membership nor withdrawal.
 
 The offline systemd fixture runs the reader and enforcing helper with synthetic
-StartTLS results. Run `tests/policy_service_graph_native.py --check-unpaged` with
+StartTLS results. Run `tests/native/policy/policy_service_graph_native.py --check-unpaged` with
 the same `--candidate`, `--collector-sha256` and `--result` inputs as the
 binding-service fixture. It checks both paging and ordinary searches, including
 limits, interrupted reads, kernel grant expiry and withdrawal. The
 `--check-provider` flag runs the paging checks supported by Policy Agent v0.1.18.
 
-`scripts/qualify-credentials.py` runs the generated credential socket and units
+`scripts/qualify/credentials/qualify_credentials.py` runs the generated credential socket and units
 under systemd in an offline disposable container. It resolves the reviewed local
 builder to an immutable image ID, mounts public source read-only, and supplies
 no owner input, key, physical disk, daemon socket or host cgroup bind. Readiness
 polls the same container through transient observation failures; the runner
 does not restart it. A timeout or failed cleanup cannot publish a passing result.
 
-`tests/credentials_native.py` checks operator staging/confirmation, rejected
+`tests/native/credentials/credentials_native.py` checks operator staging/confirmation, rejected
 root and unrelated users, unchanged consumers after malformed input, native
 LoadCredential bytes, an empty capability set, no-new-privileges, INET/write
 denial and an uninterrupted completion observer. Completed failed requests are
@@ -249,7 +249,7 @@ measurements and the current observation-admission source hash. These component
 tests do not establish a complete extension's event schema or durable image
 lifecycle; generated-unit resource/log-rate settings still need image testing.
 
-`scripts/qualify-ids.py` runs the IDS gate with the exact base archive and a
+`scripts/qualify/ids/qualify_ids.py` runs the IDS gate with the exact base archive and a
 matching local builder. It resolves the builder to an immutable image ID, mounts
 source and the archive read-only, and mounts a new empty staging directory for
 output. The offline container has bounded memory/PIDs and explicit namespace and
@@ -257,13 +257,13 @@ network capabilities. It publishes the report only after removing the owned
 container and staging directory. For example, on the build host:
 
 ```sh
-python3 scripts/qualify-ids.py --builder REVIEWED_LOCAL_BUILDER \
+python3 scripts/qualify/ids/qualify_ids.py --builder REVIEWED_LOCAL_BUILDER \
   --base /absolute/path/lanrith-base.tar.gz \
   --result /absolute/output/ids-qualification.json
 ```
 
 Docker is the default runtime; `--runtime podman` selects Podman. The output
-directory must exist and the result must be new. `tests/ids_native.py` hashes the
+directory must exist and the result must be new. `tests/native/ids/ids_native.py` hashes the
 canonical root-owned detector executable inside the archive without extracting
 the filesystem, then requires the matching builder executable to have identical
 bytes. It parses the generated configuration and admitted alert rules, runs the
@@ -290,17 +290,17 @@ topology. A standalone component run without `--base` emits diagnostic output
 only; publishing native evidence requires both `--base` and `--result`.
 
 To qualify maintenance on a disconnected systemd guest with the selected
-packages, run `python3 tests/ids_systemd_native.py --isolated`. The test
+packages, run `python3 tests/native/ids/ids_systemd_native.py --isolated`. The test
 reapplies tmpfiles, rotates EVE through the managed unit, reads capture counters,
 and checks both sides of the rotation against numbered traffic. The OTLP test
-uses `python3 tests/ids_delivery_native.py --alloy /path/to/reviewed/alloy`
+uses `python3 tests/native/ids/ids_delivery_native.py --alloy /path/to/reviewed/alloy`
 in a separate offline Debian fixture with journal tooling. For a physical
 capacity claim, agree the sustained packet rate, burst length, maximum capture
 loss and forwarding latency before testing. Record the NIC/driver/offloads,
 NIC missed/dropped counters, kernel capture losses, TCP gaps, memory pressure,
 CPU and peak cgroup memory during each run.
 
-The DNS observation gate also runs before base promotion. `scripts/qualify-dns.py`
+The DNS observation gate also runs before base promotion. `scripts/qualify/dns/qualify_dns.py`
 starts a fresh offline systemd container, with source and base archive mounted
 read-only and only a private result directory writable. It extracts only the two
 canonical root-owned Unbound and checkconf executables into that disposable
@@ -313,13 +313,13 @@ evidence prevent a passing result from being published.
 The native checks cover IPv4 and IPv6 client observations over UDP and TCP,
 reader/producer custody, crash and reconnect, absent and stalled readers,
 disabled selection and the global boot check during a collector failure.
-`qualify-base.py` requires fresh evidence for the same filesystem. Consumer
+`qualify_base.py` requires fresh evidence for the same filesystem. Consumer
 admission authenticates its hash and rechecks the claim at the original base
 qualification time; a later security reassessment can retain the exact unchanged
 base. These component checks do not qualify full-image DNSSEC, recursion,
 authoritative updates, translated clients, packet load or image recovery.
 
-`tests/vm.py` is the native UEFI qualification runner used by the full base
+`tests/vm/platform/vm.py` is the native UEFI qualification runner used by the full base
 build. It creates regular-file disks, a disposable TPM, its own SSH agent and
 a test signing authority in tmpfs. Restricted guest networking permits only
 loopback administration. It exercises installation read-back, Secure Boot,
@@ -332,9 +332,9 @@ serial transcripts and test credentials are not release artifacts. Adding
 this runner does not establish a passing result: the actual candidate must
 complete it before production admission can be enabled.
 
-`tests/test_factory_console.py` uses real pseudo-terminals to check both input
+`tests/unit/runtime/factory/test_factory_console.py` uses real pseudo-terminals to check both input
 choices, ownership through destructive confirmation, absent devices, stale input,
-disconnects and private-output isolation. `tests/qualify_factory_consoles_vm.py`
+disconnects and private-output isolation. `tests/vm/recovery/qualify_factory_consoles_vm.py`
 adds a diskless, network-disabled QEMU drill with actual Linux VGA/keyboard and
 UART drivers. It selects each console, checks that choices appear on both, and
 confirms that synthetic private material appears only on the selected console.
@@ -382,7 +382,7 @@ compromised root is not evidence that live policy remains intact. Qualification
 records queue saturation/eviction behavior, collector outage recovery and
 redaction fixtures without retaining credentials.
 
-For SNMP, run `python3 tests/snmp_pollers_systemd.py --disposable-systemd`
+For SNMP, run `python3 tests/native/snmp/snmp_pollers_systemd.py --disposable-systemd`
 as root in an uninitialized Debian systemd VM with only loopback. Install the
 appliance's Net-SNMP binaries and libraries, or mount its root read-only at
 `/opt/fixture-platform`. The fixture builds two credential-bearing overlays,
@@ -391,7 +391,7 @@ reads a host IF-MIB counter from the normal and failover addresses. It also
 withdraws a shared prefix while the prior UDP tuple is still established.
 
 For the signed-boot rehearsal, supply each build with the matching synthetic
-`profile(sequence)` from `tests/snmp_slot_probe.py`, encoded by
+`profile(sequence)` from `tests/native/snmp/snmp_slot_probe.py`, encoded by
 `credential_image.snmp_grammar().configuration`. Enable the `fixture-monitor`
 user and boot sequences 9, 10, 9 and 10 against one encrypted state volume.
 Run `python3 snmp_slot_probe.py SEQUENCE INTERFACE` as root inside each boot
@@ -433,7 +433,7 @@ The final campaign is staged as one directory containing `campaign.json`,
 source commit, owner configuration, effective configuration, factory release,
 local patch and lab certificate digests; firmware, Secure Boot variables, disk
 and TPM baselines; every update candidate and disposable clone; deviations and
-required report/harness/oracle paths. Run `scripts/evidence-bundle.py seal` with
+required report/harness/oracle paths. Run `scripts/release/evidence_bundle.py seal` with
 a separate evaluation key, then verify with an independently obtained
 certificate. Verification recomputes every member and rejects missing, extra,
 altered, linked, noncanonical or wrong-authority bundles. The signing key and
@@ -444,7 +444,7 @@ Fresh-install recovery has additional VM runners and evidence described in
 cases against the release candidate. Historical tests that deliberately override
 experimental gates do not qualify the supported compiled-policy path.
 
-The optional `tests/policy_bindings_component_native.py` fixture exercises a
+The optional `tests/native/policy/policy_bindings_component_native.py` fixture exercises a
 nonempty cohort with the generated binding service, real helper IPC, nftables,
 Kea and local journal provenance. Run it only in a new offline systemd container
 with its own mount/network namespaces, no external interfaces and no installed
@@ -453,7 +453,7 @@ and `candidate.json` at `/candidate`, and a new private result directory at
 `/output`:
 
 ```sh
-PYTHONPATH=/source python3 -B /source/tests/policy_bindings_component_native.py \
+PYTHONPATH=/source python3 -B /source/tests/native/policy/policy_bindings_component_native.py \
   --candidate /candidate --collector-sha256 REVIEWED_COLLECTOR_SHA256 \
   --result /output/native.json
 ```
@@ -480,7 +480,7 @@ The fixture still compiles the unchanged normalized policy baseline against that
 actual loaded ruleset, matching image finalization order. Both hooks are local
 test composition only; they grant no image or selected-package admission.
 
-The experimental `tests/firewall_metadata_native.py` fixture tests an NFLOG
+The experimental `tests/native/firewall/firewall_metadata_native.py` fixture tests an NFLOG
 codec and generated default-deny instrumentation. Its `--service` variant adds
 actual build-allocated accounts, generated systemd wiring and the bounded spool.
 The candidate has no current release or full-image admission. Run it only in an
@@ -515,7 +515,7 @@ bounds. The remaining NET_ADMIN bounding bit cannot restore cleared capabilities
 under NoNewPrivileges. Consumer mapping and complete-image qualification remain
 required before release.
 
-`scripts/qualify-firewall.py` is a required base-build gate. It stages the exact
+`scripts/qualify/firewall/qualify_firewall.py` is a required base-build gate. It stages the exact
 archived nft executable at its fixed native path and checks its complete loaded
 shared-library closure against ordinary root-owned files in the same archive.
 Missing, duplicate, linked or unsafe targets fail qualification. A broken
@@ -542,7 +542,7 @@ network namespace on the qualification station lets the profile stay on that
 station.
 
 ```sh
-python3 scripts/qualify-ntp-client.py --profile candidate.yaml --network home
+python3 scripts/qualify/ntp/qualify_ntp_client.py --profile candidate.yaml --network home
 ```
 
 The command uses the kernel's route to each advertised IPv4 or IPv6 listener
@@ -560,7 +560,7 @@ observer still records a successful tracking query. Restore the path and
 verify client acceptance. Separately interrupt only the fixture’s upstream,
 compare the reference timestamp and estimated error to the declared clock
 objective, then restore the reference and wait for a newer reference update.
-`tests/ntp_client_systemd.py` exercises this sequence against a clock-disabled
+`tests/native/ntp/ntp_client_systemd.py` exercises this sequence against a clock-disabled
 appliance daemon with synthetic LAN and upstream namespaces. Its `--timers`
 mode stops the observer and collector timers independently and checks the real
 textfile exporter through expiry and recovery.

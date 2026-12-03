@@ -1,0 +1,124 @@
+"""Conditional event skips cannot hide or falsely report maintenance failures."""
+
+import datetime as dt
+import importlib.util
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+spec = importlib.util.spec_from_file_location(
+    'maintenance_watchdog', Path(__file__).parents[3] / 'scripts/maintenance/watchdog.py'
+)
+watchdog = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(watchdog)
+
+
+class MaintenanceWatchdogTests(unittest.TestCase):
+    """Reconcile scheduled watchdog checks with skipped and concurrently finishing jobs."""
+
+    def setUp(self) -> None:
+        """Pin the watchdog clock so run ages and retry windows are reproducible."""
+        self.clock = dt.datetime(2026, 11, 26, 10, tzinfo=dt.UTC)
+
+    def row(
+        self, identity: int = 1, conclusion: str = 'success', event: str = 'schedule', age: int = 1
+    ) -> dict:
+        """Build a completed workflow record with a selectable conclusion, event and age."""
+        return {
+            'id': identity,
+            'status': 'completed',
+            'conclusion': conclusion,
+            'event': event,
+            'updated_at': (self.clock - dt.timedelta(hours=age)).isoformat(),
+            'html_url': 'https://github.com/Lanrith/lanrith/actions/runs/' + str(identity),
+        }
+
+    def findings(self, proposer: list[dict], other: list[dict] | None = None) -> list:
+        """Inspect the supplied workflow histories using the fixture clock."""
+
+        def api(endpoint: str) -> dict:
+            return {
+                'workflow_runs': proposer
+                if '/update-inputs.yml/' in endpoint
+                else (other or [self.row()])
+            }
+
+        with patch.object(watchdog, 'api', side_effect=api):
+            return watchdog.assess('Lanrith/lanrith', [], clock=lambda: self.clock)[0]
+
+    def test_completion_during_each_api_read_is_not_future_dated(self) -> None:
+        """Completion during each API read is not future dated."""
+        observation = self.clock
+        stable = [{'draft': False, 'prerelease': False, 'tag_name': 'v0.1.36'}]
+
+        def api(_endpoint: str) -> dict:
+            nonlocal observation
+            # Reproduce the overnight race: completion is seven seconds after
+            # the request starts and visible by the time its response arrives.
+            completed = observation + dt.timedelta(seconds=7)
+            observation += dt.timedelta(seconds=12)
+            return {'workflow_runs': [{**self.row(), 'updated_at': completed.isoformat()}]}
+
+        with patch.object(watchdog, 'api', side_effect=api):
+            findings, latest = watchdog.assess('Lanrith/lanrith', stable, clock=lambda: observation)
+
+        self.assertEqual(findings, [])
+        self.assertEqual(latest, stable[0])
+
+    def test_security_freshness_still_rejects_missing_stale_and_future_runs(self) -> None:
+        """Security freshness still rejects missing stale and future runs."""
+        stable = [{'draft': False, 'prerelease': False, 'tag_name': 'v0.1.36'}]
+
+        def check_run_age(runs: list[dict]) -> None:
+            with self.subTest(runs=runs):
+
+                def api(endpoint: str) -> dict:
+                    return {
+                        'workflow_runs': runs
+                        if '/security-audit.yml/' in endpoint
+                        else [self.row()]
+                    }
+
+                with patch.object(watchdog, 'api', side_effect=api):
+                    findings, _ = watchdog.assess(
+                        'Lanrith/lanrith', stable, clock=lambda: self.clock
+                    )
+
+                self.assertTrue(any('within 18 hours' in item for item in findings))
+
+        for runs in ([], [self.row(age=19)], [self.row(age=-1)]):
+            check_run_age(runs)
+
+    def test_healthy_scan_skip_preserves_recent_actual_success(self) -> None:
+        """Healthy scan skip preserves recent actual success."""
+        self.assertEqual(self.findings([self.row(2, 'skipped', 'workflow_run'), self.row()]), [])
+
+    def test_conditional_skip_cannot_mask_a_failed_actual_evaluation(self) -> None:
+        """Conditional skip cannot mask a failed actual evaluation."""
+        result = self.findings(
+            [self.row(2, 'skipped', 'workflow_run'), self.row(conclusion='failure')]
+        )
+
+        self.assertTrue(any('update-inputs.yml: failure' in item for item in result))
+
+    def test_skipped_scheduled_or_manual_evaluation_still_requires_attention(self) -> None:
+        """Skipped scheduled or manual evaluation still requires attention."""
+        for event in ('schedule', 'workflow_dispatch', 'repository_dispatch'):
+            with self.subTest(event=event):
+                result = self.findings([self.row(2, 'skipped', event), self.row()])
+
+                self.assertTrue(any('update-inputs.yml: skipped' in item for item in result))
+
+    def test_skips_do_not_reset_freshness_or_hide_a_stopped_schedule(self) -> None:
+        """Skips do not reset freshness or hide a stopped schedule."""
+        for previous in ([], [self.row(age=9)], [self.row(age=-1)]):
+            with self.subTest(previous=previous):
+                result = self.findings([self.row(2, 'skipped', 'workflow_run'), *previous])
+
+                self.assertTrue(any('within 8 hours' in item for item in result))
+
+    def test_skip_in_another_workflow_is_not_ignored(self) -> None:
+        """Skip in another workflow is not ignored."""
+        result = self.findings([self.row()], [self.row(2, 'skipped', 'workflow_run')])
+
+        self.assertTrue(any('security-audit.yml: skipped' in item for item in result))

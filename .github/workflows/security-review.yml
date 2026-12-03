@@ -64,7 +64,7 @@ jobs:
         run: |
           args=()
           if [[ -n "$PR_NUMBER" ]]; then [[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]]; args+=(--pr "$PR_NUMBER"); fi
-          python3 tools/scripts/security-updates.py review-event --output "$RUNNER_TEMP/update-record.json" "${args[@]}"
+          python3 tools/scripts/maintenance/security_updates.py review-event --output "$RUNNER_TEMP/update-record.json" "${args[@]}"
       - id: upload
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -129,7 +129,7 @@ jobs:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
         run: |
           [[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]]
-          python3 tools/scripts/security-updates.py admission --pr "$PR_NUMBER" --output decision/update-record.json
+          python3 tools/scripts/maintenance/security_updates.py admission --pr "$PR_NUMBER" --output decision/update-record.json
       - id: upload
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -194,7 +194,7 @@ jobs:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
         run: |
           [[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]]
-          python3 tools/scripts/security-updates.py approve --pr "$PR_NUMBER" --output decision/update-record.json
+          python3 tools/scripts/maintenance/security_updates.py approve --pr "$PR_NUMBER" --output decision/update-record.json
       - id: upload
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -268,5 +268,5 @@ jobs:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
         run: |
           [[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]]
-          python3 tools/scripts/security-updates.py finalize --pr "$PR_NUMBER" \
+          python3 tools/scripts/maintenance/security_updates.py finalize --pr "$PR_NUMBER" \
             --audit-tag "$AUDIT_TAG" --output decision/update-record.json

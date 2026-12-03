@@ -67,7 +67,7 @@ jobs:
           sudo apt-get install --yes python3-yaml
       - name: Verify the platform and compile the request
         run: |
-          python3 tools/scripts/consumer.py preflight --owner owner \
+          python3 tools/scripts/build/consumer.py preflight --owner owner \
             --bundle "$RUNNER_TEMP/platform" --request "$RUNNER_TEMP/request.json"
       - id: upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -116,10 +116,10 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install --yes python3-yaml
       - name: Check the selected private signing profile
-        run: python3 tools/scripts/consumer.py check-setup --owner owner
+        run: python3 tools/scripts/build/consumer.py check-setup --owner owner
       - name: Reverify the request and fetch the builder before accessing keys
         run: |
-          python3 tools/scripts/consumer.py qualify-signing --owner owner --bundle "$RUNNER_TEMP/platform" \
+          python3 tools/scripts/build/consumer.py qualify-signing --owner owner --bundle "$RUNNER_TEMP/platform" \
             --request request/request.json
       - name: Assemble and sign admitted inputs offline
         env:
@@ -130,7 +130,7 @@ jobs:
           LANRITH_PCR_CERTIFICATE: ${{ secrets.LANRITH_PCR_CERTIFICATE }}
           LANRITH_RECOVERY_PASSPHRASE_HASH: ${{ secrets.LANRITH_RECOVERY_PASSPHRASE_HASH }}
         run: |
-          python3 tools/scripts/consumer.py assemble --owner owner --bundle "$RUNNER_TEMP/platform" \
+          python3 tools/scripts/build/consumer.py assemble --owner owner --bundle "$RUNNER_TEMP/platform" \
             --request request/request.json --output "$RUNNER_TEMP/release"
       - id: upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -178,12 +178,12 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install --yes python3-yaml
       - name: Verify signing protections
-        run: python3 tools/scripts/consumer.py check-setup --owner owner
+        run: python3 tools/scripts/build/consumer.py check-setup --owner owner
       - name: Sign evidence without executing an image or builder
         env:
           LANRITH_EVIDENCE_KEY: ${{ secrets.LANRITH_EVIDENCE_KEY }}
           LANRITH_EVIDENCE_CERTIFICATE: ${{ secrets.LANRITH_EVIDENCE_CERTIFICATE }}
-        run: python3 tools/scripts/private-evidence.py --owner owner --artifacts release
+        run: python3 tools/scripts/release/private_evidence.py --owner owner --artifacts release
       - id: upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
