@@ -1,33 +1,43 @@
 {
-  "base_sha": "0fd0c2ad8c518aa310a36a2b0242415a966e1a00",
-  "candidate_id": "145471e9fcd887f6e61cf665f9844ffa70e68831c59fcbaea5b2a3852b53429a",
+  "base_sha": "c173c2d41f0a81a1efc3cb9d8dff8b9d54904934",
+  "candidate_id": "2dae6960c7918d4caed81baec32c909789a0da4dd21802ac2cd8cbac0c3d3f4f",
   "changes": {
     "build-inputs.json": {
-      "after_sha256": "7a79f0a490c1490a8af9bccb06fdc070b8039cdfed719b05fad4b856d1288604",
-      "before_sha256": "6954fd44b6dd7ee8a58ac6f4fe192020c0f1c831f16130df27175a9bbaf130be"
+      "after_sha256": "bc2740a8db0c6ed9ddb628cb969cc2fa3b786cabc7cad72b4fd6ce8a18d782d0",
+      "before_sha256": "42871279a2e630884a69dc6372ff65c12f4f14bc0f974f95fdb9d8b076c01a7d"
     },
     "security/policy.json": {
-      "after_sha256": "dd282b90366def6bd850b21089b3909f8634e5e2568d07763afc07c4f1709f0e",
-      "before_sha256": "39c5b7c730bf3a12ca55276bc88d94697ddff88728ca39be28229fda25adc379"
+      "after_sha256": "225b303908a2aa965db880636b4b237d8bbafda9dba7461083643c943aabc978",
+      "before_sha256": "c999b103261e7e47bc7ca4e7032c846726b0d64574dcad63af5296c9a405d12e"
     }
   },
-  "created_at": "2026-11-29T11:02:06.721866+00:00",
+  "created_at": "2026-12-03T17:51:54.381729+00:00",
   "kind": "security-update-candidate",
   "policy_sha256": "bd7278f8871a9d9ff91442f88fd1b0b40af39457e71c62fb91699d9c1fd9afa1",
-  "producer_sha": "0fd0c2ad8c518aa310a36a2b0242415a966e1a00",
+  "producer_sha": "c173c2d41f0a81a1efc3cb9d8dff8b9d54904934",
   "reasons": [
     {
       "ecosystem": "Lanrith",
-      "evidence_sha256": "3aea0a3fc985522c5eecb9638037f1da3a97c8f5ddf0fb6001b0d5b6787c7e6e",
-      "fixed": "v0.1.14",
-      "id": "Lanrith/discovery-bridge@v0.1.14",
-      "installed": "v0.1.13",
+      "evidence_sha256": "597f36d7a665855e59eb43a7d99712fb76e5297553aaf32dd4afb5dafd7bd791",
+      "fixed": "v0.1.15",
+      "id": "Lanrith/discovery-bridge@v0.1.15",
+      "installed": "v0.1.14",
       "package": "discovery-bridge",
-      "source": "https://github.com/Lanrith/discovery-bridge/releases/tag/v0.1.14",
+      "source": "https://github.com/Lanrith/discovery-bridge/releases/tag/v0.1.15",
+      "type": "qualified-component-update"
+    },
+    {
+      "ecosystem": "Lanrith",
+      "evidence_sha256": "40e33cd5cc7dd6814a15402bf9be74f6fd7727b76d6550253ae2cae83591491c",
+      "fixed": "v0.1.20",
+      "id": "Lanrith/router-policy-agent@v0.1.20",
+      "installed": "v0.1.19",
+      "package": "router-policy-agent",
+      "source": "https://github.com/Lanrith/router-policy-agent/releases/tag/v0.1.20",
       "type": "qualified-component-update"
     }
   ],
-  "remediation_id": "security-baec1b43707f1aa3cbee",
+  "remediation_id": "security-e1ab165417664d06d70d",
   "repository": "Lanrith/lanrith",
   "requires_human": false,
   "schema": 1
