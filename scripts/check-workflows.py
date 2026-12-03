@@ -62,6 +62,8 @@ for path in (root/'.github/workflows').glob('*.yml'):
         preparation_source = (root/'scripts/prepare-runner.py').read_text()
         assert 'MINIMUM_FREE_BYTES = 60 * 1024**3' in preparation_source, 'The reviewed 60 GiB build budget must remain enforced'
     if path.name == 'package-check.yml':
+        assert value['concurrency']['cancel-in-progress'] == "${{ github.event_name == 'pull_request' }}", \
+            'Superseded PR qualification must not block the current head or waste build storage'
         jobs = value['jobs']
         assert jobs['preflight']['uses'] == './.github/workflows/check.yml', path.name
         assert jobs['cache']['needs'] == 'preflight', 'Cache handoffs must wait for source qualification'

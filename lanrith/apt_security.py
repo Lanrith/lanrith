@@ -36,16 +36,33 @@ def selected(project, distribution):
     return pin
 
 
-def download(item, destination):
+def download(item, destination, *, debian_pool_path=None):
     require(not destination.exists() and not destination.is_symlink(), 'APT bootstrap download must be new.')
-    for host in HOSTS:
+    require(re.fullmatch(r'[a-z0-9][a-z0-9+._~-]*\.deb', item['filename']) and
+            re.fullmatch(r'[0-9a-f]{40}', item['locator']) and
+            re.fullmatch(r'[0-9a-f]{64}', item['sha256']) and
+            type(item['size']) is int and 0 < item['size'] <= 16*1024**2,
+            'Invalid checksum-locked Debian package download.')
+    sources = [(host, 'https://'+host+'/file/'+item['locator']+'/'+item['filename']) for host in HOSTS]
+    if debian_pool_path is not None:
+        require(re.fullmatch(r'pool/main/[a-z0-9][a-z0-9+.-]*/[a-z0-9][a-z0-9+.-]*/'+
+                            re.escape(item['filename']), debian_pool_path) and
+                '..' not in debian_pool_path.split('/'), 'Invalid authenticated Debian pool path.')
+        sources.insert(0, ('deb.debian.org', frozen_apt.ORIGINS['debian']+'/'+debian_pool_path))
+    failures = []
+    for host, url in sources:
         with tempfile.TemporaryDirectory(prefix='.apt-security.',dir=destination.parent) as temporary:
             output = Path(temporary)/'package.deb'
-            url = 'https://'+host+'/file/'+item['locator']+'/'+item['filename']
-            result = subprocess.run(['curl','--disable','--proto','=https','--tlsv1.2','--fail','--silent',
-                '--show-error','--connect-timeout','5','--max-time','30','--retry','1','--retry-max-time','35',
-                '--max-filesize',str(item['size']),'--output',str(output),'--write-out','%{http_code}','--url',url],
-                stdin=subprocess.DEVNULL,capture_output=True,text=True,timeout=70)
+            try:
+                result = subprocess.run(['curl','--disable','--proto','=https','--tlsv1.2','--fail','--silent',
+                    '--show-error','--connect-timeout','5','--max-time','30','--retry','1','--retry-max-time','35',
+                    '--max-filesize',str(item['size']),'--output',str(output),'--write-out','%{http_code}','--url',url],
+                    stdin=subprocess.DEVNULL,capture_output=True,text=True,timeout=70)
+            except subprocess.TimeoutExpired:
+                failures.append(host+': transport timeout')
+                continue
+            require(re.fullmatch(r'[0-9]{3}', result.stdout), 'Malformed Debian package transport status.')
+            diagnostic = host+': curl='+str(result.returncode)+', HTTP='+result.stdout
             if result.returncode == 0 and result.stdout == '200':
                 require(output.is_file() and not output.is_symlink() and output.stat().st_size == item['size'] and
                         hashlib.sha256(output.read_bytes()).hexdigest() == item['sha256'],
@@ -53,9 +70,11 @@ def download(item, destination):
                 output.replace(destination)
                 return
             require(result.returncode in (5,6,7,18,22,28,52,55,56) and
-                    result.stdout in ('000','429','500','502','503','504','200'),
-                    'APT security bootstrap failed a permanent HTTP or TLS check.')
-    require(False, 'Pinned APT security packages unavailable; no unpatched builder is admitted.')
+                    result.stdout in ('000','403','404','410','429','500','502','503','504','200'),
+                    'APT security bootstrap failed a permanent HTTP or TLS check ('+diagnostic+').')
+            failures.append(diagnostic)
+    require(False, 'Pinned APT security packages unavailable; no unpatched builder is admitted. '+
+            '; '.join(failures))
 
 
 def stage(project, context, distribution):

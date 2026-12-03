@@ -40,5 +40,6 @@ def stage(project, context):
     directory = context/'sensor-package'
     directory.mkdir()
     (directory/'InRelease').write_bytes(signed)
-    apt_security.download({**package, 'locator': selection['package_locator']}, directory/package['filename'])
+    apt_security.download({**package, 'locator': selection['package_locator']}, directory/package['filename'],
+        debian_pool_path='pool/main/s/suricata/'+package['filename'])
     (directory/'SHA256SUMS').write_text(package['sha256']+'  '+package['filename']+'\n')
