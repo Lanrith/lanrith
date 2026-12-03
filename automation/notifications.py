@@ -37,6 +37,24 @@ def same_subject(pr, head, base):
             pr['state'] == 'open' and not pr['draft'])
 
 
+def review_satisfied(repo, number, head, base):
+    """A displayed approval need not satisfy GitHub's last-push review rule."""
+    owner, name = repo.split('/')
+    response = api('graphql', method='POST', payload={
+        'query': 'query($owner:String!,$name:String!,$number:Int!) {'
+                 'repository(owner:$owner,name:$name) {pullRequest(number:$number) {'
+                 'number headRefOid baseRefOid reviewDecision}}}',
+        'variables': {'owner': owner, 'name': name, 'number': number}})
+    require(not response.get('errors') and response.get('data', {}).get('repository') is not None,
+            'GitHub did not return an authorized review decision.')
+    subject = response['data']['repository']['pullRequest']
+    require(subject and subject['number'] == number and subject['headRefOid'] == head and
+            subject['baseRefOid'] == base and
+            subject['reviewDecision'] in ('APPROVED', 'REVIEW_REQUIRED', 'CHANGES_REQUESTED'),
+            'GitHub review decision does not bind the current protected PR.')
+    return subject['reviewDecision'] == 'APPROVED'
+
+
 def defer_request(endpoint, record, readiness):
     """Withdraw an outstanding request when a new head or rerun is not ready."""
     pending = api(endpoint+'/requested_reviewers')
@@ -77,7 +95,10 @@ def request_review(repo, number, head, reason):
                r['state'] in ('APPROVED', 'CHANGES_REQUESTED', 'DISMISSED')]
     latest = max(reviews, key=lambda r: r['id']) if reviews else None
     if latest and latest['commit_id'] == head and latest['state'] in ('APPROVED', 'CHANGES_REQUESTED'):
-        return record | {'state': 'already-reviewed-current-head', 'review_id': latest['id']}
+        if latest['state'] == 'CHANGES_REQUESTED' or review_satisfied(repo, number, head, pr['base']['sha']):
+            return record | {'state': 'already-reviewed-current-head', 'review_id': latest['id']}
+        record['previous_review_id'] = latest['id']
+        record['reason'] += ' GitHub still requires independent approval after the latest push.'
     pending = api(endpoint+'/requested_reviewers')
     if any(r['login'] == HUMAN_REVIEWER for r in pending['users']):
         return record | {'state': 'already-requested'}

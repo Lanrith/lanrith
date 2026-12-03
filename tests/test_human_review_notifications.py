@@ -24,6 +24,8 @@ class HumanNotificationTests(unittest.TestCase):
             'head': {'sha': HEAD, 'ref': 'security/source-change', 'repo': {'full_name': REPO}},
             'base': {'sha': BASE, 'ref': 'main', 'repo': {'full_name': REPO}}}
         self.permission = 'admin'
+        self.review_decision = 'APPROVED'
+        self.graphql_head = HEAD
         self.requests, self.reviews, self.writes, self.assignees = [], [], [], []
         self.candidate = evidence.candidate(REPO, BASE, canonical(self.policy), {'.go-version': b'1.27.2\n'},
             {'.go-version': b'1.27.3\n'}, [{'id': 'GO-2026-6809', 'type': 'security-fix', 'ecosystem': 'Go',
@@ -41,6 +43,9 @@ class HumanNotificationTests(unittest.TestCase):
                 'status': 'completed', 'conclusion': 'success'} for n, name in enumerate(names)]}
 
     def api(self, endpoint, **kwargs):
+        if endpoint == 'graphql':
+            return {'data': {'repository': {'pullRequest': {'number': 12, 'headRefOid': self.graphql_head,
+                'baseRefOid': BASE, 'reviewDecision': self.review_decision}}}}
         if kwargs.get('method'):
             self.writes.append((endpoint, kwargs))
             if endpoint.endswith('/requested_reviewers'):
@@ -102,6 +107,39 @@ class HumanNotificationTests(unittest.TestCase):
         self.assertEqual(self.writes, [])
         self.reviews[0]['commit_id'] = 'd'*40
         self.assertEqual(self.request()['state'], 'requested')
+
+    def test_last_push_gate_requests_fresh_review_despite_a_displayed_approval(self):
+        self.reviews = [{'id': 9, 'state': 'APPROVED', 'commit_id': HEAD, 'user': {'login': 'mikenorgate'}}]
+        self.review_decision = 'REVIEW_REQUIRED'
+        result = self.request()
+        self.assertEqual(result['state'], 'requested')
+        self.assertEqual(result['previous_review_id'], 9)
+        self.assertIn('latest push', result['reason'])
+        self.assertEqual(self.request()['state'], 'already-requested')
+        self.assertEqual(len(self.writes), 1)
+
+    def test_displayed_approval_cannot_notify_while_ci_is_pending_or_failed(self):
+        self.reviews = [{'id': 9, 'state': 'APPROVED', 'commit_id': HEAD, 'user': {'login': 'mikenorgate'}}]
+        self.review_decision = 'REVIEW_REQUIRED'
+        for status, conclusion in (('in_progress', None), ('completed', 'failure')):
+            self.runs['.github/workflows/check.yml'][0].update(status=status, conclusion=conclusion)
+            with self.subTest(status=status):
+                self.assertTrue(self.request()['state'].startswith('deferred-ci-'))
+                self.assertEqual(self.writes, [])
+
+    def test_review_decision_cannot_be_used_for_another_head_or_unknown_state(self):
+        self.reviews = [{'id': 9, 'state': 'APPROVED', 'commit_id': HEAD, 'user': {'login': 'mikenorgate'}}]
+        for head, decision in (('d'*40, 'APPROVED'), (HEAD, None)):
+            self.graphql_head, self.review_decision = head, decision
+            with self.subTest(head=head, decision=decision), self.assertRaises(MaintenanceError):
+                self.request()
+            self.assertEqual(self.writes, [])
+
+    def test_changes_requested_remains_a_reviewed_state(self):
+        self.reviews = [{'id': 9, 'state': 'CHANGES_REQUESTED', 'commit_id': HEAD, 'user': {'login': 'mikenorgate'}}]
+        self.review_decision = 'CHANGES_REQUESTED'
+        self.assertEqual(self.request()['state'], 'already-reviewed-current-head')
+        self.assertEqual(self.writes, [])
 
     def test_drafts_and_closed_prs_do_not_notify_until_ready(self):
         self.pr['draft'] = True

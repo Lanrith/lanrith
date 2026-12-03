@@ -24,6 +24,10 @@
     {
       "run": "https://github.com/Lanrith/lanrith/actions/runs/47076136279",
       "problem": "Suricata staging stops on a snapshot transport response before compilation. The prior error suppresses its HTTP/curl status; both snapshot hosts and the official Debian pool serve the exact expected bytes in local probes."
+    },
+    {
+      "pull_request": "https://github.com/Lanrith/router-policy-agent/pull/41",
+      "problem": "A displayed current-head approval did not satisfy GitHub reviewDecision under last-push protection. Notification routing previously treated the approval row alone as sufficient and suppressed a fresh request."
     }
   ],
   "changes": [
@@ -37,7 +41,8 @@
     "Recover missed retained-security scans and dependency evaluations from watchdog activity, with active-run checks, persisted dispatch reservations and current-main binding.",
     "Use a repository-scoped contents-only updater App token for authenticated draft recovery, retaining the reusable workflow caller permissions supported by already-deployed controllers.",
     "Cancel superseded pull-request package qualification so old heads do not consume the build queue and duplicate large cache handoffs. Explicit dispatch and release concurrency remain independent.",
-    "Download the exact Suricata package from the official Debian pool path already authenticated by the frozen index, retaining snapshot fallbacks, exact size and SHA-256 checks. Bounded availability failures may try the approved alternate; TLS, redirects and content mismatch still abort. Report only validated HTTP/curl codes and fixed host names."
+    "Download the exact Suricata package from the official Debian pool path already authenticated by the frozen index, retaining snapshot fallbacks, exact size and SHA-256 checks. Bounded availability failures may try the approved alternate; TLS, redirects and content mismatch still abort. Report only validated HTTP/curl codes and fixed host names.",
+    "Before suppressing a human review notification for an existing approval, require GitHub reviewDecision=APPROVED bound to the exact PR head and base. If independent approval is still required, request it idempotently only after current-head CI passes. Never grant approval or bypass protection."
   ],
   "security_updates": [
     {
@@ -180,7 +185,8 @@
       "method": "Live full staging from the locked frozen index and official Debian pool; identical bytes also retrieved independently from both approved snapshot hosts."
     },
     "transport_regressions": "15 APT transport tests (one hosted-only test skipped) and one package-selection test passed; cover missing origins, timeouts, checksum mismatch, invalid paths, TLS/redirect rejection and diagnostic secret suppression.",
-    "final_local_regression": "Full suite: 1690 tests, 99 skipped, passed after transport and concurrency repairs. Workflow trust-boundary checks passed."
+    "final_local_regression": "Full suite: 1690 tests, 99 skipped, passed after transport and concurrency repairs. Workflow trust-boundary checks passed.",
+    "review_notifications": "29 focused notification tests passed, including displayed approval with an unsatisfied last-push gate, no request during pending/failed CI, changed-subject rejection and repeated-event idempotency."
   },
   "trust_boundaries": {
     "untrusted": "PR files, npm discovery results, draft assets and Actions inventory",
