@@ -72,6 +72,24 @@ class DraftRecoveryTests(unittest.TestCase):
                 self.restore()
             publish.assert_not_called()
 
+    def test_component_publication_trigger_preserves_the_authenticated_proposal(self):
+        self.producer.update(path='.github/workflows/update-inputs.yml', event='repository_dispatch')
+        self.record['topic'] = 'proposal'
+        self.record['files'] = {'update-record.json': self.record['files']['publication-verification.json']}
+        self.files['update-record.json'] = self.files.pop('publication-verification.json')
+        self.files[audit_archive.MANIFEST] = canonical(self.record)
+        self.release['tag_name'] = 'audit-proposal-123-1'
+        self.inventory()
+
+        def publish(directory, repo, run_id, attempt, source):
+            self.assertEqual((repo, run_id, attempt, source), (REPO, 123, 1, SOURCE))
+            self.assertEqual({p.name: p.read_bytes() for p in directory.iterdir()}, self.files)
+            self.assertEqual(self.commands[-1][:3], ('gh', 'attestation', 'verify'))
+            return self.release['tag_name']
+
+        with patch.object(audit_archive, 'publish', side_effect=publish):
+            self.assertEqual(self.restore(), 'audit-proposal-123-1')
+
     def test_tampered_or_missing_evidence_cannot_be_recovered(self):
         for change in ('missing', 'bytes', 'source', 'invocation'):
             with self.subTest(change=change):
@@ -96,7 +114,7 @@ class DraftRecoveryTests(unittest.TestCase):
 
     def test_fork_pr_running_job_and_wrong_producer_workflow_are_rejected(self):
         for change in ({'head_repository': {'full_name': 'someone/lanrith'}},
-                       {'event': 'pull_request'}, {'status': 'in_progress'},
+                       {'event': 'pull_request'}, {'event': 'repository_dispatch'}, {'status': 'in_progress'},
                        {'path': '.github/workflows/check.yml'}, {'head_branch': 'feature'}):
             with self.subTest(change=change):
                 self.setUp()

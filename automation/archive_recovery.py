@@ -15,6 +15,12 @@ PUBLISHERS = {
 EVENTS = frozenset(('workflow_run', 'workflow_dispatch', 'schedule', 'push'))
 
 
+def supported_event(producer):
+    """Component releases dispatch the proposer on protected main."""
+    return producer['event'] in EVENTS or (
+        producer['event'] == 'repository_dispatch' and producer['path'] == '.github/workflows/update-inputs.yml')
+
+
 def decisions(repo, reservations, *, get=api, clock=None):
     clock = clock or datetime.datetime.now(datetime.timezone.utc)
     query = urllib.parse.urlencode({'branch': 'main', 'status': 'failure', 'per_page': 100,
@@ -28,7 +34,7 @@ def decisions(repo, reservations, *, get=api, clock=None):
     actions, blockers, subjects = [], [], set()
     for producer in runs:
         path = producer['path']
-        if path not in PUBLISHERS or producer['head_branch'] != 'main' or producer['event'] not in EVENTS or \
+        if path not in PUBLISHERS or producer['head_branch'] != 'main' or not supported_event(producer) or \
                 producer.get('head_repository', {}).get('full_name') != repo or \
                 producer['status'] != 'completed' or producer['conclusion'] != 'failure':
             continue
@@ -83,7 +89,7 @@ def dispatch(repo, action, *, request=api):
     producer = request('repos/'+repo+'/actions/runs/'+str(action['run']))
     require(producer['run_attempt'] == action['attempt'] and producer['head_sha'] == action['head'] and
             producer['path'] == action['path'] and producer['head_branch'] == 'main' and
-            producer['event'] in EVENTS and producer.get('head_repository', {}).get('full_name') == repo and
+            supported_event(producer) and producer.get('head_repository', {}).get('full_name') == repo and
             producer['status'] == 'completed' and producer['conclusion'] == 'failure',
             'Archive producer changed before recovery dispatch.')
     job = request('repos/'+repo+'/actions/jobs/'+str(action['job']))

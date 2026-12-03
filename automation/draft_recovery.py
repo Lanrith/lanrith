@@ -6,7 +6,7 @@ import re
 import tempfile
 
 from . import audit_archive
-from .archive_recovery import EVENTS, PUBLISHERS
+from .archive_recovery import PUBLISHERS, supported_event
 from .common import api, canonical, document, now, pages, repository, require, run, timestamp
 
 
@@ -19,7 +19,7 @@ def restore(repo, release):
     producer = api('repos/'+repo+'/actions/runs/'+str(run_id))
     require(producer['id'] == run_id and producer['head_branch'] == 'main' and
             producer.get('head_repository', {}).get('full_name') == repo and
-            producer['event'] in EVENTS and producer['status'] == 'completed' and
+            supported_event(producer) and producer['status'] == 'completed' and
             0 < attempt <= producer['run_attempt'] <= 100 and
             topic in PUBLISHERS.get(producer['path'], {}).values(),
             'Audit draft does not identify a completed trusted producer.')

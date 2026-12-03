@@ -53,6 +53,25 @@ class ArchiveRecoveryTests(unittest.TestCase):
         self.assertEqual(blockers, [])
         self.assertEqual(actions[0]['topic'], 'publication')
 
+    def test_component_publication_trigger_can_recover_its_proposal_archive(self):
+        self.run.update(path='.github/workflows/update-inputs.yml', event='repository_dispatch')
+        self.jobs[0]['name'] = 'propose / archive / publish'
+        self.artifacts[0]['name'] = 'attested-maintenance-proposal-1'
+        actions, blockers, _ = self.decisions()
+        self.assertEqual(blockers, [])
+        self.assertEqual(len(actions), 1)
+        self.assertEqual(actions[0]['topic'], 'proposal')
+        recovery.dispatch('Lanrith/lanrith', actions[0], request=self.get)
+        self.assertEqual(self.writes, ['repos/Lanrith/lanrith/actions/jobs/456/rerun'])
+
+    def test_repository_dispatch_cannot_recover_an_unrelated_workflow(self):
+        action = copy.deepcopy(self.decisions()[0][0])
+        self.run['event'] = 'repository_dispatch'
+        self.assertEqual(self.decisions(), ([], [], set()))
+        with self.assertRaises(MaintenanceError):
+            recovery.dispatch('Lanrith/lanrith', action, request=self.get)
+        self.assertEqual(self.writes, [])
+
     def test_archive_recovered_by_current_code_does_not_rerun_the_old_job(self):
         with patch.object(recovery, 'archived', return_value=True):
             self.assertEqual(self.decisions(), ([], [], set()))
