@@ -51,6 +51,26 @@ def local_inventory(directory):
     return record, expected
 
 
+def find_release(repo, tag):
+    """Resolve drafts too: the REST tag endpoint only returns published releases."""
+    owner, name = repository(repo).split('/')
+    response = api('graphql', method='POST', payload={
+        'query': 'query($owner:String!,$name:String!,$tag:String!) {'
+                 'repository(owner:$owner,name:$name) {release(tagName:$tag) {databaseId tagName}}}',
+        'variables': {'owner': owner, 'name': name, 'tag': tag}})
+    require(not response.get('errors') and response.get('data', {}).get('repository') is not None,
+            'Archive lookup did not return an authorized repository.')
+    found = response['data']['repository']['release']
+    if found is None:
+        return None
+    require(found['tagName'] == tag and type(found['databaseId']) is int and found['databaseId'] > 0,
+            'Archive lookup returned a different release identity.')
+    release = api('repos/'+repo+'/releases/'+str(found['databaseId']))
+    require(release['id'] == found['databaseId'] and release['tag_name'] == tag,
+            'Archive identity changed during lookup.')
+    return release
+
+
 def publish(directory, repo, run_id, attempt, source):
     record, expected = local_inventory(directory)
     tag = identity(record)
@@ -60,7 +80,7 @@ def publish(directory, repo, run_id, attempt, source):
     endpoint = 'repos/'+repository(repo)+'/releases/tags/'+tag
     for retry in range(3):
         try:
-            release = api(endpoint, missing_ok=True)
+            release = find_release(repo, tag)
             if release is None:
                 # The archive tag is a storage anchor on protected main. The
                 # attested manifest retains the exact original source identity.
@@ -84,7 +104,11 @@ def publish(directory, repo, run_id, attempt, source):
             for name in sorted(set(expected)-set(actual)):
                 run('gh', 'release', 'upload', tag, '--repo', repo, str(directory/name), capture_output=True)
             # Re-read after uploads, including recovery from a lost response.
-            release = api(endpoint)
+            release = api('repos/'+repo+'/releases/'+str(release['id']))
+            if not release['draft']:
+                require(release.get('immutable') is True and asset_map(release) == expected,
+                        'Concurrent archive publication differs from the complete envelope.')
+                return tag
             require(release['draft'] and asset_map(release) == expected, 'Draft archive differs from the complete envelope.')
             api('repos/'+repo+'/releases/'+str(release['id']), method='PATCH', payload={
                 'draft': False, 'prerelease': True, 'make_latest': 'false'})

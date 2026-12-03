@@ -9,7 +9,7 @@ PUBLISHERS = {
     '.github/workflows/security-review.yml': {'archive': 'decision'},
     '.github/workflows/update-inputs.yml': {'archive': 'proposal'},
     '.github/workflows/cleanup-artifacts.yml': {'archive': 'cleanup', 'archive-result': 'cleanup-result'},
-    '.github/workflows/release.yml': {'archive-publication': 'publication'},
+    '.github/workflows/release.yml': {'archive': 'publication', 'archive-publication': 'publication'},
     '.github/workflows/retry-runner-capacity.yml': {'archive-plan': 'capacity-plan', 'archive-result': 'capacity-result'},
 }
 EVENTS = frozenset(('workflow_run', 'workflow_dispatch', 'schedule', 'push'))
@@ -19,11 +19,14 @@ def decisions(repo, reservations, *, get=api, clock=None):
     clock = clock or datetime.datetime.now(datetime.timezone.utc)
     query = urllib.parse.urlencode({'branch': 'main', 'status': 'failure', 'per_page': 100,
                                    'created': '>='+(clock-datetime.timedelta(days=7)).isoformat()})
-    response = get('repos/'+repo+'/actions/runs?'+query)
-    require(response['total_count'] == len(response['workflow_runs']) <= 100,
+    responses = get('repos/'+repo+'/actions/runs?'+query, paginate=True)
+    require(isinstance(responses, list) and responses, 'Failed-run recovery inventory is missing.')
+    runs = [run for page in responses for run in page['workflow_runs']]
+    require(all(page['total_count'] == len(runs) for page in responses) and
+            len({run['id'] for run in runs}) == len(runs) <= 1000,
             'Failed-run recovery inventory is incomplete or exceeds its bound.')
     actions, blockers, subjects = [], [], set()
-    for producer in response['workflow_runs']:
+    for producer in runs:
         path = producer['path']
         if path not in PUBLISHERS or producer['head_branch'] != 'main' or producer['event'] not in EVENTS or \
                 producer.get('head_repository', {}).get('full_name') != repo or \
@@ -44,7 +47,11 @@ def decisions(repo, reservations, *, get=api, clock=None):
                 publishers.append((job, PUBLISHERS[path][parts[-2]]))
         if not publishers:
             continue
-        if len(publishers) != len(failed):
+        other_failures = len(publishers) != len(failed)
+        publishers = [(job, topic) for job, topic in publishers if not archived(repo, run_id, topic, get=get)]
+        if not publishers:
+            continue
+        if other_failures:
             blockers.append('Run '+str(run_id)+': archive recovery also has non-publication failures; human repair required.')
             continue
         artifacts = get('repos/'+repo+'/actions/runs/'+str(run_id)+'/artifacts?per_page=100')
@@ -64,6 +71,12 @@ def decisions(repo, reservations, *, get=api, clock=None):
                                 'job': job['id'], 'path': path, 'head': producer['head_sha'],
                                 'topic': topic, 'evidence': [a['id'] for a in evidence]})
     return actions, blockers, subjects
+
+
+def archived(repo, run_id, topic, *, get=api):
+    from .audit_archive import verified
+    producer = get('repos/'+repo+'/actions/runs/'+str(run_id))
+    return verified(repo, run_id, producer, topic, get=get) is not None
 
 
 def dispatch(repo, action, *, request=api):

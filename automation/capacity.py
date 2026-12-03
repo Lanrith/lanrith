@@ -78,9 +78,6 @@ def inspect(repo, event, source, *, get=api, read_source=contents, load_report=a
                 associated[0].get('head', {}).get('sha') != pr['head']['sha'] or \
                 associated[0].get('base', {}).get('sha') != main:
             return ignore('The PR, tested head or protected base changed.')
-    prepared = read_source(repo, 'scripts/prepare-runner.py', current['head_sha'])
-    if prepared != read_source(repo, 'scripts/prepare-runner.py', source):
-        return ignore('The failed run changed the reviewed disk-preparation code.')
     jobs = get(f'repos/{repo}/actions/runs/{current["id"]}/jobs?filter=latest&per_page=100')
     require(jobs['total_count'] <= 100 and len(jobs['jobs']) == jobs['total_count'], 'Incomplete capacity job enumeration.')
     failed = [job for job in jobs['jobs'] if job['conclusion'] == 'failure']
@@ -95,6 +92,9 @@ def inspect(repo, event, source, *, get=api, read_source=contents, load_report=a
                    'Assemble and qualify the exact package stage on a separate VM')
     if any(s['name'] in build_steps and s['conclusion'] != 'skipped' for s in job['steps']):
         return ignore('Compilation or native qualification has already executed.')
+    prepared = read_source(repo, 'scripts/prepare-runner.py', current['head_sha'])
+    if prepared != read_source(repo, 'scripts/prepare-runner.py', source):
+        return ignore('The failed run changed the reviewed disk-preparation code.')
     artifacts = get(f'repos/{repo}/actions/runs/{current["id"]}/artifacts?per_page=100')
     require(artifacts['total_count'] <= 100 and len(artifacts['artifacts']) == artifacts['total_count'], 'Incomplete capacity artifact enumeration.')
     role = ROLES[job['name']]

@@ -109,6 +109,9 @@ class NpmReviewTests(unittest.TestCase):
             (ui/'package-lock.json').write_bytes(before[1])
             existing_patch = subprocess.check_output(['git', 'diff'], cwd=fixture)
         calls = []
+        expected_package = copy.deepcopy(self.package)
+        if 'overrides' in expected_package:
+            expected_package['overrides']['undici'] = '7.30.1'
         def run(*args, **kwargs):
             if args[0] != 'npm':
                 return subprocess.run(args, check=True, **kwargs)
@@ -118,14 +121,15 @@ class NpmReviewTests(unittest.TestCase):
             ui = kwargs['cwd']
             if len(calls) == 1:
                 self.assertIn('undici@7.30.1', args)
-                package, lock = copy.deepcopy(self.package), copy.deepcopy(self.new)
+                package, lock = json.loads((ui/'package.json').read_bytes()), copy.deepcopy(self.new)
+                self.assertEqual(package, expected_package)
                 package['devDependencies']['undici'] = '7.30.1'
                 lock['packages']['']['devDependencies'] = package['devDependencies']
                 lock['packages']['node_modules/jsdom']['version'] = '29.0.9'
                 (ui/'package.json').write_bytes(canonical(package))
                 (ui/'package-lock.json').write_bytes(canonical(lock))
             else:
-                self.assertEqual(json.loads((ui/'package.json').read_bytes()), self.package)
+                self.assertEqual(json.loads((ui/'package.json').read_bytes()), expected_package)
                 self.assertEqual(json.loads((ui/'package-lock.json').read_bytes()), self.new)
             return subprocess.CompletedProcess(args, 0, b'', b'')
         advisory = {'affected': [{'package': {'name': 'undici'},
@@ -145,6 +149,104 @@ class NpmReviewTests(unittest.TestCase):
         self.assertEqual(reasons, [self.reason])
         self.assertIn(b'+      "version": "7.30.1"', result)
         self.assertIn(b'-      "version": "7.29.0"', result)
+
+    def test_resolver_updates_an_existing_override_before_requesting_the_fix(self):
+        self.package['overrides'] = {'undici': '7.29.1'}
+        self.test_resolver_restores_direct_set_and_unrelated_caret_updates()
+
+    def test_override_advancement_requires_its_own_advisory_and_exact_lock(self):
+        self.package['overrides'] = {'undici': '7.29.1'}
+        package = copy.deepcopy(self.package)
+        package['overrides']['undici'] = '7.30.1'
+        self.policy['automatic_minor_security_updates'] = True
+        self.assertFalse(self.validate(package=package))
+        for override, reasons in (('7.30.2', [self.reason]), ('^7.30.1', [self.reason]),
+                                  ({'.': '7.30.1'}, [self.reason]), ('7.30.1', [])):
+            with self.subTest(override=override):
+                package['overrides']['undici'] = override
+                with self.assertRaises(MaintenanceError):
+                    self.validate(package=package, reasons=reasons)
+
+    def test_override_cannot_add_remove_or_retarget_a_dependency(self):
+        self.package['overrides'] = {'undici': '7.29.1'}
+        for overrides in ({}, {'other': '7.30.1'}, {'undici': 'npm:other@7.30.1'}):
+            package = copy.deepcopy(self.package)
+            package['overrides'] = overrides
+            with self.subTest(overrides=overrides), self.assertRaises(MaintenanceError):
+                self.validate(package=package)
+
+    def test_direct_range_is_bound_to_the_installed_version(self):
+        self.package['devDependencies']['undici'] = '^7.25.0'
+        self.old['packages']['']['devDependencies'] = copy.deepcopy(self.package['devDependencies'])
+        package = copy.deepcopy(self.package)
+        package['devDependencies']['undici'] = '7.30.1'
+        self.new['packages']['']['devDependencies'] = copy.deepcopy(package['devDependencies'])
+        self.policy['automatic_minor_security_updates'] = True
+        self.assertFalse(self.validate(package=package))
+        with self.assertRaises(MaintenanceError):
+            self.validate(package=package, reasons=[])
+
+    def test_range_binding_respects_zero_major_tilde_and_exact_versions(self):
+        for requested, installed, allowed in (
+                ('^7.25.0', '7.29.1', True), ('~7.29.0', '7.30.1', False),
+                ('^0.1.0', '0.2.0', False), ('^0.0.1', '0.0.2', False),
+                ('7.29.0', '7.29.1', False), ('https://example.invalid/package', '7.29.1', False)):
+            lock = {'packages': {'node_modules/undici': {'version': installed}}}
+            with self.subTest(requested=requested, installed=installed):
+                if allowed:
+                    self.assertEqual(inputs.npm_direct_version('undici', requested, lock), installed)
+                else:
+                    with self.assertRaises(MaintenanceError):
+                        inputs.npm_direct_version('undici', requested, lock)
+
+    def companion_fixture(self):
+        self.old['packages']['node_modules/helper'] = {'version': '1.0.3', 'resolved': 'old', 'integrity': 'old'}
+        self.new['packages']['node_modules/helper'] = {'version': '1.1.0',
+            'resolved': 'https://registry.npmjs.org/helper/-/helper-1.1.0.tgz', 'integrity': 'sha512-helper'}
+        self.old['packages']['node_modules/undici']['dependencies'] = {'helper': '^1.0.1'}
+        self.new['packages']['node_modules/undici']['dependencies'] = {'helper': '^1.1.0'}
+        self.new['packages']['node_modules/undici']['engines'] = {'node': '>=22'}
+        metadata = {name: {'dist': {'tarball': entry['resolved'], 'integrity': entry['integrity']},
+                          'dependencies': entry.get('dependencies', {}), 'engines': entry.get('engines', {})}
+                    for name in ('undici', 'helper') for entry in [self.new['packages']['node_modules/'+name]]}
+        fetch = lambda url: metadata[url.split('/')[-2]]
+        with patch.object(inputs, 'fetch_json', side_effect=fetch):
+            reason = inputs.npm_dependency_reason(self.reason, 'helper', '1.0.3', '1.1.0')
+        self.policy['automatic_minor_security_updates'] = True
+        return fetch, reason
+
+    def test_minimum_existing_companion_and_engine_constraints_are_registry_bound(self):
+        fetch, companion = self.companion_fixture()
+        with patch.object(inputs, 'fetch_json', side_effect=fetch):
+            self.assertFalse(inputs.validate_npm_manifests(
+                (canonical(self.package), canonical(self.old)), (canonical(self.package), canonical(self.new)),
+                [self.reason, companion], self.policy))
+            inputs.validate_npm_dependency_reason(companion, [self.reason, companion])
+
+    def test_companion_cannot_smuggle_unrelated_or_unverified_changes(self):
+        for attack in ('parent', 'minimum', 'digest', 'graph', 'engine', 'hook', 'direct'):
+            with self.subTest(attack=attack):
+                self.setUp()
+                fetch, companion = self.companion_fixture()
+                if attack == 'parent':
+                    companion['source'] = inputs.npm_registry_source('other', '7.30.1')
+                elif attack == 'minimum':
+                    companion['fixed'] = '1.2.0'
+                    self.new['packages']['node_modules/helper']['version'] = '1.2.0'
+                elif attack == 'digest':
+                    companion['evidence_sha256'] = 'f'*64
+                elif attack == 'graph':
+                    del self.new['packages']['node_modules/undici']['dependencies']['helper']
+                elif attack == 'engine':
+                    self.new['packages']['node_modules/undici']['engines'] = {'node': '>=1'}
+                elif attack == 'direct':
+                    self.old['packages']['']['devDependencies']['helper'] = '1.0.3'
+                else:
+                    self.new['packages']['node_modules/helper']['hasInstallScript'] = True
+                with patch.object(inputs, 'fetch_json', side_effect=fetch), self.assertRaises(MaintenanceError):
+                    inputs.validate_npm_manifests(
+                        (canonical(self.package), canonical(self.old)), (canonical(self.package), canonical(self.new)),
+                        [self.reason, companion], self.policy)
 
     def test_manual_candidate_cannot_change_scripts_graph_hooks_or_registry_identity(self):
         for attack in ('script', 'direct-addition', 'graph', 'hook', 'registry', 'integrity', 'unrelated'):

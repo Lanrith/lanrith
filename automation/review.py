@@ -108,6 +108,8 @@ def validate_reasons(reasons):
     for record in reasons:
         if record['type'] == 'security-fix':
             inputs.validate_reason(record)
+        elif record['type'] == 'npm-security-dependency':
+            inputs.validate_npm_dependency_reason(record, reasons)
         elif record['type'] == 'node-security-release':
             require(record['package'] == 'node' and record['ecosystem'] == 'Node.js' and
                     record['source'] == 'https://nodejs.org/dist/index.json', 'Unapproved Node advisory source.')

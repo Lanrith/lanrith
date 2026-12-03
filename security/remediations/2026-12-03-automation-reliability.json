@@ -1,0 +1,130 @@
+{
+  "schema": 1,
+  "kind": "automation-remediation",
+  "date": "2026-12-03",
+  "repository": "Lanrith/lanrith",
+  "base_sha": "ef4613c8323def2352d2d3f3edaad31a22070b6e",
+  "incidents": [
+    {
+      "run": "https://github.com/Lanrith/lanrith/actions/runs/47061923277",
+      "problem": "npm EOVERRIDE prevents proposal creation; subsequent validation rejects a direct range and the minimum dependency required by the patched parent."
+    },
+    {
+      "run": "https://github.com/Lanrith/lanrith/actions/runs/47062175846",
+      "problem": "REST lookup by tag cannot retrieve a draft, leaving the archive unpublished and cleanup skipped."
+    },
+    {
+      "run": "https://github.com/Lanrith/lanrith/actions/runs/46323760709",
+      "problem": "v0.1.43 published, but its verification archive remained a draft, preventing completion and authenticated controller adoption."
+    },
+    {
+      "run": "https://github.com/Lanrith/lanrith/actions/runs/46981827139",
+      "problem": "Recovery reads a relocated capacity script even when the failed step was package security qualification."
+    }
+  ],
+  "changes": [
+    "Resolve audit drafts by GraphQL identity and REST release ID; preserve immutable exact-inventory checks and idempotent recovery after lost responses.",
+    "Recover complete original signed drafts using current protected workflow code; authenticate source, invocation, manifest and every file before publication; never reconstruct or re-sign a lost decision.",
+    "Recognize nested release publishers, enumerate failed runs completely across pages, and avoid rerunning jobs whose archives have already been authenticated.",
+    "Bind npm overrides and direct ranges to installed lockfile versions and exact advisory fixes. Allow only the minimum existing transitive dependency required by an authenticated fixed parent, with registry-bound constraints and integrity.",
+    "Patch the six current Alloy UI advisories, record the required companion update, advance the local package revision and synchronize policy and input hashes.",
+    "Check the failed job and step before reading disk-preparation source. Non-capacity failures are ignored without retrying compilation or security failures.",
+    "Use minimum security floors in regression tests instead of historical exact versions so subsequent verified patches remain eligible."
+  ],
+  "security_updates": [
+    {
+      "id": "GHSA-ghv9-86vm-4v8m",
+      "type": "security-fix",
+      "ecosystem": "npm",
+      "package": "cross-spawn",
+      "installed": "7.0.6",
+      "fixed": "7.1.0",
+      "source": "https://api.osv.dev/v1/vulns/GHSA-ghv9-86vm-4v8m",
+      "evidence_sha256": "517b46f60068e7692780ee45f84f6931b766993515a675a8add639e99ef98e53"
+    },
+    {
+      "id": "GHSA-c859-jr93-m5j4",
+      "type": "security-fix",
+      "ecosystem": "npm",
+      "package": "minimatch",
+      "installed": "11.0.1",
+      "fixed": "11.0.8",
+      "source": "https://api.osv.dev/v1/vulns/GHSA-c859-jr93-m5j4",
+      "evidence_sha256": "e92e811f189f1e0f40bb9e7dd0b10d070e8554badc27fd7a952c26bf0eb941bf"
+    },
+    {
+      "id": "GHSA-cf2h-pxjq-68xw",
+      "type": "security-fix",
+      "ecosystem": "npm",
+      "package": "minimatch",
+      "installed": "11.0.1",
+      "fixed": "11.0.8",
+      "source": "https://api.osv.dev/v1/vulns/GHSA-cf2h-pxjq-68xw",
+      "evidence_sha256": "86e2e940afe89694eed35c563566a8fff18c3d669198d9826111b06599982fca"
+    },
+    {
+      "id": "GHSA-2rq8-3rm6-2w8f",
+      "type": "security-fix",
+      "ecosystem": "npm",
+      "package": "react-router",
+      "installed": "7.18.3",
+      "fixed": "7.18.5",
+      "source": "https://api.osv.dev/v1/vulns/GHSA-2rq8-3rm6-2w8f",
+      "evidence_sha256": "2e0a2a52ca9269f4650983f2fd814d40fc71ad4b5423c379cf2d2e9893c58f18"
+    },
+    {
+      "id": "GHSA-mjj8-rxh9-q8f5",
+      "type": "security-fix",
+      "ecosystem": "npm",
+      "package": "react-router",
+      "installed": "7.18.3",
+      "fixed": "7.18.5",
+      "source": "https://api.osv.dev/v1/vulns/GHSA-mjj8-rxh9-q8f5",
+      "evidence_sha256": "3deb1d3dd0b8947cb4dcec83b500df297530db499584e5c77a7997b6176655cc"
+    },
+    {
+      "id": "GHSA-qhgm-jj2j-75wj",
+      "type": "security-fix",
+      "ecosystem": "npm",
+      "package": "react-router",
+      "installed": "7.18.3",
+      "fixed": "7.18.5",
+      "source": "https://api.osv.dev/v1/vulns/GHSA-qhgm-jj2j-75wj",
+      "evidence_sha256": "a253fd830c56fc14f554a94848e2247af47acd81689fe5c5a65ff38e7fc650ed"
+    },
+    {
+      "id": "npm-required:minimatch@11.0.8:@isaacs/nonrecursive-glob-match@1.1.0",
+      "type": "npm-security-dependency",
+      "ecosystem": "npm",
+      "package": "@isaacs/nonrecursive-glob-match",
+      "installed": "1.0.3",
+      "fixed": "1.1.0",
+      "source": "https://registry.npmjs.org/minimatch/11.0.8",
+      "evidence_sha256": "e7480b572081ef804f3e46a4be29c8789c5199df894cf4c861385e019ab4e01d"
+    }
+  ],
+  "validation": {
+    "live_registry_and_advisory_revalidation": "pass",
+    "patched_npm_inventory": {
+      "checked_packages": 375,
+      "findings": [],
+      "reason_validation": "pass"
+    },
+    "regressions": "Draft invisibility, lost publication responses, manifest/bytes/signature/source/invocation tampering, complete run pagination, already recovered archives, override and range binding, authenticated companion updates, malicious graph/hooks/engine changes, non-capacity failures, workflow trust boundaries.",
+    "local_environment_limit": "The full local suite lacks dpkg for seven Debian-version checks; final hosted unit, native and package qualification remain mandatory.",
+    "focused_tests": "196 tests passed, including archive recovery, dependency review, cleanup, capacity and workflow boundaries."
+  },
+  "trust_boundaries": {
+    "untrusted": "PR files, npm discovery results, draft assets and Actions inventory",
+    "authority": "Protected workflow code, independently verified registry/advisory evidence, original GitHub attestations, and exact-head checks and approvals.",
+    "abuse_cases_prevented": [
+      "Substituting a different source or invocation in an archive",
+      "Publishing a partial or modified signed inventory",
+      "Introducing unrelated packages, hooks or registries under a dependency fix",
+      "Using a failed security build as authority to retry or approve",
+      "Replaying an old decision as a new approval"
+    ]
+  },
+  "approval": "This repair changes trusted automation and requires independent human approval after all current-head checks pass. This record grants no approval.",
+  "residual_limits": "Missing original signed evidence remains an explicit evidence gap. Major migrations, new dependency topology and unsupported ranges require reviewed changes. Security findings continue to block release and adoption. Historical failed runs remain failed even when their original evidence is recovered."
+}
