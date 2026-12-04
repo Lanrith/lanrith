@@ -13,7 +13,10 @@ class ClockStartupTests(unittest.TestCase):
         """Helper waits inside its existing privilege boundary."""
         unit = config.render(declaration())['usr/lib/systemd/system/lanrith-policy-helper.service']
 
-        self.assertIn('After=systemd-time-wait-sync.service\n', unit)
+        self.assertIn('Wants=time-sync.target\nAfter=time-sync.target\n', unit)
+        self.assertIn('Type=notify\nNotifyAccess=main\n', unit)
+        self.assertIn('Restart=on-failure\nRestartMode=direct\n', unit)
+        self.assertNotIn('systemd-time-wait-sync.service', unit)
         self.assertIn('CapabilityBoundingSet=CAP_NET_ADMIN\n', unit)
         self.assertNotIn('CAP_SYS_TIME', unit)
         self.assertIn('TimeoutStartSec=200s\n', unit)

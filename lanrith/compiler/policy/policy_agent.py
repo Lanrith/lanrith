@@ -642,9 +642,12 @@ def render(value: dict, *, observer: dict | None = None, access_backend: str = '
         'MemoryMax=128M\nMemorySwapMax=0\nTasksMax=32\nLimitNOFILE=1024\n'
     )
     observation_order = _observation_socket(observer, device_units)
+    # The helper checks kernel time before it reports READY. A direct restart
+    # keeps dependent start jobs waiting while the clock is still unsynchronized.
     helper = (
         '[Unit]\nDescription=Enforce image-bounded directory policy\n'
         'Wants=lanrith-policy-reader.service\n'
+        'Wants=time-sync.target\nAfter=time-sync.target\n'
         + observation_order
         + 'Requires=lanrith-policy-bootstrap.service lanrith-policy-bindings.service '
         'lanrith-policy-helper-requests.socket lanrith-policy-helper-status.socket\n'
@@ -657,7 +660,8 @@ def render(value: dict, *, observer: dict | None = None, access_backend: str = '
         'ExecStopPost=-/usr/bin/router-policy-recover -config-directory '
         '/run/lanrith-policy/config -timeout 5s\n'
         'Sockets=lanrith-policy-helper-requests.socket lanrith-policy-helper-status.socket\n'
-        'Restart=on-failure\nRestartSec=2s\nTimeoutStopSec=10s\nUser=root\nGroup=root\nUMask=0077\n'
+        'Restart=on-failure\nRestartMode=direct\nRestartSec=2s\n'
+        'TimeoutStopSec=10s\nUser=root\nGroup=root\nUMask=0077\n'
         'NoNewPrivileges=yes\nCapabilityBoundingSet=CAP_NET_ADMIN\nProtectSystem=strict\n'
         'ProtectHome=yes\n'
         'PrivateTmp=yes\nPrivateDevices=yes\nProtectKernelTunables=yes\nProtectKernelModules=yes\n'
@@ -681,10 +685,6 @@ def render(value: dict, *, observer: dict | None = None, access_backend: str = '
     bootstrap = bootstrap.replace(
         '[Unit]\n',
         '[Unit]\nRequires=' + ' '.join(mounts) + '\nAfter=' + ' '.join(mounts) + '\n',
-    )
-    helper = helper.replace(
-        '[Unit]\n',
-        '[Unit]\nRequires=systemd-time-wait-sync.service\nAfter=systemd-time-wait-sync.service\n',
     )
     reader = (
         '[Unit]\nDescription=Read fresh directory policy over verified TLS\n'
