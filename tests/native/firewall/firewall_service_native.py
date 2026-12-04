@@ -351,7 +351,11 @@ class Receiver:
         (Path('/etc/systemd/system') / (generation.SERVICE + '.d') / '90-fixture.conf').unlink()
         Path('/etc/nftables.conf').write_text(self.baseline)
         run('systemctl', 'daemon-reload')
-        run('nft', '-f', '/etc/nftables.conf')
+        # Model a fresh boot with observations disabled in the private test namespace.
+        replacement = self.root / 'replace-profile.nft'
+        replacement.write_text('flush ruleset\ninclude "/etc/nftables.conf"\n')
+        run('nft', '-f', replacement)
+        check_fixture(b'LN_D1_' not in run('nft', 'list', 'table', 'inet', 'lanrith').stdout)
         check_fixture(not DIRECTORY.exists())
         udp('192.0.2.1', 54321)
         udp('192.0.2.1', 23456, allowed=True)

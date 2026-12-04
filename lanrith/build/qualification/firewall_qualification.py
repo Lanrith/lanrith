@@ -122,6 +122,7 @@ IMPLEMENTATION = {
 ASSEMBLY = {
     'etc/nftables.conf',
     'usr/share/lanrith/firewall-observations.json',
+    'usr/share/lanrith/alloy/firewall.alloy',
     'etc/modules-load.d/65-lanrith-firewall-observations.conf',
     'etc/systemd/system/nftables.service.d/62-lanrith-observations.conf',
     'etc/systemd/system/lanrith-firewall-observations.service',
