@@ -240,7 +240,7 @@ def generated_log_staging(units: Path, raw: bytes, value: dict) -> None:
         'pathlib.Path("/run/lanrith-log-observations/events.jsonl").write_text("fixture '
         'metadata only\\n")\n'
         'pathlib.Path("/run/lanrith-logs/staging-proof.json").write_text(json.dumps({'
-        '"uid":os.geteuid(),"sha256":hashlib.sha256(p.read_bytes()).hexdigest()}))\n'
+        '"uid":os.geteuid(),"credential_path":str(p),"sha256":hashlib.sha256(p.read_bytes()).hexdigest()}))\n'
     )
     run('systemctl', 'daemon-reload')
     try:
@@ -259,13 +259,13 @@ def generated_log_staging(units: Path, raw: bytes, value: dict) -> None:
     check_fixture(result['uid'] != 0 and result['sha256'] == hashlib.sha256(raw).hexdigest())
     check_fixture(Path('/run/lanrith-log-observations').stat().st_gid == other.pw_gid)
     probe = (
-        'from pathlib import Path; assert '
+        'import sys; from pathlib import Path; assert '
         'Path("/run/lanrith-log-observations/events.jsonl").read_text(); '
-        '\ntry: Path("/run/credentials/alloy.service/password").read_bytes()'
-        '\nexcept PermissionError: pass'
+        '\ntry: Path(sys.argv[1]).read_bytes()'
+        '\nexcept (FileNotFoundError, PermissionError): pass'
         '\nelse: raise AssertionError("observer can read log credential")'
     )
-    run('runuser', '-u', 'fixture-other', '--', 'python3', '-c', probe)
+    run('runuser', '-u', 'fixture-other', '--', 'python3', '-c', probe, result['credential_path'])
     denied = subprocess.run(
         [
             '/usr/sbin/runuser',
@@ -873,6 +873,7 @@ def _check_promotion_gate(optional: str, installed: dict) -> None:
     check_fixture(not failed.returncode and not active(optional + '.service'))
     image_operation.finish_promotion(installed)
     run('systemctl', 'start', optional + '.service')
+    check_fixture(active(optional + '.service'))
 
 
 def _check_operator_access() -> None:

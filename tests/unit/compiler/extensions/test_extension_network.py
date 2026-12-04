@@ -271,7 +271,10 @@ class ExtensionNetworkTests(unittest.TestCase):
             starter = (
                 overlay / 'usr/lib/systemd/system/lanrith-extension-start.service'
             ).read_text()
+            watcher = (overlay / 'usr/lib/systemd/system/lanrith-extension-start.path').read_text()
 
+            self.assertIn('PathChanged=/run/lanrith/committed-boot.json\n', watcher)
+            self.assertIn('ConditionPathExists=/run/lanrith/committed-boot.json\n', starter)
             self.assertIn('Wants=lanrith-extension-start.path', starter)
             self.assertIn('ExecCondition=/usr/bin/lanrith-runtime accepted-boot', starter)
             self.assertIn(

@@ -959,12 +959,13 @@ def _write_integration_units(units: Path, integration: dict) -> None:
     if integration['start_units']:
         (units / 'lanrith-extension-start.path').write_text(
             '[Unit]\nDescription=Watch for the committed boot observation\n'
-            '[Path]\nPathChanged=/run/lanrith/boot.json\n'
+            '[Path]\nPathChanged=/run/lanrith/committed-boot.json\n'
         )
         (units / 'lanrith-extension-start.service').write_text(
             '[Unit]\nDescription=Start admitted optional integrations after core acceptance\n'
             'DefaultDependencies=no\nWants=lanrith-extension-start.path\n'
             'After=lanrith-extension-start.path\n'
+            'ConditionPathExists=/run/lanrith/committed-boot.json\n'
             'Conflicts=shutdown.target\nBefore=shutdown.target\n'
             '[Service]\nType=oneshot\nRemainAfterExit=yes\n'
             'ExecCondition=/usr/bin/lanrith-runtime accepted-boot\n'

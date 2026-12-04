@@ -36,14 +36,19 @@ def render(
                 selected
             ).decode(),
         }
+        conditions = (
+            ''
+            if core_required
+            else (
+                '[Unit]\n'
+                'ConditionPathExists=/run/lanrith/committed-boot.json\n'
+                'ConditionPathExists=!/var/lib/lanrith/image-promotion.json\n\n'
+            )
+        )
         for unit in selected['units']:
             result['etc/systemd/system/' + unit + '.d/50-lanrith-extension-credentials.conf'] = (
-                '[Service]\n'
-                + (
-                    ''
-                    if core_required
-                    else 'ExecCondition=/usr/bin/lanrith-runtime accepted-boot\n'
-                )
+                conditions
+                + '[Service]\n'
                 + ''.join(
                     'LoadCredential=' + item['reference'] + ':' + item['path'] + '\n'
                     for item in selected['credentials']
