@@ -19,7 +19,7 @@ jobs:
         with:
           persist-credentials: false
       - id: key
-        run: python3 scripts/build-cache-key.py
+        run: python3 scripts/build/build_cache_key.py
       - name: Reserve disk for the cache handoff
         run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
       # Cache extraction happens on this disposable VM, with no signing or

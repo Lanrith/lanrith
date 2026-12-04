@@ -31,7 +31,7 @@ RUN test "$(rustc --version | cut -d' ' -f2)" = "$PAM_RSSH_RUST_VERSION"
 WORKDIR /src
 COPY . .
 RUN cargo build --release --locked --jobs 1
-RUN python3 collect-notices.py rust --source /src --output /notices.txt
+RUN python3 collect_notices.py rust --source /src --output /notices.txt
 RUN sha256sum /src/Cargo.lock | cut -d' ' -f1 > /cargo-lock.sha256
 
 FROM scratch AS artifact

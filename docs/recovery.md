@@ -78,7 +78,7 @@ Use `cryptsetup luksDump --dump-json-metadata "$STATE_DEVICE"` on the identified
 volume. Create the exact predecessor binding on the build controller.
 
 ```sh
-python3 scripts/prepare-firmware-transition.py \
+python3 scripts/maintenance/prepare_firmware_transition.py \
   --state-partuuid "$STATE_PARTUUID" --approved-pcr7 "$APPROVED_PCR7" \
   < private-premaintenance-luks.json > firmware-transition.json
 ```
@@ -133,7 +133,7 @@ UUID into the candidate. Staging checks those bytes against the accepted
 running slot before modifying the inactive slot.
 
 The local preflight/signing workflow accepts `--boot-inputs /private/boot-inputs.json`
-on both `scripts/build-local.py preflight` and `assemble`. This file contains
+on both `scripts/build/build_local.py preflight` and `assemble`. This file contains
 canonical paths named `pcr_key`, `pcr_certificate`, `recovery_hash` and
 `fallback_release`, plus `fallback_disk_by_id` and `fallback_esp_uuid`. Optional
 inputs can be omitted; each key/certificate or fallback group must be complete.
@@ -149,7 +149,7 @@ directory; the hosted workflow does not fetch that directory automatically.
 
 Both images must have compatible state formats and unchanged trust authorities.
 New platform builds carry reviewed reader/writer declarations from
-`lanrith/state_formats.py`. Compatible package updates can keep those format
+`lanrith/build/update/state_formats.py`. Compatible package updates can keep those format
 identifiers; persistent-format changes require updated readers and qualification
 of upgrade and rollback. Older archives without declarations are conservatively
 tied to their exact base digest. Authority changes still require a separately
@@ -219,7 +219,7 @@ ordinary update or factory payload. Verify and write it using:
 
 ```sh
 lanrith verify /releases/recovery --purpose recovery --certificate /private/owner.crt
-sudo python3 scripts/make-media.py /releases/recovery --purpose recovery \
+sudo python3 scripts/build/make_media.py /releases/recovery --purpose recovery \
   --certificate /private/owner.crt --target /dev/disk/by-id/usb-EXAMPLE-recovery
 ```
 

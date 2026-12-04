@@ -9,10 +9,10 @@ The affected runners are:
 
 | Runner | Behavior checked |
 | --- | --- |
-| `tests/qualify_fresh_recovery_vm.py` | Fresh measured boot, late TPM unseal denial, injected initrd failure, authenticated fallback reboot and retained state |
-| `tests/qualify_offline_inputs_vm.py --root-disabled --dedicated-export` | Signed recovery export and read-back, wrong-purpose rejection, authenticated serial inspection, corrupted-slot denial and unchanged disks |
-| `tests/qualify_slot_repair_vm.py` | Incorrect offline key rejection, confirmed signed OS repair, unchanged GPT/state/other slot, and repaired boot with retained identity |
-| `tests/qualify_admitted_backup_vm.py` | Compiled backup/restore permission, independent receipt confirmation, wrong-receipt rejection and exact encrypted-state restoration after damage |
+| `tests/vm/recovery/qualify_fresh_recovery_vm.py` | Fresh measured boot, late TPM unseal denial, injected initrd failure, authenticated fallback reboot and retained state |
+| `tests/vm/recovery/qualify_offline_inputs_vm.py --root-disabled --dedicated-export` | Signed recovery export and read-back, wrong-purpose rejection, authenticated serial inspection, corrupted-slot denial and unchanged disks |
+| `tests/vm/recovery/qualify_slot_repair_vm.py` | Incorrect offline key rejection, confirmed signed OS repair, unchanged GPT/state/other slot, and repaired boot with retained identity |
+| `tests/vm/recovery/qualify_admitted_backup_vm.py` | Compiled backup/restore permission, independent receipt confirmation, wrong-receipt rejection and exact encrypted-state restoration after damage |
 
 Run each in the pinned privileged builder with networking disabled, matching
 base and initrd archives, fresh disposable work/result paths, and sufficient

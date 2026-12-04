@@ -95,4 +95,4 @@ jobs:
           persist-credentials: false
       - id: publish
         name: Publish or recover an append-only audit release
-        run: python3 tools/scripts/archive-evidence.py
+        run: python3 tools/scripts/maintenance/archive_evidence.py

@@ -1,0 +1,1 @@
+"""Lanrith tests support translation."""

@@ -35,7 +35,7 @@ jobs:
           persist-credentials: false
       - id: prepare
         name: Authenticate published inputs and prepare the complete review diff
-        run: python3 tools/scripts/prepare-workflow-updates.py --owner owner --output "$RUNNER_TEMP/workflow-update.json"
+        run: python3 tools/scripts/maintenance/prepare_workflow_updates.py --owner owner --output "$RUNNER_TEMP/workflow-update.json"
       - id: app-token
         if: steps.prepare.outputs.changed == 'true'
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0

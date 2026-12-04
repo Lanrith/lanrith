@@ -13,5 +13,630 @@ license = "Apache-2.0"
 [project.scripts]
 lanrith = "lanrith.cli:main"
 
-[tool.setuptools]
-packages = ["lanrith"]
+[tool.setuptools.packages.find]
+include = ["lanrith", "lanrith.*"]
+namespaces = false
+
+[tool.ruff]
+required-version = "==0.17.6"
+target-version = "py311"
+line-length = 100
+indent-width = 4
+preview = false
+# The package lanrith/build is authored. Scope generated directories to the root.
+exclude = ["/build", "/dist", "/work", "/output", ".git", ".venv", "__pycache__", ".ruff_cache"]
+
+[tool.ruff.format]
+indent-style = "space"
+quote-style = "single"
+line-ending = "lf"
+
+[tool.ruff.lint]
+select = ["ALL"]
+# Ruff's formatter owns whitespace, quotes and trailing commas. D212 selects
+# first-line docstring summaries over the mutually exclusive D213 convention.
+ignore = [
+    "CPY001",  # Authored source is covered by the repository LICENSE.
+    "W191", "E111", "E114", "E117", "D203", "D206", "D300", "D213",
+    "Q000", "Q001", "Q002", "Q003", "Q004", "COM812", "COM819",
+]
+
+[tool.ruff.lint.per-file-ignores]
+# The offline RADIUS peer computes the protocol-mandated MD5 Response Authenticator.
+"tests/support/radius/radius_proxy_fixture.py" = ["S324"]
+
+# Each recovery image installs only its selected state, repair, backup and firmware modules.
+# Load these seven optional feature imports when the signed policy selects them.
+"lanrith/runtime/recovery/recovery_console.py" = ["PLC0415"]
+
+# Credential command failures expose only a fixed message, including unexpected errors.
+"lanrith/runtime/dns/dns_runtime.py" = ["BLE001"]
+"lanrith/runtime/routing/routing_runtime.py" = ["BLE001"]
+# The forked provisioning child reports a fixed failure and exits before returning to its parent.
+"lanrith/runtime/factory/factory_console.py" = ["BLE001"]
+
+# OpenSSL receives fixed pkey/x509 flags and validated absolute key or certificate paths.
+"lanrith/build/boot/boot_policy.py" = ["S603"]
+"tests/unit/**/test_*.py" = ["PT009", "PT027"]  # unittest assertion methods
+
+# OpenSSL takes private key paths as -sign arguments. Verification reads only temporary files.
+"lanrith/build/release/evidence.py" = ["S603"]
+"lanrith/build/release/evidence_bundle.py" = ["S603"]
+# Private signing directories are created on the builder signing tmpfs at /dev/shm.
+"lanrith/build/release/signing.py" = ["S603", "S108"]
+
+# gh verifies only the locked artifact or OCI subject. Workflow, bundle, issuer
+# and reviewed commit digests are separate arguments to attestation verify.
+"lanrith/build/release/trust.py" = ["S603"]
+
+# The disposable certificate command passes output paths separately from its fixed OpenSSL options.
+"lanrith/cli.py" = ["S603"]
+
+# OpenSSL receives a selected certificate encoding or private verification files as argv.
+# Minimal probes install only the release reader. Image manifests load their schema validator on demand.
+"lanrith/contracts/release/release.py" = ["S603", "PLC0415"]
+"lanrith/runtime/boot/measured_boot.py" = ["S603"]
+
+# The DNS migration passes local key and configuration paths to nsupdate and named.
+"lanrith/runtime/dns/dns_migration.py" = ["S603"]
+
+# The nft and sysctl programs and policy paths are pinned in the signed image.
+"lanrith/runtime/firewall/firewall_activation.py" = ["S603"]
+
+# ssh-keygen reads the opened key via procfs or writes a key in a private staging directory.
+"lanrith/runtime/host_access/ensure_ssh_host_key.py" = ["S603"]
+
+# Journalctl matches the current boot, generated marker and selected journal directory.
+"lanrith/runtime/journal/verify_flush.py" = ["S603"]
+
+# The SSH listener probe supplies systemd properties and journal matches as individual argv entries.
+"lanrith/runtime/host_access/verify_ssh_listeners.py" = ["S603"]
+
+# The local builder uses the resolved owner-selected controller for pull, run and
+# cleanup. Container ownership is checked before removal. OpenSSL reads the staged
+# key and the offline assembly program receives mount paths and IDs as arguments.
+"lanrith/build/local.py" = ["S603"]
+
+# Only the configured service unit is passed to the systemctl show and restart operations.
+"lanrith/runtime/host_access/serial_idle_watchdog.py" = ["S603"]
+
+# dpkg-deb streams the payload from a bounded regular package file using its absolute path.
+"lanrith/build/components.py" = ["S603"]
+
+# Git lists the working tree. Ruff receives a locally selected executable, fixed
+# options and source filenames after the end-of-options delimiter.
+"scripts/checks/python.py" = ["S603"]
+
+# The offline qualification builder inspects its staged /usr/sbin/nft with /usr/bin/ldd.
+"lanrith/build/qualification/firewall_qualification.py" = ["S603"]
+
+# The native platform checks use Debian tool paths, interfaces from the two
+# tracked examples, private config files and a fixed list of Python fixtures.
+"tests/native/platform/native.py" = ["S603"]
+
+# Finalization runs fixed image tools in the build root or its isolated network namespace.
+# systemd-analyze receives the generated units after the end-of-options delimiter.
+"lanrith/build/finalize_image.py" = ["S603"]
+
+# Image assembly resolves named build tools in absolute tool directories. ESP
+# inspection passes the staged disk, selected EFI entries and certificate as argv.
+"lanrith/build/assembly.py" = ["S603"]
+
+# The current interpreter runs the tracked workflow verifier with a fixture-only PATH,
+# or a generated serial guest entry point in an empty temporary workspace.
+"tests/unit/automation/test_audit_publication.py" = ["S603"]
+"tests/unit/build/qualification/test_failure_serial_modes.py" = ["S603"]
+
+# Run the tracked checker in a temporary checkout using the current interpreter.
+"tests/unit/automation/test_workflow_assessment.py" = ["S603"]
+"tests/unit/build/qualification/test_source_boundary.py" = ["S603"]
+
+# Fixed Python probes import the staged fan controller or exercise a disposable terminal.
+# Their input paths and console descriptors are passed separately from the program text.
+"tests/unit/runtime/fancontrol/test_fancontrol.py" = ["S603"]
+"tests/unit/runtime/factory/test_factory_console.py" = ["S603"]
+
+# A fixed, isolated Python program checks the staged initrd and recovery modules.
+"tests/unit/runtime/recovery/test_firmware_recovery.py" = ["S603"]
+"tests/unit/build/recovery/test_recovery_build.py" = ["S603"]
+
+# sfdisk operates on the fixture's disposable.raw using a test-authored table or partition label.
+# The staging test checks the independently specified installed upload path.
+"tests/unit/build/qualification/test_vm_staging.py" = ["S603", "S108"]
+
+# systemctl reads and applies presets only under the temporary image root.
+"tests/unit/build/assembly/test_activation.py" = ["S603"]
+
+# systemd-sysupdate lists transfers described in the temporary definitions directory.
+"tests/unit/runtime/update/test_update.py" = ["S603"]
+
+# Git initializes the temporary checkout. The configured Ruff checks its synthetic hook and module.
+"tests/unit/build/test_python_policy.py" = ["S603"]
+
+# OpenSSL creates a one-day synthetic RSA authority in each test's temporary directory.
+"tests/support/credentials/certificates.py" = ["S603"]
+
+# cryptsetup receives fixture-owned regular files and fixed LUKS operations. Synthetic
+# keys and token JSON are supplied on stdin.
+"tests/support/recovery/luks.py" = ["S603"]
+
+# The measurement oracle reads named PE section fixtures. OpenSSL reads private test
+# files and the current Python interpreter executes the fixed, memory-limited verifier.
+"tests/unit/runtime/boot/test_measured_boot.py" = ["S603"]
+
+# mkosi reads the assembled fixture configuration using its summary command. systemd-repart
+# operates in offline dry-run mode on a new regular file in the temporary directory.
+"tests/unit/build/assembly/test_minimization.py" = ["S603"]
+"tests/unit/runtime/factory/test_make_media.py" = ["S603"]
+
+# The selected Go compiler reports its local version and builds the test-authored main.go
+# with a private cache and output path. The fixture disables automatic toolchain downloads.
+"tests/unit/build/resources/test_build_cache.py" = ["S603"]
+
+# Git reads and stages fixture-authored paths in the temporary repository.
+"tests/unit/automation/test_workflow_proposal_paths.py" = ["S603"]
+
+# The current interpreter executes the staged Chrony hook or the tracked private evidence
+# and translation history entry points using temporary image, owner and artifact paths.
+"tests/unit/compiler/ntp/test_chrony.py" = ["S603"]
+"tests/unit/build/release/test_private_evidence_command.py" = ["S603"]
+"tests/unit/build/update/test_translation_history.py" = ["S603"]
+
+# The staged unit supplies a fixed hardware management entry point invoked only with --help.
+"tests/unit/runtime/hardware/test_hardware_ownership.py" = ["S603"]
+
+# OpenSSL creates a short-lived synthetic EC certificate using a test-owned key path.
+"tests/unit/runtime/directory/test_directory.py" = ["S603"]
+
+# The shell executes generated namespace scripts with fixture network and service commands.
+"tests/unit/runtime/network/test_namespace_egress.py" = ["S603"]
+
+# The child always executes /usr/bin/sleep under an unprivileged UID, including the
+# process-identity test that gives the same sleep executable a deliberately different argv[0].
+"tests/unit/runtime/translation/test_nat64_process.py" = ["S603"]
+
+# The qualification runs dpkg-deb on the selected package and checks the extracted
+# exporter's digest before executing it. The native test also passes its selected
+# exporter and collector flags to systemd-socket-activate on a private Unix socket.
+"lanrith/build/qualification/exporter_qualification.py" = ["S603"]
+
+# APT uses a temporary configuration and loopback package server. The retry probe
+# runs the current interpreter with fixed source and the same apt-helper argv.
+"tests/unit/build/packages/test_apt_transport.py" = ["S603"]
+
+# Git creates and inspects temporary repositories. The fixture intercepts Go and
+# npm commands and forwards only Git operations to the absolute executable.
+"tests/unit/automation/test_go_inventory_applicability.py" = ["S603"]
+"tests/unit/automation/test_npm_review.py" = ["S603"]
+"tests/unit/build/packages/test_toolchain_image_stability.py" = ["S603"]
+
+# OpenSSL creates a local certificate. The reviewed Containerfile fetch and
+# checksum steps use a quoted loopback URL and destination, with installation removed.
+# The transport fixture replaces the literal recipe path with its own private target.
+"tests/unit/build/assembly/test_mkosi_transport.py" = ["S603", "S108"]
+
+# The signing and FAT tools operate on a disposable image and fixture signing keys.
+"tests/unit/build/boot/test_boot_policy.py" = ["S603"]
+
+# Bash runs the reviewed publication step with a fixture gh in a temporary checkout.
+"tests/unit/build/release/test_assessment_diagnostics.py" = ["S603"]
+
+# The generated postinstall hook receives a temporary BUILDROOT. The selected mkosi
+# prints a summary of the fixture's root and initrd configurations.
+"tests/unit/build/test_build.py" = ["S603"]
+
+# The isolated interpreter imports staged runtime modules or runs the generated finalizer.
+"tests/unit/build/test_build_runtime.py" = ["S603"]
+
+# The generated tmpfiles rules refer only to directories under the temporary fixture.
+"tests/unit/compiler/translation/test_nat64_allocations.py" = ["S603"]
+
+# Fixed interpreter programs connect to the private test socket or read a fixture file
+# after setpriv drops privileges. The socket name and file path are separate arguments.
+"tests/unit/runtime/credentials/test_credential_operation.py" = ["S603"]
+"tests/unit/runtime/credentials/test_systemd_credential.py" = ["S603"]
+
+# The current interpreter runs the tracked receiver checker on synthetic manifests.
+"tests/unit/runtime/logs/test_log_receiver.py" = ["S603"]
+
+# The bootstrap CLI calls GitHub with separate repository and environment arguments.
+# Secret values travel on stdin. OpenSSL signs the JWT with a private temporary key file.
+"scripts/maintenance/setup_maintenance.py" = ["S603"]
+
+# Docker operates on pinned builder images, temporary build contexts and fixture tags.
+# Snapshot operands and the synthetic Python programs are quoted for the container shell.
+"tests/unit/build/packages/test_apt_security.py" = ["S603"]
+
+# The hosted resource probe uses its generated image tag and unique cgroup unit.
+# Cleanup stops only the probe's slice and anchor service.
+"tests/unit/build/resources/test_build_resources.py" = ["S603"]
+
+# systemctl reads the named fixture units and the staged postinstall hook updates
+# only the disposable guest after its initrd and PID 1 checks.
+"tests/native/network/dbus_activation_systemd.py" = ["S603"]
+
+# The TPM probe starts the installed interpreter in isolation. Device and token identifiers are
+# argv data.
+"lanrith/runtime/boot/early_unlock.py" = ["S603"]
+
+# Systemctl accepts a fixed operation and a validated unit inventory after the option
+# terminator.
+"lanrith/runtime/credentials/credential_operation.py" = ["S603"]
+
+# The log supervisor launches the image-defined Alloy command and removes its own notification
+# environment.
+"lanrith/runtime/logs/logs_runtime.py" = ["S603"]
+
+# The recovery programs pass verified device and slot identities as argv. Key material travels
+# on stdin or an inherited descriptor.
+"lanrith/runtime/recovery/firmware_recovery.py" = ["S603"]
+"lanrith/runtime/recovery/recovery_backup_device.py" = ["S603"]
+"lanrith/runtime/recovery/recovery_enrollment.py" = ["S603"]
+"lanrith/runtime/recovery/recovery_restore_layout.py" = ["S603"]
+"lanrith/runtime/recovery/recovery_state.py" = ["S603"]
+
+# Curl receives the HTTPS-only transport options, bounded output and validated snapshot URL
+# separately. Optional GitHub metadata uses the resolved gh executable.
+"lanrith/build/packages/apt_security.py" = ["S603"]
+"lanrith/build/packages/frozen_apt.py" = ["S603"]
+"lanrith/build/packages/snapshot_metadata.py" = ["S603"]
+
+# Each gate selects Docker or Podman and checks the container identity before removing the
+# fixture.
+# /tmp is the destination of a private guest tmpfs mount.
+"scripts/qualify/credentials/qualify_credentials.py" = ["S603", "S108"]
+"scripts/qualify/dns/qualify_dns.py" = ["S603"]
+"scripts/qualify/firewall/qualify_firewall.py" = ["S603"]
+# /tmp is the destination of a private guest tmpfs mount.
+"scripts/qualify/ids/qualify_ids.py" = ["S603", "S108"]
+
+# Chronyd measures a parsed IP address from the selected source network with a fixed query
+# deadline.
+"scripts/qualify/ntp/qualify_ntp_client.py" = ["S603"]
+
+# The operator supplies the absolute path of the trusted peer acceptance probe. The probe takes
+# no command-line arguments.
+"scripts/qualify/credentials/qualify_credential_rotation.py" = ["S603"]
+
+# The archive publisher uses the resolved gh executable, a validated run tag and the fixed
+# repository.
+"scripts/qualify/archive_consumer_qualification.py" = ["S603"]
+
+# Both package audits run as repository-owned Python scripts under the current interpreter. The
+# inventory and evidence paths are separate arguments.
+"scripts/release/base_evidence.py" = ["S603"]
+
+# The Debian comparison uses the resolved dpkg executable, two checked package versions and a
+# fixed comparison operator.
+"scripts/security/audit_debian_vulnerabilities.py" = ["S603"]
+
+# Check the exact public namespace symlink spelling and hash the raw target in the compiler
+# identity. pathlib would normalize a link containing a "." path component.
+# Namespace setup passes interface names, namespace handles, mount paths and sysctl settings as
+# individual ip, nsenter and mount-tool arguments.
+"lanrith/runtime/network/service_namespace.py" = ["PTH115", "S603"]
+"scripts/build/compiler_identity.py" = ["PTH115"]
+
+# The signed contract pins /usr/bin/router-policy-helper. Exec retains the systemd service PID
+# and its activation sockets when the policy launcher hands control to the helper.
+# Policy commands select helpers from the validated image contract. The bind DN, nft chain and
+# table selectors are argv entries.
+# The selected policy feature loads its directory or translation module when installed.
+"lanrith/runtime/policy/policy_runtime.py" = ["S603", "S606", "PLC0415"]
+
+# Only newly created qualification disk files are passed to sfdisk. The restore preflight reads
+# the corresponding fixture header with cryptsetup isLuks.
+"tests/vm/recovery/qualify_backup_preflight_vm.py" = ["S603"]
+"tests/vm/recovery/qualify_offline_inputs_vm.py" = ["S603"]
+"tests/vm/recovery/qualify_restore_preflight_vm.py" = ["S603"]
+"tests/vm/recovery/qualify_restore_target_vm.py" = ["S603"]
+"tests/vm/recovery/qualify_restore_workflow_vm.py" = ["S603"]
+
+# The encrypted target is a private regular fixture file. Cryptsetup and cryptenroll receive the
+# key on stdin, with the file path passed separately.
+"tests/vm/recovery/qualify_recovery_console.py" = ["S603"]
+
+# The readback test sends a module on SSH stdin to a fixed guest path. The rootless probe runs
+# id -u against the local guest with its own agent disabled.
+"tests/vm/recovery/qualify_media_readback_vm.py" = ["S603"]
+"tests/vm/recovery/qualify_rootless_boot_vm.py" = ["S603"]
+
+# The resolved QEMU executable loads the fixture kernel and initrd or the hotplug monitor with
+# fixed machine options and private workspace paths.
+"tests/vm/recovery/qualify_qemu_hotplug.py" = ["S603"]
+"tests/vm/translation/translation_vm.py" = ["S603"]
+
+# The console fixture stages its own cpio archive. Its QEMU command uses the staged kernel and
+# initrd and profile-local monitor sockets.
+"tests/vm/recovery/qualify_factory_consoles_vm.py" = ["S603"]
+
+# The signing fixture calls OpenSSL, sbverify and objcopy on its own image and keys. Zstd
+# streams an archive to cpio for a single named member.
+"tests/vm/recovery/qualify_signed_fallback_binding.py" = ["S603"]
+
+# Only the run-bound, validated transient systemd unit and checked resource budgets are passed
+# to sudo, systemd-run and systemctl.
+"lanrith/build/resources/build_resources.py" = ["S603"]
+
+# GitHub attestations bind archive subjects and source revisions. Docker loads a validated cache
+# archive and saves only the recorded images.
+"lanrith/build/resources/build_cache.py" = ["S603"]
+
+# The proposal scanner resolves go and govulncheck on the build host. Both run with fixed
+# arguments in the selected module and a prepared toolchain environment.
+"automation/review/proposal.py" = ["S603"]
+
+# The notice collector resolves Go to an absolute path. It reads module metadata with go list
+# and locates the standard library with go env GOROOT.
+"scripts/build/alloy/collect_notices.py" = ["S603"]
+
+# The source checker resolves Git to an absolute path and runs two fixed read-only queries in
+# the source directory.
+"scripts/checks/check_source.py" = ["S603"]
+
+# The hosted-runner cleanup invokes /usr/bin/sudo and /usr/bin/rm with a fixed SDK list after
+# checking the runner environment. The option terminator precedes the paths.
+"scripts/maintenance/prepare_runner.py" = ["S603"]
+
+# Version discovery and release publication resolve gh on the build host. Repository, tag, API
+# route and verified asset paths are separate arguments to the release and API commands.
+"scripts/release/next_version.py" = ["S603"]
+"scripts/release/publish_release.py" = ["S603"]
+
+# The canary generates disposable certificates with /usr/bin/openssl and resolves Docker to pull
+# the builder image at the digest from release selection.
+"scripts/qualify/qualify_consumer.py" = ["S603"]
+
+# The boot fixture starts the installed health command, systemd services and network tools in
+# the guest. Its unprivileged checks use the fixture's fixed identity and argv.
+"tests/native/boot/observation_systemd.py" = ["S603"]
+
+# Slot initialization uses guest block, verity and TPM tools on loop devices. The mount
+# interruption uses a fixed shell program with paths passed as positional arguments.
+"tests/native/boot/slot_initialization_systemd.py" = ["S603"]
+
+# The credential fixture uses GnuPG, tar and setpriv with private fixture homes. Archive data is
+# piped between processes and the test identifies both ends of the pipe.
+"tests/native/credentials/credential_custody_native.py" = ["S603"]
+
+# Credential service checks use systemd, runuser, network tools and the fixture's Python RADIUS
+# peer. Namespace prefixes, users and executables come from the guest test setup.
+"tests/native/credentials/credentials_native.py" = ["S603"]
+
+# The bounded Kea probe drives Podman with fixture-generated container names, selected image and
+# mounts. The DHCP guest fixtures start Kea, inspect its control socket under specific UIDs, and
+# remove the test namespaces.
+"tests/native/dhcp/bounded_kea_native.py" = ["S603"]
+"tests/native/dhcp/dhcp_native.py" = ["S603"]
+"tests/native/dhcp/kea_control_native.py" = ["S603"]
+"tests/native/dhcp/kea_control_systemd_native.py" = ["S603"]
+
+# The directory fixture uses nsenter, the current Python interpreter, OpenSSL and network tools.
+# Client addresses, ports, fixture paths and accounts are separate arguments.
+"tests/native/directory/directory_native.py" = ["S603"]
+
+# The discovery checks enter their fixture namespaces with ip and launch the staged D-Bus, Avahi
+# and discovery-bridge programs. The bridge path is supplied by the qualification runner.
+"tests/native/discovery/discovery_dns_native.py" = ["S603"]
+"tests/native/discovery/discovery_publisher_native.py" = ["S603"]
+
+# The DNS fixtures invoke resolver, zone, service and diagnostic tools in their disposable guest
+# or named namespace. Query names, addresses, config paths and update input remain data.
+"tests/native/dns/authoritative_native.py" = ["S603"]
+"tests/native/dns/bind_delegation_native.py" = ["S603"]
+"tests/native/dns/dns64_private_native.py" = ["S603"]
+"tests/native/dns/dns_migration_native.py" = ["S603"]
+"tests/native/dns/dns_observations_native.py" = ["S603"]
+"tests/native/dns/unbound_native.py" = ["S603"]
+
+# The extension fixture runs the installed credential wrapper under a fixture user. Identity,
+# action and fixture argument lists are passed to runuser as separate entries.
+"tests/native/extensions/extension_credentials_native.py" = ["S603"]
+
+# The console checks start the guest SSH agent, manage guest identities and invoke SSH with
+# fixture-written commands. SSH listener and key checks use the installed helper and OpenSSH
+# tools.
+"tests/native/host_access/console_login_systemd.py" = ["S603"]
+# The guest listener fixture stages the installed operator upload directory.
+"tests/native/host_access/ssh_listeners_systemd.py" = ["S603", "S108"]
+"tests/native/host_access/ssh_host_key_systemd.py" = ["S603"]
+
+# The IDS checks invoke the staged sensor, setpriv, the guest network peer and systemd. Log
+# rotation uses the guest config and a state file held in a private directory.
+"tests/native/ids/ids_native.py" = ["S603"]
+"tests/native/ids/ids_systemd_native.py" = ["S603"]
+
+# The heartbeat fixture invokes systemd, the journal, OpenSSL and the repository's receipt
+# checker. Service names, options and fixture paths are passed as argv entries.
+"tests/native/logs/heartbeat_systemd.py" = ["S603"]
+
+# The D-Bus fixture launches the guest daemons and per-role Python client in a Bubblewrap
+# namespace with explicit mounts and credentials.
+# Bubblewrap mounts a private tmpfs at /tmp in the guest.
+"tests/native/network/dbus_native.py" = ["S603", "S108"]
+"tests/native/network/dbus_guest.py" = ["S603"]
+
+# These fixtures control guest links and systemd-networkd with ip, nft, networkctl, busctl and
+# udevadm. Namespace and service checks use fixed commands with fixture-selected interface
+# names.
+"tests/native/network/link_native.py" = ["S603"]
+"tests/native/network/networkd_native.py" = ["S603"]
+"tests/native/network/service_namespace_systemd.py" = ["S603"]
+
+# The NTP fixtures launch guest time clients and servers in test network namespaces. Peer
+# addresses and identity selectors are passed to ip, chrony and setpriv as arguments.
+"tests/native/ntp/chrony_systemd.py" = ["S603"]
+"tests/native/ntp/ntp_client_systemd.py" = ["S603"]
+"tests/native/ntp/ntp_health_native.py" = ["S603"]
+
+# The image-operation fixture uses systemd and block utilities against the guest's loopback
+# image. Its restricted service starts with explicit systemd unit properties.
+"tests/native/update/image_operation_esp_native.py" = ["S603"]
+
+# The rules fixture invokes /usr/bin/suricata with its own configuration and rule files.
+"tests/support/ids/ids_rule_fixture.py" = ["S603"]
+
+# CI jobs pass their tool and arguments separately. The API helper passes the repository endpoint
+# and an optional JSON request body to gh.
+"automation/common.py" = ["S603"]
+
+# Media verification uses findmnt, lsblk and sfdisk to inspect the selected device and mounts its
+# payload read-only for verification.
+"lanrith/build/media/media.py" = ["S603"]
+
+# The Go worker runs go mod download in the selected module directory and retries the same argv
+# only for transient transport errors.
+"lanrith/build/packages/go_download.py" = ["S603"]
+
+# State growth invokes block, LUKS and ext4 tools with the identified volume and sizes. Partition
+# edits and filesystem growth run under the disk lock.
+"lanrith/runtime/factory/grow_var.py" = ["S603"]
+
+# Metric collection passes fixed journal, nft and policy queries to a bounded process reader with
+# a deadline and output limit.
+"lanrith/runtime/metrics/router_metrics_runtime.py" = ["S603"]
+
+# Namespace setup passes interface names, namespace handles, mount paths and sysctl settings as
+# individual ip, nsenter and mount-tool arguments.
+"lanrith/runtime/network/service_runtime.py" = ["S603"]
+
+# The systemd adapter invokes unit-management and service-specific acceptance tools with separate
+# arguments and bounded timeouts.
+"lanrith/runtime/network/systemd_service.py" = ["S603"]
+
+# The translator supplies interface names, route prefixes and address families to ip and
+# conntrack. Batched route lookups use stdin.
+"lanrith/runtime/translation/translation_runtime.py" = ["S603"]
+
+# The update adapter runs image-owned boot and storage tools for observed partitions, mount
+# points, unit names and verified releases.
+# Installed images receive uploads at the fixed operator directory /var/tmp/lanrith-update.
+"lanrith/runtime/update/update.py" = ["S603", "S108"]
+
+# The Alloy build invokes the selected container engine and staged scanner. Its worker passes
+# pinned Go, Git and npm inputs as argv.
+"scripts/build/alloy/alloy_worker.py" = ["S603"]
+"scripts/build/alloy/build_alloy.py" = ["S603"]
+
+# Base, consumer and package builds invoke the container engine, repository scripts and package
+# tools. Each argument is passed independently, including mount specifications and the reviewed
+# in-container command.
+# The offline container explicitly mounts /tmp as a bounded private tmpfs.
+"scripts/build/build_base.py" = ["S603", "S108"]
+"scripts/build/consumer.py" = ["S603"]
+"scripts/build/custom_packages.py" = ["S603"]
+
+# The media writer supplies its checked device and release paths to block utilities. Comparison,
+# synchronization and partition discovery use separate argv entries.
+"scripts/build/make_media.py" = ["S603"]
+
+# Maintenance jobs invoke gh, Docker and repository scripts with selected refs, image identifiers
+# and metadata paths.
+"scripts/maintenance/refresh_inputs.py" = ["S603"]
+"scripts/maintenance/refresh_tools.py" = ["S603"]
+
+# The audit orchestrator invokes the selected local tooling and gh with explicit flags,
+# repository identities and artifact paths.
+"scripts/security/security_audit.py" = ["S603"]
+
+# The cache qualification invokes Docker against fixture image tags and the local image store.
+"tests/native/automation/cache_images.py" = ["S603"]
+
+# Extension qualification invokes ip and systemd tools for the disposable guest and the units
+# rendered from its declarations.
+"tests/native/extensions/extensions_native.py" = ["S603"]
+
+# The storage fixture invokes OpenSSL, sfdisk and systemd-repart with private keys and disposable
+# image paths supplied as individual arguments.
+"tests/native/factory/storage.py" = ["S603"]
+
+# Firewall probes manage guest rules, namespaces and units. Isolated clients run fixture-authored
+# Python with addresses, ports and synchronization paths passed separately.
+"tests/native/firewall/firewall_metadata_native.py" = ["S603"]
+"tests/native/firewall/firewall_service_native.py" = ["S603"]
+"tests/native/firewall/packets.py" = ["S603"]
+
+# The log fixture starts the selected Alloy binary, guest journal and namespace tools. Restricted
+# readers run fixed Python source under fixture identities.
+"tests/native/logs/logs_native.py" = ["S603"]
+
+# Metrics probes start the selected exporter or Prometheus against fixture-owned files. Network
+# probes run authored clients in named guest namespaces.
+"tests/native/metrics/metrics_native.py" = ["S603"]
+"tests/native/metrics/router_metrics_systemd.py" = ["S603"]
+"tests/support/metrics/metrics_scrape_fixture.py" = ["S603"]
+
+# The initrd test starts diagnostic systemd units on its allocated PTY and inspects the mounted
+# fixture. The network test runs DNS, DHCP and NTP peers inside its guest.
+"tests/native/platform/initrd_failure_systemd.py" = ["S603"]
+"tests/native/platform/phase_b_native.py" = ["S603"]
+
+# Policy fixtures invoke guest nft, systemd and identity tools, inspect the staged helper package
+# or image, and start fixture-authored clients or responders in the selected namespace.
+"tests/native/policy/policy_binding_worker_native.py" = ["S603"]
+"tests/native/policy/policy_guards_native.py" = ["S603"]
+"tests/native/policy/policy_image.py" = ["S603"]
+"tests/native/policy/policy_observer_component_native.py" = ["S603"]
+"tests/native/policy/policy_observer_native.py" = ["S603"]
+"tests/native/policy/policy_service_graph_native.py" = ["S603"]
+
+# The RADIUS probe starts FreeRADIUS on the guest loopback and submits fixture requests with
+# radclient using separate listener, timeout and secret arguments.
+"tests/native/radius/freeradius_native.py" = ["S603"]
+
+# The recovery guest loads three named modules, extends a synthetic PCR and passes the disposable
+# volume and stdin credential descriptor to cryptenroll.
+"tests/native/recovery/recovery_enrollment_native.py" = ["S603"]
+
+# Routing probes start guest routing peers and inspect systemd, namespaces, mounts and routes
+# using fixture addresses and paths.
+"tests/native/routing/routing_credentials_native.py" = ["S603"]
+"tests/native/routing/routing_native.py" = ["S603"]
+
+# SNMP qualification starts the staged runtime and daemon, queries listeners and exercises
+# fixture credentials using guest polling tools and fixed service units.
+"tests/native/snmp/snmp_native.py" = ["S603"]
+"tests/native/snmp/snmp_pollers_systemd.py" = ["S603"]
+"tests/native/snmp/snmp_slot_probe.py" = ["S603"]
+
+# NAT and PMTU probes start the fixture's translator, network clients and isolated peers.
+# Addresses, interfaces and durations are separate arguments and nft reads generated rules on
+# stdin.
+"tests/native/translation/nat46_native.py" = ["S603"]
+"tests/native/translation/nat46_pmtu_native.py" = ["S603"]
+"tests/native/translation/nat64_capacity_native.py" = ["S603"]
+"tests/native/translation/nat64_native.py" = ["S603"]
+"tests/native/translation/translation_network_native.py" = ["S603"]
+"tests/support/translation/nat64_runtime.py" = ["S603"]
+"tests/support/translation/translation_reference.py" = ["S603"]
+
+# TUN policy qualification controls guest systemd and staged translator processes, enters fixture
+# namespaces for traffic checks, and runs the generated policy and final-tree checks against the
+# fixture root.
+"tests/native/translation/tun_policy_enablement.py" = ["S603"]
+"tests/native/translation/tun_policy_finalize.py" = ["S603"]
+"tests/native/translation/tun_policy_native.py" = ["S603"]
+"tests/native/translation/tun_policy_performance.py" = ["S603"]
+"tests/native/translation/tun_policy_systemd.py" = ["S603"]
+
+# The provisioning unit test runs a rate-limited pv over the disposable raw image and forwards
+# the inspected fixture command.
+"tests/unit/runtime/factory/test_factory_provision.py" = ["S603"]
+
+# VM qualification starts QEMU, swtpm and an SSH agent for disposable disks. SSH carries fixture-
+# authored guest commands and quotes variable upload paths.
+# The offline VM uploads through the installed operator directory.
+"tests/vm/platform/vm.py" = ["S603", "S108"]
+
+# The firmware qualification uses local signing, disk and VM utilities with staged inputs. Its
+# guest provisions fixture volumes and runs a fixed kernel-log diagnostic pipeline.
+"tests/vm/recovery/firmware_transition_guest.py" = ["S603"]
+"tests/vm/recovery/qualify_firmware_transition.py" = ["S603"]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 10
+
+[tool.ruff.lint.pylint]
+max-args = 5
+max-branches = 12
+max-statements = 50

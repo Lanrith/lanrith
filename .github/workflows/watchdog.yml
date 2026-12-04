@@ -21,4 +21,4 @@ jobs:
         with:
           persist-credentials: false
       - name: Check latest failures and security assessment age
-        run: python3 scripts/watchdog.py
+        run: python3 scripts/maintenance/watchdog.py

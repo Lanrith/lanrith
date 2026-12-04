@@ -168,11 +168,11 @@ provenance. Download the platform files and their verification bundles into
 Use existing keys from your established secret-management process:
 
 ```sh
-python3 scripts/build-local.py preflight \
+python3 scripts/build/build_local.py preflight \
   --owner /private/config --platform /private/platform \
   --request /private/build-request.json --sequence 1
 
-python3 scripts/build-local.py assemble \
+python3 scripts/build/build_local.py assemble \
   --owner /private/config --platform /private/platform \
   --request /private/build-request.json \
   --work /private/work --output /private/release \
@@ -202,7 +202,7 @@ advance the owner's private allocation file. Run this command in the platform
 checkout, using the same history file for each release of this image and pool.
 
 ```sh
-python3 -m lanrith.translation_history --accepted-root /mnt/accepted --history /private/owner/translation-allocations.json
+python3 -m lanrith.build.update.translation_history --accepted-root /mnt/accepted --history /private/owner/translation-allocations.json
 ```
 
 Review and retain this file with the next build inputs. If a preparation script

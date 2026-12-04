@@ -1,6 +1,9 @@
 #!/usr/bin/python3
 """Read-only inspection of interfaces and acceleration declared by the owner."""
+
 import sys
+
 sys.path.insert(0, '/usr/lib/lanrith')
-from lanrith.hardware import main
+from lanrith.runtime.hardware.hardware import main
+
 sys.exit(main(['status', *sys.argv[1:]]))
