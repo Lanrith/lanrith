@@ -39,7 +39,7 @@
     "builders/alloy/source.json": "c9e5ab1f5371341ac2e74b4603aafcc855220c57cfdcfd743604516f172af8df",
     "builders/alloy/ui-dependencies.patch": "3924999290d938aa51c5382c51821fde1920021411bfcdcaaced6037bf61a4b5",
     "builders/apt-security.json": "328cd550f3270b439a83b19cd93b3adf9353a5edd8b9c6b4a2fd6318cd9dfb01",
-    "builders/build-inputs.lock": "fba85cde6c3e9e16ea1836dcc8046cc04f026aad8764bd9c44c588574703c76b",
+    "builders/build-inputs.lock": "226e5092c9d8aed1e5f5fe03093d39fbe7a396fef5d7f241846949032b4e3bff",
     "builders/chrony-exporter/build.sh": "3bdaca49102efd53f2e659932efd18d8744ac8411cc29facec89daa4bf408578",
     "builders/chrony-exporter/source.json": "16cccca85290772d0120fb56f20f0943d07ad29ac94ef950f63481cce7c39cc1",
     "builders/configure-apt-snapshots.sh": "651d153c8fd55ef69021499c714082ccd974b001672758a8b8b715ff9d72efce",
@@ -70,10 +70,10 @@
     "builders/vpp/Containerfile": "3897684ce4bee00fc2d1e7792e8e3a1fa2115aa5e0a42d39223ba05edffe3040"
   },
   "debian_release_sha256": "4a04448a82727a76452dbe2473b50f3d1f9ec5421fe7f3457b2b03b8673b1e8d",
-  "debian_snapshot": "20261203T210000Z",
+  "debian_snapshot": "20261204T080000Z",
   "distribution": "debian",
   "release": "trixie",
   "schema": 1,
-  "security_release_sha256": "fac2aff5ab834e942c309b61e3f6044487401d6ccafd8d48b9d3e6f14a83c540",
-  "security_snapshot": "20261203T210000Z"
+  "security_release_sha256": "d9ec62e1eaa94b28fb42bcbd53b96b35881b089da08d6514e2d22fbf5c53cd8a",
+  "security_snapshot": "20261204T080000Z"
 }

@@ -44,14 +44,14 @@ def assess(
         # A run can finish while the API request is in flight. Compare its
         # completion with observation time, never with the start of this audit.
         observed_at = clock()
-        # Healthy retained scans intentionally skip the failure-triggered proposer.
-        # They neither fail maintenance nor replace evidence of an actual scan.
+        # Healthy scans skip the proposer; failed releases skip the retained scan.
+        # Neither conditional skip supplies an evaluation or refreshes its age.
         finished = [
             r
             for r in rows
             if r['status'] == 'completed'
             and not (
-                workflow == 'update-inputs.yml'
+                workflow in ('update-inputs.yml', 'security-audit.yml')
                 and r.get('event') == 'workflow_run'
                 and r['conclusion'] == 'skipped'
             )

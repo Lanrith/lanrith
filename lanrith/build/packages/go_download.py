@@ -32,7 +32,12 @@ def transport_failure(result: CompletedProcess[str]) -> bool:
                 return False
             errors.extend(record['Error'].splitlines())
         remaining = remaining[end:].lstrip()
-    errors.extend(line for line in result.stderr.splitlines() if line.strip())
+    errors.extend(
+        line
+        for line in result.stderr.splitlines()
+        if line.strip()
+        and not re.fullmatch(r'go: downloading [A-Za-z0-9_.+~!/-]+ v[0-9][A-Za-z0-9.+-]*', line)
+    )
     transient = re.compile(
         r'https://[^\s]+.*(?:'
         r'stream error: stream ID [0-9]+; (?:INTERNAL_ERROR|CANCEL); received from peer|'
@@ -43,18 +48,17 @@ def transport_failure(result: CompletedProcess[str]) -> bool:
     return bool(errors) and all(transient.search(error) for error in errors)
 
 
-def download(
-    *arguments: str,
+def _execute(
+    command: tuple[str, ...],
+    *,
     cwd: str | Path | None = None,
     env: Mapping[str, str] | None = None,
     capture_output: bool = True,
     text: bool = True,
 ) -> CompletedProcess[str]:
-    """Download the selected Go modules, retrying transient transport errors."""
     if capture_output is not True or text is not True:
         msg = 'Module download output must remain captured text.'
         raise ValueError(msg)
-    command = ('go', 'mod', 'download', *arguments)
 
     def fetch() -> CompletedProcess[str]:
         return subprocess.run(
@@ -92,6 +96,40 @@ def download(
         sys.stderr.flush()
         result.check_returncode()
     return result
+
+
+def download(
+    *arguments: str,
+    cwd: str | Path | None = None,
+    env: Mapping[str, str] | None = None,
+    capture_output: bool = True,
+    text: bool = True,
+) -> CompletedProcess[str]:
+    """Download selected modules with bounded retries for transient transport errors."""
+    return _execute(
+        ('go', 'mod', 'download', *arguments),
+        cwd=cwd,
+        env=env,
+        capture_output=capture_output,
+        text=text,
+    )
+
+
+def resolve(
+    *arguments: str,
+    cwd: str | Path | None = None,
+    env: Mapping[str, str] | None = None,
+    capture_output: bool = True,
+    text: bool = True,
+) -> CompletedProcess[str]:
+    """Resolve admitted pins with the same transport budget and visible failure diagnostics."""
+    return _execute(
+        ('go', 'get', *arguments),
+        cwd=cwd,
+        env=env,
+        capture_output=capture_output,
+        text=text,
+    )
 
 
 if __name__ == '__main__':

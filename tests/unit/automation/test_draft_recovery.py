@@ -173,6 +173,7 @@ class DraftRecoveryTests(unittest.TestCase):
         for change in (
             {'head_repository': {'full_name': 'someone/lanrith'}},
             {'event': 'pull_request'},
+            {'event': 'repository_dispatch'},
             {'status': 'in_progress'},
             {'path': '.github/workflows/check.yml'},
             {'head_branch': 'feature'},
@@ -197,3 +198,26 @@ class DraftRecoveryTests(unittest.TestCase):
                 with self.assertRaises(MaintenanceError):
                     self.restore()
                 self.assertEqual(self.commands, [])
+
+    def test_component_publication_trigger_preserves_the_authenticated_proposal(self) -> None:
+        """Component publication trigger preserves the authenticated proposal."""
+        self.producer.update(
+            path='.github/workflows/update-inputs.yml', event='repository_dispatch'
+        )
+        self.record['topic'] = 'proposal'
+        self.record['files'] = {
+            'update-record.json': self.record['files']['publication-verification.json']
+        }
+        self.files['update-record.json'] = self.files.pop('publication-verification.json')
+        self.files[audit_archive.MANIFEST] = canonical(self.record)
+        self.release['tag_name'] = 'audit-proposal-123-1'
+        self.inventory()
+
+        def publish(directory: Path, repo: str, run_id: int, attempt: int, source: str) -> str:
+            self.assertEqual((repo, run_id, attempt, source), (REPO, 123, 1, SOURCE))
+            self.assertEqual({p.name: p.read_bytes() for p in directory.iterdir()}, self.files)
+            self.assertEqual(self.commands[-1][:3], ('gh', 'attestation', 'verify'))
+            return self.release['tag_name']
+
+        with patch.object(audit_archive, 'publish', side_effect=publish):
+            self.assertEqual(self.restore(), 'audit-proposal-123-1')

@@ -62,9 +62,11 @@ class ArchiveTests(unittest.TestCase):
         self.seal()
         self.release = None
         self.creates = 0
+        self.publications = 0
         self.uploads = []
         self.lose_upload = False
         self.lose_publication = False
+        self.publication_error = MaintenanceError('GitHub API operation timed out: PATCH')
         self.lose_creation = False
 
     def seal(self) -> None:
@@ -105,11 +107,11 @@ class ArchiveTests(unittest.TestCase):
                 msg = 'GitHub API operation timed out: POST'
                 raise MaintenanceError(msg)
         if method == 'PATCH':
+            self.publications += 1
             self.release.update(draft=False, immutable=True)
             if self.lose_publication:
                 self.lose_publication = False
-                message = 'GitHub API operation timed out: PATCH'
-                raise MaintenanceError(message)
+                raise self.publication_error
         return copy.deepcopy(self.release)
 
     def command(self, *argv: str, **_kwargs: object) -> None:
@@ -280,6 +282,56 @@ class ArchiveTests(unittest.TestCase):
                 with self.assertRaises(MaintenanceError):
                     archive.find_release(REPO, 'audit-decision-123-1')
                 self.assertEqual(request.call_count, 1)
+
+    def test_truncated_publication_response_recovers_without_duplicate_writes(self) -> None:
+        """Truncated publication response recovers without duplicate writes."""
+        self.lose_publication = True
+        self.publication_error = MaintenanceError(
+            'GitHub API operation failed: PATCH repos/Lanrith/lanrith/releases/99 '
+            'unexpected end of JSON input'
+        )
+        self.assertEqual(self.publish(), 'audit-decision-123-1')
+        self.assertEqual(self.publish(), 'audit-decision-123-1')
+        self.assertEqual(self.creates, 1)
+        self.assertEqual(self.publications, 1)
+        self.assertCountEqual(self.uploads, self.expected)
+        self.assertTrue(self.release['immutable'])
+
+    def test_truncated_response_does_not_authorize_partial_or_conflicting_publication(self) -> None:
+        """Truncated response does not authorize partial or conflicting publication."""
+        original_api = self.api
+        for corruption, message in (
+            ('missing', 'Published archive is mutable or incomplete'),
+            ('changed', 'Existing archive contains conflicting evidence'),
+        ):
+            with self.subTest(corruption=corruption):
+                self.release = None
+                self.creates = self.publications = 0
+                self.uploads = []
+                self.lose_publication = True
+                self.publication_error = MaintenanceError('unexpected end of JSON input')
+
+                def damaged_response(
+                    endpoint: str, *, damage: str = corruption, **kwargs: object
+                ) -> dict:
+                    try:
+                        return original_api(endpoint, **kwargs)
+                    except MaintenanceError:
+                        if kwargs.get('method') == 'PATCH':
+                            if damage == 'missing':
+                                self.release['assets'].pop()
+                            else:
+                                self.release['assets'][0]['digest'] = 'sha256:' + 'f' * 64
+                        raise
+
+                with (
+                    patch.object(self, 'api', side_effect=damaged_response),
+                    self.assertRaisesRegex(MaintenanceError, message),
+                ):
+                    self.publish()
+                self.assertEqual(self.creates, 1)
+                self.assertEqual(self.publications, 1)
+                self.assertCountEqual(self.uploads, self.expected)
 
 
 class EvidenceRetentionTests(unittest.TestCase):

@@ -164,3 +164,24 @@ class ArchiveRecoveryTests(unittest.TestCase):
         self.assertEqual(
             recovery.decisions('Lanrith/lanrith', {}, get=get, clock=self.clock), ([], [], set())
         )
+
+    def test_component_publication_trigger_can_recover_its_proposal_archive(self) -> None:
+        """Component publication trigger can recover its proposal archive."""
+        self.run.update(path='.github/workflows/update-inputs.yml', event='repository_dispatch')
+        self.jobs[0]['name'] = 'propose / archive / publish'
+        self.artifacts[0]['name'] = 'attested-maintenance-proposal-1'
+        actions, blockers, _ = self.decisions()
+        self.assertEqual(blockers, [])
+        self.assertEqual(len(actions), 1)
+        self.assertEqual(actions[0]['topic'], 'proposal')
+        recovery.dispatch('Lanrith/lanrith', actions[0], request=self.get)
+        self.assertEqual(self.writes, ['repos/Lanrith/lanrith/actions/jobs/456/rerun'])
+
+    def test_repository_dispatch_cannot_recover_an_unrelated_workflow(self) -> None:
+        """Repository dispatch cannot recover an unrelated workflow."""
+        action = copy.deepcopy(self.decisions()[0][0])
+        self.run['event'] = 'repository_dispatch'
+        self.assertEqual(self.decisions(), ([], [], set()))
+        with self.assertRaises(MaintenanceError):
+            recovery.dispatch('Lanrith/lanrith', action, request=self.get)
+        self.assertEqual(self.writes, [])
