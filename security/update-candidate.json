@@ -1,43 +1,173 @@
 {
-  "base_sha": "c173c2d41f0a81a1efc3cb9d8dff8b9d54904934",
-  "candidate_id": "2dae6960c7918d4caed81baec32c909789a0da4dd21802ac2cd8cbac0c3d3f4f",
+  "base_sha": "07322fe7700fe45ebbc78335e475a7ba43fb04be",
+  "candidate_id": "e3ba736d91bbf10a5480d13c09866ed797b7197560b5707b5c6d5b8d62753f48",
   "changes": {
     "build-inputs.json": {
-      "after_sha256": "bc2740a8db0c6ed9ddb628cb969cc2fa3b786cabc7cad72b4fd6ce8a18d782d0",
-      "before_sha256": "42871279a2e630884a69dc6372ff65c12f4f14bc0f974f95fdb9d8b076c01a7d"
+      "after_sha256": "e120e2308257fdaa9e70d1ebe19b6e775a38aa18c3684b0a0c5e9af20e297cc6",
+      "before_sha256": "487151ca1cb6e57b88c4a4e2a2f8dbdc3d22cc98bf3c79eb518a485c611e7401"
     },
-    "security/policy.json": {
-      "after_sha256": "225b303908a2aa965db880636b4b237d8bbafda9dba7461083643c943aabc978",
-      "before_sha256": "c999b103261e7e47bc7ca4e7032c846726b0d64574dcad63af5296c9a405d12e"
+    "builders/build-inputs.lock": {
+      "after_sha256": "13d9ee9c865cce2824b67e3380adeba61f3161a759d98dd7625b4bd3ee3459fb",
+      "before_sha256": "226e5092c9d8aed1e5f5fe03093d39fbe7a396fef5d7f241846949032b4e3bff"
     }
   },
-  "created_at": "2026-12-03T17:51:54.381729+00:00",
+  "created_at": "2026-12-04T13:34:23.083406+00:00",
   "kind": "security-update-candidate",
   "policy_sha256": "bd7278f8871a9d9ff91442f88fd1b0b40af39457e71c62fb91699d9c1fd9afa1",
-  "producer_sha": "c173c2d41f0a81a1efc3cb9d8dff8b9d54904934",
+  "producer_sha": "07322fe7700fe45ebbc78335e475a7ba43fb04be",
   "reasons": [
     {
-      "ecosystem": "Lanrith",
-      "evidence_sha256": "597f36d7a665855e59eb43a7d99712fb76e5297553aaf32dd4afb5dafd7bd791",
-      "fixed": "v0.1.15",
-      "id": "Lanrith/discovery-bridge@v0.1.15",
-      "installed": "v0.1.14",
-      "package": "discovery-bridge",
-      "source": "https://github.com/Lanrith/discovery-bridge/releases/tag/v0.1.15",
-      "type": "qualified-component-update"
+      "ecosystem": "Debian",
+      "evidence_sha256": "1724cb128a7c1ec8f489b9a64e62310c31d395053bf288407a68884a9876b498",
+      "fixed": "3.2.7+dfsg-1+deb13u3",
+      "id": "CVE-2026-127029",
+      "installed": "3.2.7+dfsg-1+deb13u2",
+      "package": "freeradius",
+      "source": "https://security-tracker.debian.org/tracker/data/json",
+      "type": "debian-security-fix"
     },
     {
-      "ecosystem": "Lanrith",
-      "evidence_sha256": "40e33cd5cc7dd6814a15402bf9be74f6fd7727b76d6550253ae2cae83591491c",
-      "fixed": "v0.1.20",
-      "id": "Lanrith/router-policy-agent@v0.1.20",
-      "installed": "v0.1.19",
-      "package": "router-policy-agent",
-      "source": "https://github.com/Lanrith/router-policy-agent/releases/tag/v0.1.20",
-      "type": "qualified-component-update"
+      "ecosystem": "Debian",
+      "evidence_sha256": "4e1fc20e86fd27031cc28954576ac921f6a83f7165f587339f8d264d9f2265c1",
+      "fixed": "3.2.7+dfsg-1+deb13u3",
+      "id": "CVE-2026-127030",
+      "installed": "3.2.7+dfsg-1+deb13u2",
+      "package": "freeradius",
+      "source": "https://security-tracker.debian.org/tracker/data/json",
+      "type": "debian-security-fix"
+    },
+    {
+      "ecosystem": "Debian",
+      "evidence_sha256": "f2721c400579fcc9e4feaeb1cb0eeb172b38da5b08645a26f1ef1453ad51591a",
+      "fixed": "3.5.10-1~deb13u1",
+      "id": "CVE-2026-107493",
+      "installed": "3.5.9-1~deb13u1",
+      "package": "openssl",
+      "source": "https://security-tracker.debian.org/tracker/data/json",
+      "type": "debian-security-fix"
+    },
+    {
+      "ecosystem": "Debian",
+      "evidence_sha256": "089f64eee49c9036be034350d79ca3437f7ba31fd0063440fd2bb0ec37f64336",
+      "fixed": "3.5.10-1~deb13u1",
+      "id": "CVE-2026-107494",
+      "installed": "3.5.9-1~deb13u1",
+      "package": "openssl",
+      "source": "https://security-tracker.debian.org/tracker/data/json",
+      "type": "debian-security-fix"
+    },
+    {
+      "ecosystem": "Debian",
+      "evidence_sha256": "ac502f151ba85a273d0e072001b2d9188dc55bc758b580a25373d3ccff006882",
+      "fixed": "3.5.10-1~deb13u1",
+      "id": "CVE-2026-107496",
+      "installed": "3.5.9-1~deb13u1",
+      "package": "openssl",
+      "source": "https://security-tracker.debian.org/tracker/data/json",
+      "type": "debian-security-fix"
+    },
+    {
+      "ecosystem": "Debian",
+      "evidence_sha256": "6a4abc7e6513b228849398c015d2761fe69cd05a3337ac70f20c8160d7675b34",
+      "fixed": "3.5.10-1~deb13u1",
+      "id": "CVE-2026-120666",
+      "installed": "3.5.9-1~deb13u1",
+      "package": "openssl",
+      "source": "https://security-tracker.debian.org/tracker/data/json",
+      "type": "debian-security-fix"
+    },
+    {
+      "ecosystem": "Debian",
+      "evidence_sha256": "2c09f763e3d415f3022723fc95cd16524168a149459fdb19aacaa1549ad05048",
+      "fixed": "3.5.10-1~deb13u1",
+      "id": "CVE-2026-121482",
+      "installed": "3.5.9-1~deb13u1",
+      "package": "openssl",
+      "source": "https://security-tracker.debian.org/tracker/data/json",
+      "type": "debian-security-fix"
+    },
+    {
+      "ecosystem": "Debian",
+      "evidence_sha256": "4e2860523220e5f42a84b161d04e945bfb168ee82a3300e97da6985bbc807d8e",
+      "fixed": "3.5.10-1~deb13u1",
+      "id": "CVE-2026-124709",
+      "installed": "3.5.9-1~deb13u1",
+      "package": "openssl",
+      "source": "https://security-tracker.debian.org/tracker/data/json",
+      "type": "debian-security-fix"
+    },
+    {
+      "ecosystem": "Debian",
+      "evidence_sha256": "0f23e82f1796210f1c3cede14bc6c9448b6deba4a9a645de32b97c8be118c4a3",
+      "fixed": "3.5.10-1~deb13u1",
+      "id": "CVE-2026-35190",
+      "installed": "3.5.9-1~deb13u1",
+      "package": "openssl",
+      "source": "https://security-tracker.debian.org/tracker/data/json",
+      "type": "debian-security-fix"
+    },
+    {
+      "ecosystem": "Debian",
+      "evidence_sha256": "39ac73fe918a824c90e4b2fc6eee3a07ba1891f44028400743bed17f58510934",
+      "fixed": "3.5.10-1~deb13u1",
+      "id": "CVE-2026-84785",
+      "installed": "3.5.9-1~deb13u1",
+      "package": "openssl",
+      "source": "https://security-tracker.debian.org/tracker/data/json",
+      "type": "debian-security-fix"
+    },
+    {
+      "ecosystem": "Debian",
+      "evidence_sha256": "25490ecdba875d1984dfab13d2c692e07b5b38088aa0d6e954b2f165e06b91c8",
+      "fixed": "3.5.10-1~deb13u1",
+      "id": "CVE-2026-84786",
+      "installed": "3.5.9-1~deb13u1",
+      "package": "openssl",
+      "source": "https://security-tracker.debian.org/tracker/data/json",
+      "type": "debian-security-fix"
+    },
+    {
+      "ecosystem": "Debian",
+      "evidence_sha256": "f2d861ec6e868424bc150492d6cde3d1a29f646d500ac50b2b4bc44dbf95e733",
+      "fixed": "3.5.10-1~deb13u1",
+      "id": "CVE-2026-88822",
+      "installed": "3.5.9-1~deb13u1",
+      "package": "openssl",
+      "source": "https://security-tracker.debian.org/tracker/data/json",
+      "type": "debian-security-fix"
+    },
+    {
+      "ecosystem": "Debian",
+      "evidence_sha256": "6f571e2abd65cf80abfd256cc38ec15adf9ad68194ea1165b4106f5c4d455070",
+      "fixed": "3.5.10-1~deb13u1",
+      "id": "CVE-2026-88823",
+      "installed": "3.5.9-1~deb13u1",
+      "package": "openssl",
+      "source": "https://security-tracker.debian.org/tracker/data/json",
+      "type": "debian-security-fix"
+    },
+    {
+      "ecosystem": "Debian",
+      "evidence_sha256": "0742d39b0323826cb5e922374153e67a6b709c066cfe55b85bccd30ee331d5bd",
+      "fixed": "3.5.10-1~deb13u1",
+      "id": "CVE-2026-95691",
+      "installed": "3.5.9-1~deb13u1",
+      "package": "openssl",
+      "source": "https://security-tracker.debian.org/tracker/data/json",
+      "type": "debian-security-fix"
+    },
+    {
+      "ecosystem": "Debian",
+      "evidence_sha256": "f6ca8eb39083f404d027b3ba262cf96753f9dbb7597e7fe1af36fb98b88a97cf",
+      "fixed": "3.5.10-1~deb13u1",
+      "id": "CVE-2026-95692",
+      "installed": "3.5.9-1~deb13u1",
+      "package": "openssl",
+      "source": "https://security-tracker.debian.org/tracker/data/json",
+      "type": "debian-security-fix"
     }
   ],
-  "remediation_id": "security-e1ab165417664d06d70d",
+  "remediation_id": "security-ee4c10c7bf63c628cea5",
   "repository": "Lanrith/lanrith",
   "requires_human": false,
   "schema": 1
