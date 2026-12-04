@@ -134,6 +134,14 @@ class GoDownloadTests(unittest.TestCase):
             worker.run('go', 'mod', 'download', '-json', 'example.org/a@v1.2.3', cwd='/fixture')
             download.assert_called_once_with('-json', 'example.org/a@v1.2.3', cwd='/fixture')
             run.assert_not_called()
+        with (
+            patch.object(worker.go_download, 'resolve') as resolve,
+            patch.object(worker.subprocess, 'run') as run,
+        ):
+            worker.run('go', 'get', 'example.org/a@v1.2.3', cwd='/fixture')
+
+            resolve.assert_called_once_with('example.org/a@v1.2.3', cwd='/fixture')
+            run.assert_not_called()
         for command in (
             ('go', 'test', './...'),
             ('go', 'build', '.'),
@@ -152,6 +160,55 @@ class GoDownloadTests(unittest.TestCase):
             download.assert_not_called()
 
             self.assertEqual(run.call_count, 1)
+
+    def test_resolution_retries_same_pins_and_retains_download_diagnostics(self) -> None:
+        """Dependency resolution can recover a proxy interruption without changing its pins."""
+        progress = 'go: downloading github.com/mattn/go-xmlrpc v0.0.3\n'
+        environment = {'GOSUMDB': 'sum.golang.org', 'GOPROXY': 'https://proxy.golang.org'}
+        success = self.result(0, stderr='')
+        with (
+            patch.object(
+                go_download.subprocess,
+                'run',
+                side_effect=[self.result(stderr=progress + ERROR), success],
+            ) as run,
+            patch.object(go_download.time, 'sleep') as sleep,
+            contextlib.redirect_stderr(io.StringIO()) as log,
+        ):
+            result = go_download.resolve(
+                'github.com/mattn/go-xmlrpc@v0.0.3', cwd='/fixture', env=environment
+            )
+
+        self.assertIs(result, success)
+        self.assertEqual(run.call_args_list[0], run.call_args_list[1])
+        self.assertEqual(run.call_args.args[0], ('go', 'get', 'github.com/mattn/go-xmlrpc@v0.0.3'))
+        self.assertIs(run.call_args.kwargs['env'], environment)
+        self.assertIn(ERROR, log.getvalue())
+        sleep.assert_called_once_with(2)
+
+    def test_resolution_transport_budget_is_bounded_and_other_failures_stay_visible(self) -> None:
+        """Retry transport failures at most three times and surface hard failures immediately."""
+        for error, count in (
+            (ERROR, 3),
+            ('go: downloading example.org/a v1.2.3\nSECURITY ERROR: checksum mismatch\n', 1),
+            ('go: unknown revision v1.2.3\n', 1),
+            ('go: module requires go >= 1.28\n', 1),
+            (ERROR + 'SECURITY ERROR: checksum mismatch\n', 1),
+        ):
+            with (
+                self.subTest(error=error),
+                patch.object(
+                    go_download.subprocess, 'run', return_value=self.result(stderr=error)
+                ) as run,
+                patch.object(go_download.time, 'sleep') as sleep,
+                contextlib.redirect_stderr(io.StringIO()) as log,
+                self.assertRaises(subprocess.CalledProcessError),
+            ):
+                go_download.resolve('example.org/a@v1.2.3')
+
+            self.assertEqual(run.call_count, count)
+            self.assertEqual(sleep.call_count, count - 1)
+            self.assertIn(error, log.getvalue())
 
 
 if __name__ == '__main__':

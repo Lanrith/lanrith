@@ -31,6 +31,14 @@ MAX_FAILED_RUNS = 1000
 EVENTS = frozenset(('workflow_run', 'workflow_dispatch', 'schedule', 'push'))
 
 
+def supported_event(producer: dict) -> bool:
+    """Recognize component notifications only for the protected dependency proposer."""
+    return producer['event'] in EVENTS or (
+        producer['event'] == 'repository_dispatch'
+        and producer['path'] == '.github/workflows/update-inputs.yml'
+    )
+
+
 def _failed_publishers(repo: str, run_id: int, path: str, get: Callable) -> tuple[bool, list]:
     jobs = get(
         'repos/' + repo + '/actions/runs/' + str(run_id) + '/jobs?filter=latest&per_page=100'
@@ -86,7 +94,7 @@ def decisions(
         if (
             path not in PUBLISHERS
             or producer['head_branch'] != 'main'
-            or producer['event'] not in EVENTS
+            or not supported_event(producer)
             or producer.get('head_repository', {}).get('full_name') != repo
             or producer['status'] != 'completed'
             or producer['conclusion'] != 'failure'
@@ -168,7 +176,7 @@ def dispatch(repo: str, action: dict, *, request: Callable = api) -> None:
         and producer['head_sha'] == action['head']
         and producer['path'] == action['path']
         and producer['head_branch'] == 'main'
-        and producer['event'] in EVENTS
+        and supported_event(producer)
         and producer.get('head_repository', {}).get('full_name') == repo
         and producer['status'] == 'completed'
         and producer['conclusion'] == 'failure',

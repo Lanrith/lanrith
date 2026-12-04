@@ -38,6 +38,8 @@ def run(*arguments: str | bytes | Path, **kwargs: Unpack[RunOptions]) -> Complet
     """Run an Alloy build tool and direct module downloads through the pinned downloader."""
     if arguments[:3] == ('go', 'mod', 'download'):
         return go_download.download(*arguments[3:], **kwargs)
+    if arguments[:2] == ('go', 'get'):
+        return go_download.resolve(*arguments[2:], **kwargs)
     return subprocess.run(arguments, check=True, stdin=subprocess.DEVNULL, **kwargs)
 
 

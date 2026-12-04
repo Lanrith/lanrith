@@ -19,7 +19,7 @@ from automation.common import (
     timestamp,
 )
 from automation.maintenance import audit_archive
-from automation.maintenance.archive_recovery import EVENTS, PUBLISHERS
+from automation.maintenance.archive_recovery import PUBLISHERS, supported_event
 
 MAX_DRAFTS = 20
 
@@ -39,7 +39,7 @@ def restore(repo: str, release: dict) -> str:
         producer['id'] == run_id
         and producer['head_branch'] == 'main'
         and producer.get('head_repository', {}).get('full_name') == repo
-        and producer['event'] in EVENTS
+        and supported_event(producer)
         and producer['status'] == 'completed'
         and 0 < attempt <= producer['run_attempt'] <= audit_archive.MAX_RUN_ATTEMPTS
         and topic in PUBLISHERS.get(producer['path'], {}).values(),

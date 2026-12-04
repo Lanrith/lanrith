@@ -121,4 +121,40 @@ class MaintenanceWatchdogTests(unittest.TestCase):
         """Skip in another workflow is not ignored."""
         result = self.findings([self.row()], [self.row(2, 'skipped', 'workflow_run')])
 
-        self.assertTrue(any('security-audit.yml: skipped' in item for item in result))
+        self.assertTrue(any('release.yml: skipped' in item for item in result))
+
+    def assessment_findings(self, rows: list[dict]) -> list[str]:
+        """Evaluate assessment history with every other workflow healthy."""
+        stable = [{'draft': False, 'prerelease': False, 'tag_name': 'v0.1.44'}]
+
+        def api(endpoint: str) -> dict:
+            return {'workflow_runs': rows if '/security-audit.yml/' in endpoint else [self.row()]}
+
+        with patch.object(watchdog, 'api', side_effect=api):
+            return watchdog.assess('Lanrith/lanrith', stable, clock=lambda: self.clock)[0]
+
+    def test_failed_release_skip_preserves_the_actual_security_scan(self) -> None:
+        """A skipped release-triggered scan neither fails nor refreshes an assessment."""
+        skipped = self.row(2, 'skipped', 'workflow_run')
+
+        self.assertEqual(self.assessment_findings([skipped, self.row()]), [])
+        findings = self.assessment_findings([skipped, self.row(conclusion='failure')])
+
+        self.assertTrue(any('security-audit.yml: failure' in item for item in findings))
+        self.assertFalse(any('security-audit.yml: skipped' in item for item in findings))
+
+    def test_conditional_assessment_skip_cannot_hide_missing_or_expired_security(self) -> None:
+        """Only completed scans supply freshness; unexpected scheduled skips still fail."""
+        for previous in ([], [self.row(age=19)], [self.row(age=-1)]):
+            with self.subTest(previous=previous):
+                findings = self.assessment_findings(
+                    [self.row(2, 'skipped', 'workflow_run'), *previous]
+                )
+
+                self.assertTrue(any('within 18 hours' in item for item in findings))
+
+        for event in ('schedule', 'workflow_dispatch'):
+            with self.subTest(event=event):
+                findings = self.assessment_findings([self.row(2, 'skipped', event), self.row()])
+
+                self.assertTrue(any('security-audit.yml: skipped' in item for item in findings))

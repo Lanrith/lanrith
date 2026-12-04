@@ -151,6 +151,7 @@ def transient_api_error(error: bytes | str) -> bool:
             b'connection reset by peer',
             b'temporary failure in name resolution',
             b'unexpected eof',
+            b'unexpected end of json input',
             b'connection timed out',
             b'api operation timed out',
         )

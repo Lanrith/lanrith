@@ -1,5 +1,6 @@
 """Temporary read failures may retry; writes and authorization failures may not."""
 
+import json
 import subprocess
 import unittest
 from unittest.mock import patch
@@ -32,7 +33,11 @@ class GitHubReadRetryTests(unittest.TestCase):
 
     def test_read_retries_are_bounded(self) -> None:
         """Read retries are bounded."""
-        for failure in (self.response(1, error=b'HTTP 503'), subprocess.TimeoutExpired('gh', 180)):
+        for failure in (
+            self.response(1, error=b'HTTP 503'),
+            self.response(1, error=b'unexpected end of JSON input'),
+            subprocess.TimeoutExpired('gh', 180),
+        ):
             with (
                 self.subTest(failure=failure),
                 patch.object(common.subprocess, 'run', side_effect=[failure] * 3) as run,
@@ -51,6 +56,7 @@ class GitHubReadRetryTests(unittest.TestCase):
         failures += [
             self.response(out=b'{"x":1,"x":2}'),
             self.response(1, error=b'x509: unknown authority'),
+            self.response(1, error=b'gh: Forbidden (HTTP 403): unexpected end of JSON input'),
         ]
         for failure in failures:
             with (
@@ -68,6 +74,7 @@ class GitHubReadRetryTests(unittest.TestCase):
         for method in ('POST', 'PATCH', 'PUT', 'DELETE'):
             for failure in (
                 self.response(1, error=b'HTTP 503'),
+                self.response(1, error=b'unexpected end of JSON input'),
                 subprocess.TimeoutExpired('gh', 180),
             ):
                 with (
@@ -90,3 +97,30 @@ class GitHubReadRetryTests(unittest.TestCase):
             ) as run:
                 self.assertIsNone(common.api('repos/Lanrith/lanrith/' + path, missing_ok=True))
                 self.assertEqual(run.call_count, 1)
+
+    def test_incomplete_cli_response_restarts_the_read_without_using_partial_output(self) -> None:
+        """Incomplete cli response restarts the read without using partial output."""
+        failure = self.response(1, b'[{"partial":true}', b'unexpected end of JSON input')
+        success = self.response(out=b'[{"complete":true}]')
+        with (
+            patch.object(common.subprocess, 'run', side_effect=[failure, success]) as run,
+            patch.object(common.time, 'sleep') as sleep,
+        ):
+            self.assertEqual(
+                common.api('repos/Lanrith/lanrith/releases', paginate=True), [{'complete': True}]
+            )
+        self.assertEqual(run.call_args_list[0], run.call_args_list[1])
+        sleep.assert_called_once_with(1)
+
+    def test_successful_command_with_malformed_json_is_rejected_without_retry(self) -> None:
+        """Successful command with malformed json is rejected without retry."""
+        with (
+            patch.object(
+                common.subprocess, 'run', return_value=self.response(out=b'{"partial":')
+            ) as run,
+            patch.object(common.time, 'sleep') as sleep,
+        ):
+            with self.assertRaises(json.JSONDecodeError):
+                common.api('repos/Lanrith/lanrith/releases')
+            self.assertEqual(run.call_count, 1)
+            sleep.assert_not_called()
