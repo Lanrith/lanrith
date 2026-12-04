@@ -31,8 +31,8 @@ CHECKS = {
 IMPLEMENTATION = {
     'lanrith/compiler/dns/observations.py',
     'lanrith/build/dns/install.py',
-    'lanrith/runtime/dns/dns_observations_runtime.py',
-    'lanrith/runtime/dns/dns_metadata.py',
+    'lanrith/runtime/observations/dns_observations_runtime.py',
+    'lanrith/runtime/observations/dns_metadata.py',
     'lanrith/build/qualification/dns_qualification.py',
     'lanrith/build/observation_accounts.py',
     'lanrith/runtime/observations/observation_spool.py',
@@ -59,6 +59,7 @@ IMPLEMENTATION = {
     'lanrith/compiler/network/service_plane.py',
     'lanrith/compiler/dns/resolver.py',
     'lanrith/compiler/ntp/chrony.py',
+    'lanrith/runtime/records.py',
     'lanrith/runtime/policy/policy_runtime.py',
     'lanrith/contracts/release/release.py',
     'lanrith/build/release/signing.py',
@@ -78,8 +79,8 @@ HEX = re.compile(r'[0-9a-f]{64}\Z')
 ASSEMBLY = set(dns_observations.render({'user': 'example-agent', 'uid': 1801, 'gid': 1801})) | {
     'etc/passwd',
     'etc/group',
-    'usr/lib/lanrith/lanrith/runtime/dns/dns_metadata.py',
-    'usr/lib/lanrith/lanrith/runtime/dns/dns_observations_runtime.py',
+    'usr/lib/lanrith/lanrith/runtime/observations/dns_metadata.py',
+    'usr/lib/lanrith/lanrith/runtime/observations/dns_observations_runtime.py',
     'usr/lib/lanrith/lanrith/runtime/observations/observation_spool.py',
 }
 

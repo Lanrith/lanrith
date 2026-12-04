@@ -48,7 +48,10 @@ class MediaTests(unittest.TestCase):
             source.write_bytes(b'x' * 1024)
             target.write_bytes(source.read_bytes() + b'y' * 1024)
             manifest = {
-                'artifacts': [{'role': 'disk', 'name': 'factory.raw'}],
+                'artifacts': [
+                    {'role': 'disk', 'name': 'installed.raw', 'size': 1},
+                    {'role': 'provisioner', 'name': 'factory.raw'},
+                ],
                 'image_id': 'lanrith',
                 'platform_version': '0.1.0',
                 'configuration_sha256': 'a' * 64,
@@ -154,7 +157,10 @@ class MediaTests(unittest.TestCase):
             sentinel = mount / 'sentinel'
             sentinel.write_text('must remain')
             manifest = {
-                'artifacts': [{'role': 'disk', 'name': image.name}],
+                'artifacts': [
+                    {'role': 'disk', 'name': 'installed.raw', 'size': 1},
+                    {'role': 'provisioner', 'name': image.name},
+                ],
                 'image_id': 'lanrith',
                 'platform_version': '0.1.0',
                 'configuration_sha256': 'a' * 64,

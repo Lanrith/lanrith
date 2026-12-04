@@ -13,7 +13,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from lanrith.build.media import media
 from lanrith.contracts.release import release
-from lanrith.runtime.factory.factory import eligible
+from lanrith.runtime.factory.installer import eligible
 
 
 def run(*args: str | bytes | Path) -> subprocess.CompletedProcess:
@@ -83,7 +83,8 @@ def main() -> None:
         args.certificate,
         policy=release.ReleasePolicy(purpose=args.purpose, image_id=args.image_id),
     )
-    image = root / next(a['name'] for a in manifest['artifacts'] if a['role'] == 'disk')
+    boot_role = 'provisioner' if args.purpose == 'factory' else 'disk'
+    image = root / next(a['name'] for a in manifest['artifacts'] if a['role'] == boot_role)
     minimum = image.stat().st_size + (
         sum(a['size'] for a in manifest['artifacts']) + 256 * 1024 * 1024
         if args.purpose == 'factory'

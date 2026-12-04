@@ -17,6 +17,7 @@ from pathlib import Path
 from lanrith.compiler.policy import policy_agent
 from lanrith.contracts.release.release import require
 from lanrith.runtime.policy import policy_runtime
+from tests.native.boot import unit_readiness
 from tests.support.extensions.extension_observations import OBSERVER, settings
 
 OBSERVER_UID = 1801
@@ -28,7 +29,7 @@ BOOTSTRAP = 'lanrith-policy-bootstrap.service'
 BINDINGS = 'lanrith-policy-bindings.service'
 READER = 'lanrith-policy-reader.service'
 SOCKETS = ('lanrith-policy-helper-requests.socket', 'lanrith-policy-helper-status.socket')
-GATE = 'systemd-boot-check-no-failures.service'
+OBSERVER_SOCKET = 'lanrith-policy-helper-observations.socket'
 CORE = 'example-observer-core-failure.service'
 REPORT = Path('/run/lanrith-policy/fixture-identity.json')
 
@@ -70,7 +71,7 @@ def _check_observer_environment() -> None:
     )
 
 
-def _prepare_observer_accounts(wrapper: Path) -> tuple[Path, Path, tuple]:
+def _prepare_observer_accounts() -> tuple[Path, tuple]:
     groups = (
         (1701, 'router-policy-reader'),
         (1702, 'router-policy-operator'),
@@ -87,26 +88,10 @@ def _prepare_observer_accounts(wrapper: Path) -> tuple[Path, Path, tuple]:
     state.mkdir(mode=0o700, parents=True)
     REPORT.parent.mkdir(mode=0o700)
     policy_runtime.CONFIG.mkdir(mode=0o700, parents=True)
-    wrapper.parent.mkdir(parents=True, exist_ok=True)
-    library = wrapper.parent / 'lanrith'
-    return library, state, groups
+    return state, groups
 
 
-def _install_observer_tools(library: Path, wrapper: Path, executable: Path, recovery: Path) -> None:
-    require(not library.exists(), 'Observer runtime library already exists.')
-    library.mkdir()
-    for module in (
-        '__init__.py',
-        'contracts/release/release.py',
-        'runtime/policy/policy_runtime.py',
-    ):
-        (library / module).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(ROOT / 'lanrith' / module, library / module)
-    wrapper.write_text(
-        '#!/usr/bin/python3 -I\nimport sys\nsys.path.insert(0,"/usr/lib/lanrith")\n'
-        'from lanrith.runtime.policy.policy_runtime import main\nsys.exit(main())\n'
-    )
-    wrapper.chmod(0o755)
+def _install_observer_tools(executable: Path, recovery: Path) -> None:
     executable.write_text(
         '#!/usr/bin/python3 -I\nimport json,os,pathlib,socket,time\n'
         'names=os.environ["LISTEN_FDNAMES"].split(":")\n'
@@ -144,8 +129,12 @@ def _install_observer_units(units: Path) -> Path:
         json.dumps({'observer_uid': 1801, 'observations_socket': str(policy_runtime.OBSERVATIONS)})
     )
     config.chmod(0o600)
-    policy_runtime.prepare_observation_directory()
-    (units / HELPER).write_text(files['usr/lib/systemd/system/' + HELPER])
+    (units / OBSERVER_SOCKET).write_text(files['usr/lib/systemd/system/' + OBSERVER_SOCKET])
+    (units / HELPER).write_text(
+        files['usr/lib/systemd/system/' + HELPER].replace(
+            'ExecStartPre=/usr/lib/lanrith/policy-runtime wait-clock\n', ''
+        )
+    )
     for name in (BOOTSTRAP,):
         (units / name).write_text(
             '[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=/usr/bin/true\n'
@@ -228,9 +217,9 @@ def _check_observation_socket(expected: dict) -> None:
 
 def _check_observer_scenario(scenario: str, observations: list) -> None:
     if scenario != 'available':
-        command('systemctl', 'stop', HELPER)
+        command('systemctl', 'stop', HELPER, OBSERVER_SOCKET)
         REPORT.unlink()
-        policy_runtime.OBSERVATIONS.unlink()
+        policy_runtime.OBSERVATIONS.unlink(missing_ok=True)
         if scenario == 'unsafe-path':
             target = REPORT.parent / 'retained'
             target.write_text('retained synthetic state')
@@ -243,31 +232,24 @@ def _check_observer_scenario(scenario: str, observations: list) -> None:
     observed = observation()
     require(
         observed['uid'] == observed['gid'] == 0
-        and OBSERVER_UID in observed['groups']
+        and OBSERVER_UID not in observed['groups']
         and int(observed['cap_eff'], 16) == 1 << 12,
-        'Launcher/helper acquired extra capabilities or lost its group binding.',
+        'The enforcing process acquired additional groups or capabilities.',
     )
     expected = {
         'requests': '/run/router-policy-ipc/requests.sock',
         'status': '/run/router-policy-ipc/status.sock',
     }
-    if scenario == 'available':
+    if scenario in ('available', 'missing-directory'):
         _check_observation_socket(expected)
-    elif scenario == 'unsafe-path':
+    else:
         require(
             target.read_text() == 'retained synthetic state'
             and policy_runtime.OBSERVATIONS.is_symlink(),
             'Unsafe path was replaced.',
         )
-    else:
-        require(
-            not policy_runtime.OBSERVATIONS.parent.exists(),
-            'Missing observer directory was recreated.',
-        )
     require(observed['listeners'] == expected, 'Mandatory/optional helper descriptors differ.')
-    command('systemctl', 'is-active', '--quiet', HELPER, *SOCKETS)
-    command('systemctl', 'stop', GATE)
-    command('systemctl', 'start', GATE)
+    unit_readiness.check([HELPER, *SOCKETS])
     observations.append({'scenario': scenario, **observed})
 
 
@@ -275,22 +257,20 @@ def qualify() -> dict:
     """Exercise descriptor delivery to the installed policy observation helper."""
     _check_observer_environment()
     units = Path('/run/systemd/system')
-    names = (HELPER, BOOTSTRAP, BINDINGS, READER, *SOCKETS, CORE)
+    names = (HELPER, BOOTSTRAP, BINDINGS, READER, *SOCKETS, OBSERVER_SOCKET, CORE)
     executable = Path('/usr/bin/router-policy-helper')
     recovery = Path('/usr/bin/router-policy-recover')
-    wrapper = Path('/usr/lib/lanrith/policy-runtime')
     require(
         not executable.exists()
         and not recovery.exists()
-        and not wrapper.exists()
         and all(not (units / name).exists() for name in names)
         and not policy_runtime.CONFIG.exists()
         and not policy_runtime.OBSERVATIONS.parent.exists()
         and not REPORT.parent.exists(),
         'Observer fixture refuses existing runtime/executable state.',
     )
-    library, state, groups = _prepare_observer_accounts(wrapper)
-    _install_observer_tools(library, wrapper, executable, recovery)
+    state, groups = _prepare_observer_accounts()
+    _install_observer_tools(executable, recovery)
     contract = _install_observer_units(units)
     observations = []
     try:
@@ -302,19 +282,20 @@ def qualify() -> dict:
             command('systemctl', 'start', CORE, check=False).returncode != 0,
             'Synthetic core failure did not fail.',
         )
-        command('systemctl', 'stop', GATE)
-        require(
-            command('systemctl', 'start', GATE, check=False).returncode != 0,
-            'Mandatory core failure escaped native boot gate.',
-        )
+        try:
+            unit_readiness.check([CORE])
+        except unit_readiness.LocalRequirementError:
+            pass
+        else:
+            msg = 'Boot health accepted a failed required unit.'
+            raise AssertionError(msg)
     finally:
-        command('systemctl', 'stop', *names, GATE, check=False)
-        command('systemctl', 'reset-failed', *names, GATE, check=False)
+        command('systemctl', 'stop', *names, check=False)
+        command('systemctl', 'reset-failed', *names, check=False)
         for name in names:
             (units / name).unlink(missing_ok=True)
-        for path in (executable, recovery, wrapper, contract):
+        for path in (executable, recovery, contract):
             path.unlink(missing_ok=True)
-        shutil.rmtree(library)
         shutil.rmtree(policy_runtime.ROOT)
         if policy_runtime.OBSERVATIONS.parent.exists():
             shutil.rmtree(policy_runtime.OBSERVATIONS.parent)
@@ -350,10 +331,12 @@ def qualify() -> dict:
         'source_sha256': {
             name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest()
             for name in (
+                'tests/native/boot/unit_readiness.py',
                 'lanrith/compiler/extensions/extension_observations.py',
                 'lanrith/build/extension_observations.py',
                 'lanrith/build/extensions.py',
                 'lanrith/compiler/policy/policy_agent.py',
+                'lanrith/runtime/records.py',
                 'lanrith/runtime/policy/policy_runtime.py',
                 'tests/unit/compiler/extensions/test_extension_observations.py',
                 'tests/support/extensions/extension_observations.py',

@@ -12,16 +12,17 @@ from pathlib import Path
 from unittest.mock import patch
 
 from lanrith.contracts.release import release
-from lanrith.runtime.boot import (
+from lanrith.runtime.boot import measured_boot
+from lanrith.runtime.update import update
+from tests.support.legacy import (
     early_failure,
     early_unlock,
-    measured_boot,
+    factory,
+    tpm_enrollment,
 )
-from lanrith.runtime.boot import (
+from tests.support.legacy import (
     tpm_migration as migration,
 )
-from lanrith.runtime.factory import factory
-from lanrith.runtime.update import update
 
 
 class MigrationTests(unittest.TestCase):
@@ -475,6 +476,7 @@ class MigrationTests(unittest.TestCase):
             with (
                 patch.object(migration.tempfile, 'mkdtemp', return_value=str(mount)),
                 patch.object(migration, 'command', side_effect=command),
+                patch.object(tpm_enrollment, 'command', side_effect=command),
                 patch.object(migration, 'verify_fallback_root_mount'),
                 patch.object(migration, 'read_fallback_contract', return_value={}),
                 patch.object(
@@ -647,6 +649,7 @@ class MigrationTests(unittest.TestCase):
             patch.object(early_unlock, 'token_test', side_effect=token_test),
             patch.object(migration, 'snapshot', side_effect=lambda _: copy.deepcopy(luks)),
             patch.object(migration, 'command', side_effect=command),
+            patch.object(tpm_enrollment, 'command', side_effect=command),
             patch.object(migration, 'read', return_value=public),
             patch.object(migration, 'preflight_pcr_key'),
             patch.object(

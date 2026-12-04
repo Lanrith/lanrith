@@ -1,12 +1,9 @@
 """SNMP credentials, host visibility and collector scope remain independent."""
 
 import json
-import stat
 import tempfile
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
-from unittest import mock
 
 from lanrith.build import assembly as build
 from lanrith.compiler import render as config
@@ -16,44 +13,12 @@ from lanrith.compiler.snmp import snmp
 from lanrith.contracts.release.release import ReleaseError
 from lanrith.contracts.snmp import credentials as snmp_credentials
 from lanrith.contracts.snmp.credentials import SNMPError
-from lanrith.runtime.snmp import service as snmp_service
 from tests.support.credentials import credential_image
 from tests.support.snmp.declarations import fixture
 
 
 class SNMPTests(unittest.TestCase):
     """Check SNMPv3 listener scope, collector access and private credential storage."""
-
-    def test_private_custody_rejects_renameable_ancestor_directories(self) -> None:
-        """Private custody rejects renameable ancestor directories."""
-        root = Path('/var/lib/example-private/snmp')
-
-        trusted = SimpleNamespace(st_uid=0, st_mode=stat.S_IFDIR | 0o755)
-        with mock.patch.object(Path, 'stat', return_value=trusted):
-            snmp_service.protected_ancestors(root)
-        for uid, mode in (
-            (1000, stat.S_IFDIR | 0o755),
-            (0, stat.S_IFDIR | 0o775),
-            (0, stat.S_IFDIR | 0o777),
-            (0, stat.S_IFREG | 0o600),
-        ):
-            for parent in root.parents:
-
-                def observed(
-                    path: Path, *, target: Path = parent, owner: int = uid, permissions: int = mode
-                ) -> SimpleNamespace:
-                    return (
-                        SimpleNamespace(st_uid=owner, st_mode=permissions)
-                        if path == target
-                        else trusted
-                    )
-
-                with (
-                    self.subTest(parent=parent, uid=uid, mode=mode),
-                    mock.patch.object(Path, 'stat', autospec=True, side_effect=observed),
-                    self.assertRaises(SNMPError),
-                ):
-                    snmp_service.protected_ancestors(root)
 
     def test_authoritative_dns_generates_only_the_enabled_ipv6_listener(self) -> None:
         """Generate only the enabled IPv6 listener for authoritative DNS."""
@@ -221,7 +186,6 @@ class SNMPTests(unittest.TestCase):
         files = config.render(value)
         policy = json.loads(files['etc/lanrith/integrations/snmp-runtime-policy.json'])
 
-        self.assertEqual(policy, snmp_service.policy_value(policy))
         self.assertEqual(policy['state_directory'], '/var/lib/router-monitoring')
         self.assertIn(
             '/var/lib/router-monitoring/snmpd.conf', files['usr/lib/systemd/system/snmpd.service']
@@ -230,9 +194,6 @@ class SNMPTests(unittest.TestCase):
             bindings.credential_path(config.normalize(fixture()), 'monitor_user'),
             '/var/lib/lanrith/snmp/snmpd.conf',
         )
-        old = {key: policy[key] for key in ('schema', 'server', 'username')}
-
-        self.assertEqual(snmp_service.policy_value(old)['state_directory'], '/var/lib/lanrith/snmp')
 
     def test_explicit_credential_format_preserves_the_existing_file_bytes(self) -> None:
         """Explicit credential format preserves the existing file bytes."""
@@ -243,7 +204,6 @@ class SNMPTests(unittest.TestCase):
         files = config.render(value)
         policy = json.loads(files['etc/lanrith/integrations/snmp-runtime-policy.json'])
 
-        self.assertEqual(policy, snmp_service.policy_value(policy))
         request = {
             'username': 'synthetic-monitor',
             'auth_protocol': 'SHA-256',
@@ -254,11 +214,9 @@ class SNMPTests(unittest.TestCase):
 
         original = snmp_credentials.configuration(request, header)
 
-        self.assertEqual(
-            snmp_service.State(header=policy['credential_header']).validate(original), original
-        )
+        self.assertEqual(snmp_credentials.parse(original, policy['credential_header']), request)
         with self.assertRaises(SNMPError):
-            snmp_service.State().validate(original)
+            snmp_credentials.parse(original)
         with self.assertRaises(SNMPError):
             snmp_credentials.validate({**request, 'credential_header': header})
         for bad in (
@@ -271,7 +229,7 @@ class SNMPTests(unittest.TestCase):
                 value['runtime']['credential_headers']['monitor_user'] = bad
                 config.normalize(value)
             with self.subTest(runtime_header=bad), self.assertRaises(SNMPError):
-                snmp_service.policy_value({**policy, 'credential_header': bad})
+                snmp_credentials.validate_header(bad)
         value['runtime']['credential_headers'] = {'undeclared': header}
 
         with self.assertRaises(ReleaseError):
@@ -295,20 +253,6 @@ class SNMPTests(unittest.TestCase):
                 value = fixture()
                 value['runtime'] = {'credentials': {'monitor_user': path}}
                 config.normalize(value)
-        policy = snmp.manifest(config.normalize(fixture()))
-        for root in (
-            '/etc/snmp',
-            '/var/lib',
-            '/var/lib/snmp',
-            '/var/lib/snmp/other',
-            '/var/lib/a/../b',
-            '/var/lib/a\nother',
-        ):
-            with self.subTest(root=root), self.assertRaises(SNMPError):
-                snmp_service.policy_value({**policy, 'state_directory': root})
-        for alteration in ({'username': 'x; exec'}, {'schema': True}, {'unknown': 1}):
-            with self.subTest(alteration=alteration), self.assertRaises(SNMPError):
-                snmp_service.policy_value({**policy, **alteration})
 
     def test_assembly_installs_the_policy_consumer_without_the_owner_configuration(self) -> None:
         """Install the policy consumer without copying the owner's source configuration."""
@@ -333,18 +277,12 @@ class SNMPTests(unittest.TestCase):
             )
             for relative in (
                 'runtime/snmp/service.py',
-                'contracts/snmp/credentials.py',
                 'runtime/snmp/command.py',
                 'runtime/credentials/activation.py',
                 'runtime/network/systemd_service.py',
             ):
-                source = Path(__file__).resolve().parents[4] / 'lanrith' / relative
-
-                self.assertEqual(
-                    (overlay / 'usr/lib/lanrith/lanrith' / relative).read_bytes(),
-                    source.read_bytes(),
-                )
-            self.assertTrue((overlay / 'usr/lib/lanrith/snmp-runtime').is_file())
+                self.assertFalse((overlay / 'usr/lib/lanrith/lanrith' / relative).exists())
+            self.assertFalse((overlay / 'usr/lib/lanrith/snmp-runtime').exists())
             self.assertFalse((overlay / 'usr/lib/lanrith/lanrith/config.py').exists())
             self.assertFalse((overlay / 'usr/share/lanrith/resolved.json').exists())
             self.assertFalse((overlay / 'var/lib/lanrith/snmp/snmpd.conf').exists())

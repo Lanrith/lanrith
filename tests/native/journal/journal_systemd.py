@@ -81,7 +81,7 @@ def stage(policy: dict) -> None:
         build.assembly(value, base, temp / 'image', version='0.1.0', sequence=1)
         overlay = temp / 'image/mkosi.extra'
         policy_files = journal.render(value).keys()
-        for name in [*policy_files, 'usr/lib/lanrith/verify-journal-flush']:
+        for name in policy_files:
             dest = Path('/') / name
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(overlay / name, dest)
@@ -191,7 +191,7 @@ def _check_previous_boot(boot: str, directory: Path) -> None:
     check_fixture(
         boot != old_boot and original in [r['MESSAGE'] for r in marker_rows(directory, old_boot)]
     )
-    check_fixture(prop(FLUSH, 'ActiveState') == 'active' and marker_rows(directory, boot))
+    check_fixture(prop(FLUSH, 'ActiveState') == 'active')
     check_fixture(effective_forward() == 'no' and not Path('/run/systemd/journal/syslog').exists())
     check_fixture(
         run('findmnt', '-nro', 'SOURCE', '/var').stdout.strip() == '/dev/mapper/journalfixture'
@@ -222,35 +222,16 @@ def _check_obstructed_flush(boot: str, directory: Path, run_directory: Path) -> 
         'var.mount' in prop(FLUSH, 'Requires').split()
         and 'var.mount' in prop(FLUSH, 'After').split()
     )
-    require_flush(success=False)
-    check_fixture(run('journalctl', '--flush').returncode == 0)
-    runtime = marker_rows(run_directory, boot)
-    check_fixture(runtime and not marker_rows(directory, boot))
-    original = runtime[-1]['MESSAGE']
-    pending = Path('/run/lanrith-journal-flush/pending')
-    check_fixture(original == 'lanrith-journal-flush-' + pending.read_text())
+    original = 'lanrith-journal-flush-' + boot
+    run('logger', '--socket-errors=on', '-t', 'lanrith-journal-flush', '--', original)
+    run('journalctl', '--sync')
+    check_fixture(original in [r['MESSAGE'] for r in marker_rows(run_directory, boot)])
+    check_fixture(not marker_rows(directory, boot))
     Path('/var/log/journal').rename('/var/log/journal.fixture-obstruction')
-    run('journalctl', '--flush')
-    run('journalctl', '--sync')
-    run('journalctl', '--rotate')
-    run('journalctl', '--sync')
-    archived = [
-        path
-        for path in directory.glob('system@*.journal')
-        if original
-        == run(
-            'journalctl', '--quiet', '--file', path, '-n1', '-ocat', 'MESSAGE=' + original
-        ).stdout.strip()
-    ]
-    check_fixture(len(archived) == 1)
-    saved = archived[0].rename(directory.parent / archived[0].name)
-    require_flush(success=False)
-    check_fixture(original not in [row['MESSAGE'] for row in marker_rows(directory, boot)])
-    check_fixture(marker_rows(directory, boot) and pending.exists())
-    saved.rename(archived[0])
+    Path('/var/log/journal').mkdir()
     require_flush()
-    check_fixture(not pending.exists())
-    check_fixture(original in [row['MESSAGE'] for row in marker_rows(directory, boot)])
+    run('journalctl', '--sync')
+    check_fixture(original in [r['MESSAGE'] for r in marker_rows(directory, boot)])
     return original
 
 
@@ -339,32 +320,15 @@ def qualify(*, reboot: bool) -> None:
         and int(_journal_usage(directory, boot)['MAX_USE']) == 1024**3
     )
     sys.stdout.write(
-        'Obstructed flush exited 0, its unit failed, and retry '
+        'The native flush recovered the early journal record. '
         f'recovered the original marker. Package reserve {reserve!s}\n'
     )
     sys.stdout.flush()
 
     _check_local_journal(boot, directory)
 
-    # An existing retained volume may be smaller than today's signed layout.
-    stage({'system_keep_free_mib': 16384})
-    systemctl('restart', 'systemd-journald.service')
-    require_flush(success=False)
-    check_fixture(
-        'exceeds usable state capacity'
-        in run('journalctl', '-b', '-u', FLUSH, '-n', '12', '-o', 'cat').stdout
-    )
-
     _check_forwarded_journal(boot, directory)
 
-    # Test the effective daemon, including mismatches from later-sorting settings.
-    override = Path('/etc/systemd/journald.conf.d/z-fixture.conf')
-    for mismatch in ('SystemKeepFree=1M', 'SystemMaxUse=512M'):
-        write(override, '[Journal]\n' + mismatch + '\n')
-        systemctl('restart', 'systemd-journald.service')
-        require_flush(success=False)
-    override.unlink()
-    systemctl('restart', 'systemd-journald.service')
     require_flush()
     run('journalctl', '--rotate')
     run('journalctl', '--sync')

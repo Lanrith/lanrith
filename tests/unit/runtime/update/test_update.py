@@ -12,7 +12,9 @@ from collections.abc import Sequence
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
+from uuid import UUID
 
+from lanrith.compiler.update import transfers as compiled_transfers
 from lanrith.contracts.release import release
 from lanrith.contracts.release.release import ReleaseError
 from lanrith.runtime.update import image_operation, staging, state_contract, update
@@ -21,9 +23,10 @@ from lanrith.runtime.update import image_operation, staging, state_contract, upd
 class ContractAdmissionPortTests(unittest.TestCase):
     """Protect the active slot across legacy and explicitly qualified update transitions."""
 
-    def test_legacy_updates_are_unchanged_but_unqualified_transitions_are_rejected(self) -> None:
-        """Legacy updates are unchanged but unqualified transitions are rejected."""
-        state_contract.admit_update({}, {})
+    def test_missing_state_contracts_prevent_staging(self) -> None:
+        """Both sides must declare their retained state formats."""
+        with self.assertRaises(ReleaseError):
+            state_contract.admit_update({}, {})
 
         with self.assertRaises(ReleaseError):
             state_contract.admit_update({}, {'image_contract': {}})
@@ -50,8 +53,7 @@ class UpdatePlanTests(unittest.TestCase):
 
         self.assertFalse(definitions.exists() and any(definitions.glob('*.transfer')))
 
-        value = self.plan()
-        generated = update.transfers(value, Path('/var/lib/lanrith/update-inbox/10'), Path('/efi'))
+        generated = compiled_transfers.definitions('lanrith', 8)
 
         self.assertEqual(
             set(generated),
@@ -66,7 +68,9 @@ class UpdatePlanTests(unittest.TestCase):
         )
         self.assertTrue(
             all(
-                'Path=/dev/vda' in text
+                f'Path={compiled_transfers.UPDATE_DISK}\n' in text
+                and 'ProtectVersion=8\n' in text
+                and 'PathRelativeTo=explicit\n' in text
                 for name, text in generated.items()
                 if name != '59-uki.transfer'
             )
@@ -141,12 +145,13 @@ class UpdatePlanTests(unittest.TestCase):
                     patch.object(Path, 'is_mount', return_value=True),
                     patch.object(update, 'root_disk', return_value=('/dev/synthetic', {1, 2})),
                     patch.object(update, 'geometry', return_value=[]),
-                    patch.object(update, 'upload_limits', return_value=dict.fromkeys(files, 4096)),
+                    patch.object(update, 'plan', return_value=dict.fromkeys(files, 4096)),
                     patch.object(
                         staging.shutil, 'disk_usage', return_value=SimpleNamespace(free=1024**3)
                     ),
                     patch.object(staging, 'authenticated_manifest', return_value=manifest),
                     patch.object(staging, 'verify', return_value=manifest),
+                    patch.object(state_contract, 'admit_update'),
                     patch('lanrith.runtime.update.image_operation.admission_lock'),
                     patch.object(update.os, 'fsync', side_effect=flush),
                     patch.object(image_operation, 'stage_locked', side_effect=staged) as stage,
@@ -309,36 +314,76 @@ class UpdatePlanTests(unittest.TestCase):
         and platform.freedesktop_os_release().get('VERSION_ID') == '13',
         'Requires Debian 13 and its native updater for transfer parsing.',
     )
-    def test_native_sysupdate_discovers_an_absolute_source_without_transfer_path_overrides(
-        self,
-    ) -> None:
-        """Discover the absolute sysupdate source without overriding transfer paths."""
+    def test_native_sysupdate_preserves_the_protected_slot(self) -> None:
+        """Write a counted UKI and three inactive partitions on a disposable GPT file."""
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             upload, esp, definitions = root / 'upload', root / 'esp', root / 'definitions'
             upload.mkdir()
-            (esp / 'EFI/Linux').mkdir(parents=True)
+            entries = esp / 'EFI/Linux'
+            entries.mkdir(parents=True)
             definitions.mkdir()
-            (upload / 'lanrith_9.efi').write_bytes(b'synthetic local update payload')
-            value = self.plan()
-            (definitions / '59-uki.transfer').write_text(
-                update.transfers(value, upload, esp)['59-uki.transfer']
+            disk = root / 'disposable.raw'
+            with disk.open('xb') as stream:
+                stream.truncate(20 * 1024**2)
+            roles = compiled_transfers.PARTITION_ROLES
+            layout = ['label: gpt', 'unit: sectors', '']
+            for index, role in enumerate(roles):
+                for slot, label in enumerate(('l_8_' + role.replace('-', '_'), '_empty')):
+                    start = (1 + 2 * index + slot) * 2048
+                    layout.append(
+                        f'start={start}, size=2048, type={update.GUIDS[role]}, name="{label}"'
+                    )
+            update.command(
+                ['sfdisk', disk], input_data=bytearray(('\n'.join(layout) + '\n').encode())
             )
-            result = subprocess.run(
+            before = json.loads(update.command(['sfdisk', '--json', disk]))['partitiontable']
+            with disk.open('r+b') as stream:
+                for part in before['partitions'][::2]:
+                    stream.seek(part['start'] * 512)
+                    stream.write(part['name'].encode())
+
+            link = root / 'transfer-disk'
+            link.symlink_to(disk)
+            with patch.object(compiled_transfers, 'UPDATE_DISK', link):
+                compiled = compiled_transfers.definitions('lanrith', 8)
+            for name, contents in compiled.items():
+                (definitions / name).write_text(contents)
+                (definitions / name).chmod(0o444)
+            for index, role in enumerate(roles, 1):
+                (upload / f'lanrith_9_{UUID(int=index)}.{role}.raw').write_bytes(
+                    role.encode() * 128
+                )
+            (entries / 'lanrith_8.efi').write_bytes(b'accepted')
+            (upload / 'lanrith_9.efi').write_bytes(b'candidate')
+
+            update.command(
                 [
                     '/usr/lib/systemd/systemd-sysupdate',
                     '--definitions=' + str(definitions),
+                    '--transfer-source=' + str(upload),
                     '--verify=no',
-                    'list',
+                    'update',
+                    '9',
                 ],
-                check=False,
-                capture_output=True,
-                text=True,
-                timeout=30,
+                esp=esp,
             )
 
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn('9', result.stdout)
+            after = json.loads(update.command(['sfdisk', '--json', disk]))['partitiontable']
+            self.assertEqual(after['partitions'][::2], before['partitions'][::2])
+            with disk.open('rb') as stream:
+                for index, role in enumerate(roles):
+                    old, new = after['partitions'][2 * index : 2 * index + 2]
+                    stream.seek(old['start'] * 512)
+                    self.assertEqual(stream.read(len(old['name'])), old['name'].encode())
+                    self.assertEqual(new['name'], 'l_9_' + role.replace('-', '_'))
+                    self.assertEqual(UUID(new['uuid']), UUID(int=index + 1))
+                    stream.seek(new['start'] * 512)
+                    payload = role.encode() * 128
+                    self.assertEqual(stream.read(len(payload)), payload)
+            self.assertEqual((entries / 'lanrith_8.efi').read_bytes(), b'accepted')
+            self.assertEqual((entries / 'lanrith_9+3-0.efi').read_bytes(), b'candidate')
+            self.assertEqual({p.name: p.read_text() for p in definitions.iterdir()}, compiled)
 
     def test_missing_command_reports_only_the_tool_name(self) -> None:
         """Report only the tool name when the command is missing."""
@@ -568,7 +613,8 @@ class UpdatePlanTests(unittest.TestCase):
         """Build the installed image, update manifest and partition inventory for slot selection."""
         self.installed = {
             'deployment_sequence': 8,
-            'layout': 'ab-verity-v1',
+            'layout': 'ab-verity-v3',
+            'payload_limits': dict.fromkeys((*update.PARTITION_ROLES, 'uki'), 4096),
             'active_labels': {role: 'current-' + role for role in update.PARTITION_ROLES},
         }
         self.manifest = {
@@ -615,7 +661,7 @@ class UpdatePlanTests(unittest.TestCase):
         self.assertEqual({item['number'] for item in value['partitions'].values()}, {2, 4, 6})
         self.assertEqual(value['uki'], 'lanrith_9.efi')
 
-        transfers = update.transfers(value, Path('/var/lib/lanrith/update-inbox/9'), Path('/efi'))
+        transfers = compiled_transfers.definitions('lanrith', self.installed['deployment_sequence'])
 
         self.assertEqual(max(transfers), '59-uki.transfer')
         self.assertIn('TriesLeft=3', transfers['59-uki.transfer'])
@@ -630,25 +676,21 @@ class UpdatePlanTests(unittest.TestCase):
         for part in self.partitions:
             if part['type'] == update.GUIDS['root']:
                 part['size'] = 4 * 1024**3
-        arguments = {'disk': '/dev/vda', 'active_partitions': {3, 5}, 'esp_available': 64 * 1024**2}
+        limits = self.installed['payload_limits']
+        limits['root'] = 4 * 1024**3
 
-        limits = update.upload_limits(
-            self.manifest,
-            self.installed,
-            self.partitions,
-            target=update.DeploymentTarget(**arguments),
-        )
+        self.plan()
 
-        self.assertEqual(limits['root'], 4 * 1024**3)
-        self.installed['payload_limits'] = {**limits, 'root': 2 * 1024**3}
+        for role, limit in (('root', 2 * 1024**3), ('root', 5 * 1024**3), ('uki', 512)):
+            with self.subTest(role=role, limit=limit):
+                self.installed['payload_limits'] = {**limits, role: limit}
 
+                with self.assertRaises(ReleaseError):
+                    self.plan()
+
+        del self.installed['payload_limits']
         with self.assertRaises(ReleaseError):
-            update.upload_limits(
-                self.manifest,
-                self.installed,
-                self.partitions,
-                target=update.DeploymentTarget(**arguments),
-            )
+            self.plan()
 
     def test_ambiguous_mounted_small_or_foreign_disk_targets_are_rejected(self) -> None:
         """Ambiguous mounted small or foreign disk targets are rejected."""

@@ -147,7 +147,9 @@ def _base_commands(fixture: str) -> set[str]:
         'tayga',
     }
     if fixture == 'snmp':
-        commands.update({'snmpd', 'snmpget', 'snmpset', 'ss', 'systemd-analyze'})
+        commands.update(
+            {'snmpd', 'snmpget', 'snmpset', 'ss', 'systemd-analyze', 'systemd-tmpfiles'}
+        )
     return commands
 
 
@@ -230,28 +232,6 @@ def _stage_sources(source: Path, entries: dict[str, _Entry]) -> None:
             )
 
 
-def _snmp_runtime(source: Path, entries: dict[str, _Entry]) -> dict[str, str]:
-    runtime_sources = {}
-    launcher = source / 'mkosi/base/mkosi.extra/usr/lib/lanrith/snmp-runtime'
-    sources = {'usr/lib/lanrith/snmp-runtime': launcher}
-    for relative in (
-        'runtime/snmp/command.py',
-        'runtime/snmp/service.py',
-        'contracts/snmp/credentials.py',
-        'runtime/credentials/activation.py',
-        'runtime/network/systemd_service.py',
-        'runtime/credentials/systemd_credential.py',
-        'contracts/release/release.py',
-    ):
-        for item in (Path(relative), *(p / '__init__.py' for p in Path(relative).parents)):
-            sources['usr/lib/lanrith/lanrith/' + item.as_posix()] = source / 'lanrith' / item
-    for target, path in sources.items():
-        data = path.read_bytes()
-        entries[target] = _Entry(stat.S_IFREG | (0o755 if path == launcher else 0o644), data)
-        runtime_sources[target] = hashlib.sha256(data).hexdigest()
-    return runtime_sources
-
-
 def _write_initrd(destination: Path, entries: dict[str, _Entry]) -> None:
     directories = {'dev', 'proc', 'sys', 'tmp', 'run', 'var', 'etc'}
     for name in entries:
@@ -283,7 +263,6 @@ def prepare(
 
     source = Path(__file__).resolve().parents[3]
     _stage_sources(source, entries)
-    runtime_sources = _snmp_runtime(source, entries) if fixture == 'snmp' else {}
     entries['init'] = _Entry(stat.S_IFREG | 0o755, init)
     _write_initrd(destination, entries)
 
@@ -300,8 +279,7 @@ def prepare(
         'init_sha256': hashlib.sha256(init).hexdigest(),
         'fixture': fixture,
     }
-    if runtime_sources:
-        inputs['runtime_sources'] = runtime_sources
+    if fixture == 'snmp':
         inputs['snmp_options'] = {
             'provider_gua': snmp.gua,
             'dns_ntp_configured': snmp.core,

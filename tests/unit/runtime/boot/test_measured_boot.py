@@ -380,12 +380,15 @@ class MeasuredContentTests(unittest.TestCase):
             names = (b'.linux', b'.initrd', b'.pcrpkey', b'.pcrsig')
             image, _ = self.fixture(root, (*names, b'.profile'))
 
-            with self.assertRaisesRegex(release.ReleaseError, 'Unsupported'):
-                measured_boot.check_measurement_budget(image)
+            with (
+                image.open('rb') as stream,
+                self.assertRaisesRegex(release.ReleaseError, 'Unsupported'),
+            ):
+                measured_boot.measured_layout(stream)
             image, _ = self.fixture(root, names, large=512 * 1024 * 1024)
 
-            with self.assertRaisesRegex(release.ReleaseError, 'exceed'):
-                measured_boot.check_measurement_budget(image)
+            with image.open('rb') as stream, self.assertRaisesRegex(release.ReleaseError, 'exceed'):
+                measured_boot.measured_layout(stream)
             image, _ = self.fixture(root, names)
             with image.open('r+b') as stream:
                 stream.seek(128 + 24 + 240 + 40 + 12)

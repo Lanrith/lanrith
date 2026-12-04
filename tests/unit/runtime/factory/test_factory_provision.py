@@ -1,6 +1,5 @@
 """Factory startup, disk selection and installation with disposable ordinary files."""
 
-import io
 import json
 import os
 import shutil
@@ -19,8 +18,9 @@ from unittest.mock import MagicMock, Mock, call, patch
 
 from lanrith.contracts.process import RunOptions
 from lanrith.contracts.release.release import ReleaseError
-from lanrith.runtime.boot import early_unlock, measured_boot
-from lanrith.runtime.factory import factory
+from lanrith.runtime.boot import measured_boot
+from lanrith.runtime.factory import deadline, installer
+from tests.support.legacy import early_unlock, factory
 
 
 class BootPathTests(unittest.TestCase):
@@ -50,41 +50,30 @@ class BootPathTests(unittest.TestCase):
 
             with (
                 self.subTest(children=len(children), branch=branch),
-                patch.object(factory.os, 'geteuid', return_value=0),
-                patch.object(factory, 'secure_boot'),
-                patch.object(factory, 'verified_root', return_value=(boot['name'], {2, 3})),
-                patch.object(factory, 'command', side_effect=inspect),
-                patch.object(factory, 'read', return_value=json.dumps(profile)),
-                patch.object(factory, 'prepare_state', return_value='state') as state,
-                patch.object(early_unlock, 'unlock') as unlock,
-                patch.object(factory, 'Consoles'),
-                patch.object(factory, 'notify_manager') as manager,
+                patch.object(installer.os, 'geteuid', return_value=0),
+                patch.object(installer, 'secure_boot'),
+                patch.object(installer, 'verified_root', return_value=(boot['name'], {2, 3})),
+                patch.object(installer, 'command', side_effect=inspect),
+                patch.object(installer, 'read', return_value=json.dumps(profile)),
+                patch.object(installer, 'Consoles') as consoles,
+                patch.object(installer, 'install_media') as install,
             ):
                 if branch == 'install':
-                    with (
-                        patch.object(
-                            factory, 'install_media', side_effect=SystemExit(0)
-                        ) as install,
-                        self.assertRaises(SystemExit),
-                    ):
-                        factory.main(['provision'])
-                    self.assertEqual(install.call_args.args[3], [payload])
+                    installer.provision()
+                    install.assert_called_once_with(
+                        profile,
+                        boot['name'],
+                        [payload],
+                        consoles.return_value.__enter__.return_value,
+                    )
                 else:
-                    with patch('sys.stderr', new_callable=io.StringIO):
-                        self.assertEqual(
-                            factory.main(['provision']), 0 if branch == 'unlock' else 1
-                        )
-                if branch == 'unlock':
-                    state.assert_called_once_with(profile, internal['name'], {2, 3})
-                    unlock.assert_called_once_with(profile, 'state')
-                    manager.assert_called_once_with('READY=1')
-                else:
-                    state.assert_not_called()
-                    unlock.assert_not_called()
-                    manager.assert_not_called()
+                    with self.assertRaisesRegex(ReleaseError, 'single verified boot disk'):
+                        installer.provision()
+                    install.assert_not_called()
+                    consoles.assert_not_called()
 
         for boot, children, branch in (
-            (internal, [payload], 'unlock'),
+            (internal, [payload], 'fail'),
             (usb, [payload], 'install'),
             (usb, [], 'fail'),
             (usb, [payload, dict(payload)], 'fail'),
@@ -96,9 +85,9 @@ class BootPathTests(unittest.TestCase):
         previous = signal.getsignal(signal.SIGALRM)
 
         with (
-            patch.object(factory, 'OPERATOR_SECONDS', 0.02),
+            patch.object(deadline, 'OPERATOR_SECONDS', 0.02),
             self.assertRaisesRegex(ReleaseError, 'Reboot to retry'),
-            factory.input_deadline(),
+            deadline.input_deadline(),
         ):
             time.sleep(3)
         self.assertEqual(signal.getsignal(signal.SIGALRM), previous)
@@ -111,7 +100,7 @@ class BootPathTests(unittest.TestCase):
             patch.object(factory.os, 'geteuid', return_value=0),
             patch.object(factory, 'Consoles', return_value=nullcontext(console)),
             patch.object(factory, 'extend_startup') as extend,
-            patch.object(factory, 'command') as command,
+            patch.object(factory, 'command'),
         ):
             factory.recovery({'boot': {}}, root='/sysroot')
             console.private.assert_called_once()
@@ -119,12 +108,6 @@ class BootPathTests(unittest.TestCase):
             self.assertEqual(
                 extend.call_args_list, [call(factory.OPERATOR_SECONDS), call(factory.BOOT_SECONDS)]
             )
-            factory.repartition(
-                {'machine_id': 'a' * 32, 'boot': {}}, '/synthetic', installed_root=True
-            )
-
-            self.assertEqual(extend.call_args, call(factory.PARTITION_SECONDS))
-            self.assertEqual(command.call_args_list[0].kwargs['timeout'], factory.PARTITION_SECONDS)
 
     def test_manager_receives_relative_grants_and_ready_on_its_socket(self) -> None:
         """Deliver relative deadline grants and readiness through the manager socket."""
@@ -139,7 +122,7 @@ class BootPathTests(unittest.TestCase):
                 factory.extend_startup(120)
 
                 self.assertEqual(manager.recv(128), b'EXTEND_TIMEOUT_USEC=180000000')
-                factory.notify_manager('READY=1')
+                deadline.notify_manager('READY=1')
 
                 self.assertEqual(manager.recv(128), b'READY=1')
 
@@ -172,10 +155,6 @@ class MediaTests(unittest.TestCase):
             'configuration_sha256': 'a' * 64,
             'tpm_policy': early_unlock.policy(b'public'),
         }
-        self.rows = [
-            {'number': i, 'type': factory.GUIDS[role], 'uuid': role}
-            for i, role in enumerate(('root', 'verity'), 2)
-        ]
         self.manifest = {
             **self.profile,
             'artifacts': [
@@ -185,10 +164,13 @@ class MediaTests(unittest.TestCase):
             + [{'role': 'disk', 'name': self.raw.name, 'size': self.raw.stat().st_size}],
         }
         self.console = Mock()
+        self.console.private.side_effect = lambda action: action()
         self.events = []
         self.failure = None
         self.elapsed = 0
         self.deadline = 300
+        self.state_writer = patch.object(installer, 'provision_state').start()
+        self.addCleanup(patch.stopall)
 
     def advance(self, seconds: float) -> None:
         """Advance the simulated clock and verify the current phase remains within its grant."""
@@ -264,15 +246,14 @@ class MediaTests(unittest.TestCase):
             return ordinary_directory(prefix=prefix, dir=self.root)
 
         with (
-            patch.object(factory.tempfile, 'TemporaryDirectory', side_effect=directory),
-            patch.object(factory, 'verify', side_effect=self.authenticate),
+            patch.object(installer.tempfile, 'TemporaryDirectory', side_effect=directory),
+            patch.object(installer, 'verify', side_effect=self.authenticate),
             patch.object(measured_boot, 'verify'),
-            patch.object(factory, 'geometry', return_value=self.rows),
-            patch.object(factory, 'command', side_effect=self.command),
-            patch.object(factory, 'notify_manager', side_effect=self.grant),
-            patch.object(factory, 'target', side_effect=self.confirm),
+            patch.object(installer, 'command', side_effect=self.command),
+            patch.object(deadline, 'notify_manager', side_effect=self.grant),
+            patch.object(installer, 'target', side_effect=self.confirm),
         ):
-            factory.install_media(self.profile, '/dev/installer', {2, 3}, self.media, self.console)
+            installer.install_media(self.profile, '/dev/installer', self.media, self.console)
 
     def test_interrupted_copy_requires_fresh_verification_and_confirmation_then_readback(
         self,
@@ -364,10 +345,11 @@ class MediaTests(unittest.TestCase):
         del self.profile['tpm_policy']
         self.profile['boot']['tpm'] = 'disabled'
 
-        with patch.object(factory, 'repartition') as repartition, self.assertRaises(PowerLossError):
+        with (
+            patch.object(installer, 'provision_state') as provision_state,
+            self.assertRaises(PowerLossError),
+        ):
             self.install()
-        repartition.assert_called_once_with(
-            self.profile, str(self.disk), installed_root=False, console=self.console
-        )
+        provision_state.assert_called_once_with(self.profile, str(self.disk))
 
         self.assertNotIn('tpm2_pcrread', self.events)

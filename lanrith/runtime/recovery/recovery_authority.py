@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 
 from lanrith.contracts.release import release
-from lanrith.runtime.factory import factory
+from lanrith.runtime.boot import device as boot_device
 from lanrith.runtime.recovery import recovery_console
 
 
@@ -25,7 +25,7 @@ def permits(operation: str, binding: dict | None = None) -> bool:
         data = recovery_console.protected_file(path, 4096, private=False)
     except OSError:
         return False
-    value = recovery_console.policy(json.loads(data, object_pairs_hook=release.unique))
+    value = json.loads(data, object_pairs_hook=release.unique)
     if operation not in value.get('operations', []):
         return False
     release.require(
@@ -34,6 +34,6 @@ def permits(operation: str, binding: dict | None = None) -> bool:
         == (value if operation in ('repair', 'reenroll-tpm') else value['offline_backup']),
         'Offline write binding differs from the signed recovery policy.',
     )
-    factory.secure_boot()
-    factory.verified_root('/sysroot')
+    boot_device.secure_boot()
+    boot_device.verified_root('/sysroot')
     return True

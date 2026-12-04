@@ -38,7 +38,7 @@ INITIAL_SEQUENCE = 9
 def _accept_fresh_boot(guest: Guest, report: dict) -> tuple[bytes, list[dict]]:
     sys.stdout.write('Fresh recovery VM: starting the signed installed image.\n')
     sys.stdout.flush()
-    boot(guest, first=True)
+    boot(guest)
     guest.ssh('sudo lanrith-runtime accept 9')
     root(guest, 'printf synthetic-persistent-state > /var/lib/lanrith/fresh-recovery-probe')
     before = root(

@@ -23,7 +23,7 @@ from lanrith.build.qualification import firewall_qualification as gate
 from lanrith.compiler import render as config
 from lanrith.compiler.firewall.instrumentation import instrument
 from lanrith.contracts.release import release
-from lanrith.runtime.firewall import firewall_metadata as wire
+from lanrith.runtime.observations import firewall_metadata as wire
 from tests.native.firewall.firewall_service_native import Receiver
 from tests.native.firewall.firewall_userspace import stage
 from tests.support.checks import check_fixture
@@ -237,7 +237,7 @@ def _check_listener_ownership(root: Path, children: list) -> None:
         '-I',
         '-c',
         'import sys;sys.path.insert(0,"/source");from '
-        'lanrith.runtime.firewall.firewall_metadata import '
+        'lanrith.runtime.observations.firewall_metadata import '
         'kernel_listener;kernel_listener()',
         check=False,
     )
@@ -517,8 +517,8 @@ def main() -> None:
             'result': 'pass',
             'scope': 'NFLOG codec and unchanged generated default-deny proof only',
             'implementation_sha256': {
-                'lanrith/runtime/firewall/firewall_metadata.py': hashlib.sha256(
-                    (SOURCE / 'lanrith/runtime/firewall/firewall_metadata.py').read_bytes()
+                'lanrith/runtime/observations/firewall_metadata.py': hashlib.sha256(
+                    (SOURCE / 'lanrith/runtime/observations/firewall_metadata.py').read_bytes()
                 ).hexdigest(),
                 'tests/native/firewall/firewall_metadata_native.py': hashlib.sha256(
                     Path(__file__).read_bytes()

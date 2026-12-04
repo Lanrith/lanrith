@@ -9,8 +9,8 @@ from importlib import import_module
 from lanrith.compiler import render as config
 from lanrith.compiler.firewall import firewall
 from lanrith.compiler.translation import nat64, nat64_packets
-from lanrith.runtime.translation import translation_runtime
 from tests.native.translation.nat64_native import declaration
+from tests.support.translation import routes
 
 
 class Nat64Tests(unittest.TestCase):
@@ -34,7 +34,7 @@ class Nat64Tests(unittest.TestCase):
         peers = [('v' + str(i), f'10.64.{i}.2') for i in range(64)]
         manifest['source_allocations'] = {'active': active, 'reserved': active}
         manifest['route_contexts'] = {'clients': clients, 'peers': peers}
-        cases = set(translation_runtime.forwarding_cases(manifest))
+        cases = set(routes.forwarding_cases(manifest))
         # Each later peer expands only by the fixed identities and one sample.
         self.assertEqual(len(cases), 2 + len(clients) + 63 * 256 + 64 * 257)
         for attachment, peer in peers:
@@ -44,7 +44,7 @@ class Nat64Tests(unittest.TestCase):
                 self.assertIn((alias, attachment, peer, 'return'), cases)
 
         del manifest['route_contexts']
-        older = list(translation_runtime.forwarding_cases(manifest))
+        older = list(routes.forwarding_cases(manifest))
 
         self.assertTrue(all(case[1:3] == (None, None) for case in older))
         self.assertEqual(

@@ -1,43 +1,32 @@
 """Collect bounded public host health from an immutable component contract."""
 
-import csv
 import ipaddress as ip
 import json
 import math
 import os
 import pwd
 import re
-import selectors
-import signal
 import socket
 import stat
 import struct
-import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection
 from contextlib import suppress
 from functools import partial
 from pathlib import Path
 from typing import TypeVar
 
 from lanrith.contracts.release.release import read, require, unique
-from lanrith.runtime.directory import directory_runtime
-from lanrith.runtime.ids import ids_observer
-from lanrith.runtime.logs import logs_runtime
-from lanrith.runtime.ntp import ntp_health_runtime
-from lanrith.runtime.update import slot_state
-
-MAX_POOLS_PER_SUBNET = 64
-
+from lanrith.runtime.metrics.query import (
+    BASE_LIMIT,
+    QueryError,
+    command,
+)
+from lanrith.runtime.metrics.readers import READERS
 
 EFI_FLAG_BYTES = 5
-MAX_UNITS = 256
-MAX_INTERFACES = 256
-MAX_CLIENTS = 64
-MAX_DHCP_SUBNETS = 64
-MAX_HOOKS = 256
 MAX_OBSERVATION_AGE_USEC = 90_000_000
 MAX_CLOCK_DRIFT_USEC = 5_000_000
 MAX_LINK_RECORDS = 1024
@@ -45,199 +34,16 @@ MAX_LINK_RECORDS = 1024
 
 MANIFEST = Path('/usr/share/lanrith/router-metrics.json')
 OUTPUT = Path('/var/lib/node_exporter/textfile_collector/lanrith_router.prom')
-INTERFACE = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.:-]{0,14}\Z')
-UNIT = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.@:-]{0,127}\.(?:service|timer)\Z')
 _Result = TypeVar('_Result')
-CHRONY_TRACKING_FIELDS = 14
-UNSYNCHRONIZED_STRATUM = 16
-NETDEV_HEADER_LINES = 2
-NETDEV_COUNTERS = 16
-MAX_UINT64_DIGITS = 20
 MAX_NEIGHBOR_ROWS = 8192
-MIN_MOUNTINFO_FIELDS = 6
-FILESYSTEM_FIELDS = 3
 ROOT_SOCKET_MODE = 0o600
-BASE_LIMIT = 1024 * 1024
 DHCP_LIMIT = 1024 * 1024
 USABLE = {'REACHABLE', 'STALE', 'DELAY', 'PROBE', 'PERMANENT', 'NOARP'}
 
 
-class QueryError(ValueError):
-    """An observation is unavailable, not an observed healthy or empty state."""
-
-
 def load(path: Path = MANIFEST) -> dict:
-    """Validate the installed list of units, clients, DHCP pools and firewall hooks to observe."""
-    value = json.loads(read(path, 192 * 1024), object_pairs_hook=unique)
-    require(
-        isinstance(value, dict)
-        and set(value)
-        in (
-            {'schema', 'units', 'interfaces', 'clients', 'ntp', 'logs', 'directory'},
-            {
-                'schema',
-                'units',
-                'interfaces',
-                'clients',
-                'ntp',
-                'logs',
-                'directory',
-                'hooks',
-                'dhcp4',
-                'startup_set',
-            },
-        )
-        and value['schema'] == 1
-        and type(value['ntp']) is bool
-        and type(value['logs']) is bool
-        and type(value['directory']) is bool
-        and isinstance(value['units'], list)
-        and 1 <= len(value['units']) <= MAX_UNITS
-        and all(isinstance(name, str) and UNIT.fullmatch(name) for name in value['units'])
-        and len(set(value['units'])) == len(value['units'])
-        and isinstance(value['interfaces'], list)
-        and 1 <= len(value['interfaces']) <= MAX_INTERFACES
-        and all(isinstance(name, str) and INTERFACE.fullmatch(name) for name in value['interfaces'])
-        and len(set(value['interfaces'])) == len(value['interfaces'])
-        and isinstance(value['clients'], list)
-        and len(value['clients']) <= MAX_CLIENTS,
-        'Invalid router metrics contract.',
-    )
-    names = set()
-    for item in value['clients']:
-        require(
-            isinstance(item, dict)
-            and set(item) == {'network', 'interface'}
-            and isinstance(item['network'], str)
-            and re.fullmatch(r'[a-z][a-z0-9-]{0,11}', item['network'])
-            and item['interface'] in value['interfaces']
-            and item['interface'] not in names,
-            'Invalid client observation attachment.',
-        )
-        names.add(item['interface'])
-    if 'hooks' in value:
-        require(
-            type(value['startup_set']) is bool
-            and isinstance(value['dhcp4'], dict)
-            and len(value['dhcp4']) <= MAX_DHCP_SUBNETS
-            and all(
-                re.fullmatch(r'[1-9][0-9]{0,9}', k)
-                and int(k) < 2**32
-                and isinstance(v, list)
-                and len(v) <= MAX_POOLS_PER_SUBNET
-                and all(integer(p, 2**32 - 1) and p for p in v)
-                and len(v) == len(set(v))
-                for k, v in value['dhcp4'].items()
-            ),
-            'Invalid DHCP metrics contract.',
-        )
-        require(
-            isinstance(value['hooks'], dict) and set(value['hooks']) == {'host', 'services'},
-            'Invalid hook inventory.',
-        )
-        for hooks in value['hooks'].values():
-            require(isinstance(hooks, list) and 1 <= len(hooks) <= MAX_HOOKS, 'Invalid hook count.')
-            names = set()
-            for hook in hooks:
-                fields = {'family', 'table', 'name', 'type', 'hook', 'prio', 'policy'}
-                require(
-                    isinstance(hook, dict)
-                    and set(hook) in (fields, fields | {'dev'})
-                    and all(
-                        isinstance(hook[k], str)
-                        and re.fullmatch(r'[a-zA-Z_][a-zA-Z0-9_]{0,63}', hook[k])
-                        for k in fields - {'prio'}
-                    )
-                    and type(hook['prio']) is int
-                    and (
-                        'dev' not in hook
-                        or (isinstance(hook['dev'], str) and INTERFACE.fullmatch(hook['dev']))
-                    ),
-                    'Invalid firewall hook.',
-                )
-                name = hook['family'], hook['table'], hook['name']
-                require(name not in names, 'Duplicate firewall hook.')
-                names.add(name)
-    return value
-
-
-def command(argv: Sequence[str], deadline: float, limit: int = BASE_LIMIT) -> str:
-    """Read bounded command output before the scrape deadline and reap its process group."""
-    end = min(deadline, time.monotonic() + 2)
-    if end <= time.monotonic():
-        raise QueryError
-    with subprocess.Popen(
-        argv,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        stdin=subprocess.DEVNULL,
-        start_new_session=True,
-        env={'PATH': '/usr/sbin:/usr/bin', 'LC_ALL': 'C'},
-    ) as child:
-        try:
-            chunks, size = [], 0
-            with selectors.DefaultSelector() as selector:
-                selector.register(child.stdout, selectors.EVENT_READ)
-                while True:
-                    remaining = end - time.monotonic()
-                    if remaining <= 0 or not selector.select(remaining):
-                        raise QueryError
-                    block = os.read(child.stdout.fileno(), min(65536, limit + 1 - size))
-                    if not block:
-                        break
-                    size += len(block)
-                    if size > limit:
-                        raise QueryError
-                    chunks.append(block)
-            while (
-                result := os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
-            ) is None:
-                if time.monotonic() >= end:
-                    raise QueryError
-                time.sleep(0.01)
-            if result.si_code != os.CLD_EXITED or result.si_status != 0:
-                raise QueryError
-            return b''.join(chunks).decode('utf-8')
-        finally:
-            # Keep the leader unreaped until its process group is stopped.
-            with suppress(ProcessLookupError):
-                os.killpg(child.pid, signal.SIGKILL)
-
-
-def tracking_measurements(text: str) -> dict:
-    """Read synchronization state and the clock error bound from chronyc tracking CSV."""
-    rows = list(csv.reader(text.splitlines()))
-    if len(rows) != 1 or len(rows[0]) != CHRONY_TRACKING_FIELDS:
-        raise QueryError
-    fields = rows[0]
-    if (
-        not re.fullmatch(r'[0-9A-Fa-f]{8}', fields[0])
-        or not fields[2].isdecimal()
-        or not 0 <= int(fields[2]) <= UNSYNCHRONIZED_STRATUM
-        or any(not math.isfinite(float(v)) for v in fields[3:13])
-        or fields[13] not in {'Normal', 'Insert second', 'Delete second', 'Not synchronised'}
-    ):
-        raise QueryError
-    synchronised = (
-        fields[13] != 'Not synchronised'
-        and 1 <= int(fields[2]) < UNSYNCHRONIZED_STRATUM
-        and fields[0].upper() not in {'00000000', '7F7F0101'}
-    )
-    reference, correction = float(fields[3]), float(fields[4])
-    delay, dispersion = float(fields[10]), float(fields[11])
-    error = abs(correction) + dispersion + delay / 2
-    # An external synchronisation report alone does not supply a usable bound.
-    measured = synchronised and reference > 0 and dispersion >= 0 and 0 <= error < math.inf
-    return {
-        'synchronised': synchronised,
-        'reference_timestamp_seconds': reference if measured else None,
-        'clock_error_bound_seconds': error if measured else None,
-    }
-
-
-def tracking(text: str) -> int:
-    """Return the synchronization gauge for a chronyc tracking response."""
-    return int(tracking_measurements(text)['synchronised'])
+    """Read the signed observation list installed by the compiler."""
+    return json.loads(read(path, 192 * 1024), object_pairs_hook=unique)
 
 
 def neighbors(text: str) -> list[tuple[str, str, str]]:
@@ -268,34 +74,8 @@ def neighbors(text: str) -> list[tuple[str, str, str]]:
     return sorted(result)
 
 
-def netdev(text: str, selected: Collection[str]) -> dict:
-    """Read receive and transmit counters for the interfaces selected by the policy."""
-    rows = text.splitlines()
-    if (
-        len(rows) < NETDEV_HEADER_LINES
-        or not rows[0].lstrip().startswith('Inter-|')
-        or not rows[1].lstrip().startswith('face |')
-    ):
-        raise QueryError
-    result = {}
-    for line in rows[NETDEV_HEADER_LINES:]:
-        name, separator, counters = line.partition(':')
-        fields = counters.split()
-        if (
-            not separator
-            or len(fields) != NETDEV_COUNTERS
-            or not all(v.isdecimal() and len(v) <= MAX_UINT64_DIGITS for v in fields)
-        ):
-            raise QueryError
-        if name.strip() in selected:
-            if name.strip() in result:
-                raise QueryError
-            result[name.strip()] = [int(fields[n]) for n in (0, 1, 2, 3, 8, 9, 10, 11)]
-    return result
-
-
 class Metrics:
-    """Accumulate metric samples and enforce their scrape output limits."""
+    """Collect a bounded scrape and report individual observation failures."""
 
     def __init__(self, *, limit: int = BASE_LIMIT) -> None:
         """Start a scrape with a byte budget and a monotonic deadline."""
@@ -369,43 +149,6 @@ def last_inventory(path: Path = OUTPUT) -> float | int:
     except (OSError, ValueError):
         pass
     return 0
-
-
-def mount_modes() -> list[bytes]:
-    """Read the host mount table passed by the systemd socket."""
-    if (
-        os.environ.get('LISTEN_PID'),
-        os.environ.get('LISTEN_FDS'),
-        os.environ.get('LISTEN_FDNAMES'),
-    ) != (str(os.getpid()), '1', 'host-mountinfo'):
-        raise QueryError
-    with os.fdopen(os.dup(3), 'rb') as stream:
-        data = stream.read(1024 * 1024 + 1)
-    if len(data) > 1024 * 1024:
-        raise QueryError
-    return data.splitlines()
-
-
-def mount_writable(lines: list[bytes], target: bytes) -> bool:
-    """Check that both the mount and its underlying filesystem allow writes."""
-    matches = []
-    for line in lines:
-        left, separator, right = line.partition(b' - ')
-        fields = left.split()
-        if (
-            len(fields) < MIN_MOUNTINFO_FIELDS
-            or not separator
-            or len(right.split()) != FILESYSTEM_FIELDS
-        ):
-            raise QueryError
-        if fields[4] == target:
-            flags = [set(v.split(b',')) & {b'ro', b'rw'} for v in (fields[5], right.split()[2])]
-            if any(len(v) != 1 for v in flags):
-                raise QueryError
-            matches.append(all(b'rw' in v for v in flags))
-    if len(matches) != 1:
-        raise QueryError
-    return matches[0]
 
 
 def socket_observation(name: str, end: float, limit: int) -> object:
@@ -698,29 +441,15 @@ def firewall_health(metrics: Metrics, policy: dict) -> None:
         _policy_status_metrics(metrics)
 
 
-def _state_marker(directory: str | None, marker: str) -> int:
-    if not isinstance(directory, str) or not directory.startswith('/var/lib/'):
-        raise QueryError
-    path = Path(directory) / marker
-    if marker == 'slots-initialized':
-        return int(slot_state.marker(path) is not None)
-    return int(path.is_file() and not path.is_symlink())
-
-
 def collect(policy: dict, *, previous_inventory: float = 0) -> str:
     """Collect the configured observations into one bounded Prometheus scrape."""
     metrics = Metrics(limit=BASE_LIMIT + (DHCP_LIMIT if policy.get('dhcp4') else 0))
-    installed = _image_metrics(metrics)
-    _unit_metrics(metrics, policy['units'])
-    _storage_metrics(metrics)
-    _boot_metrics(metrics, installed.get('state_directory'))
+    _boot_metrics(metrics, policy.get('state_directory', '/var/lib/lanrith'))
 
     _interface_metrics(metrics, policy['interfaces'])
     firewall_health(metrics, policy)
     if policy.get('dhcp4'):
         _dhcp_metrics(metrics, policy['dhcp4'])
-    if policy['ntp']:
-        _ntp_metrics(metrics)
     if 'lanrith-ids.service' in policy['units']:
         _ids_metrics(metrics)
     if policy['logs']:
@@ -730,85 +459,6 @@ def collect(policy: dict, *, previous_inventory: float = 0) -> str:
 
     _client_metrics(metrics, policy['clients'], previous_inventory)
     return metrics.finish()
-
-
-def _image_metrics(metrics: Metrics) -> dict:
-    installed = (
-        metrics.query(
-            'image_identity',
-            lambda: json.loads(
-                read(Path('/usr/share/lanrith/installed.json'), 65536), object_pairs_hook=unique
-            ),
-        )
-        or {}
-    )
-    metrics.emit(
-        'image_info',
-        1,
-        version=installed.get('platform_version', 'unknown'),
-        sequence=installed.get('deployment_sequence', 'unknown'),
-        image=installed.get('image_id', 'unknown'),
-    )
-    return installed
-
-
-def _unit_states(text: str, units: Collection[str]) -> dict:
-    result = {}
-    for block in text.strip().split('\n\n'):
-        fields = {}
-        for line in block.splitlines():
-            key, separator, value = line.partition('=')
-            if not separator or key in fields:
-                raise QueryError
-            fields[key] = value
-        if set(fields) != {'Id', 'LoadState', 'ActiveState'}:
-            raise QueryError
-        name = fields['Id']
-        if name in result or name not in units:
-            raise QueryError
-        result[name] = int(
-            fields['LoadState'] == 'loaded' and fields['ActiveState'] in ('active', 'reloading')
-        )
-    if set(result) != set(units):
-        raise QueryError
-    return result
-
-
-def _unit_metrics(metrics: Metrics, units: list[str]) -> None:
-    states = (
-        metrics.query_command(
-            'units',
-            [
-                'systemctl',
-                'show',
-                '--no-pager',
-                '--property=Id,LoadState,ActiveState',
-                *units,
-            ],
-            lambda text: _unit_states(text, units),
-        )
-        or {}
-    )
-    for unit in units:
-        metrics.emit('unit_active', states.get(unit, 0), unit=unit)
-
-
-def _storage_metrics(metrics: Metrics) -> None:
-    try:
-        mounts = mount_modes()
-    except (OSError, ValueError):
-        mounts = []
-    for target, name, writable in (
-        (b'/', 'mount_read_only', False),
-        (b'/var', 'var_mounted_rw', True),
-    ):
-        state = metrics.query('mount_' + name, partial(mount_writable, mounts, target))
-        if state is not None:
-            metrics.emit(name, int(state == writable))
-
-    capacity = metrics.query('var_capacity', lambda: os.statvfs('/var'))
-    if capacity:
-        metrics.emit('var_free_bytes', capacity.f_bavail * capacity.f_frsize)
 
 
 def _secure_boot() -> int:
@@ -823,12 +473,12 @@ def _secure_boot() -> int:
 
 def _boot_metrics(metrics: Metrics, directory: str | None) -> None:
     metrics.emit('secure_boot_enabled', metrics.query('secure_boot', _secure_boot) or 0)
-    for name, marker in (
-        ('ab_slots_initialized', 'slots-initialized'),
-        ('recovery_key_enrolled', 'recovery-key-verified'),
-    ):
-        observed = partial(_state_marker, directory, marker)
-        metrics.emit(name, metrics.query(name, observed) or 0)
+    if not isinstance(directory, str) or not directory.startswith('/var/lib/'):
+        raise QueryError
+    receipt = Path(directory) / 'provisioned-v3'
+    confirmed = int(receipt.is_file() and not receipt.is_symlink())
+    metrics.emit('ab_slots_initialized', confirmed)
+    metrics.emit('recovery_key_enrolled', confirmed)
 
 
 def _link_states(text: str, interfaces: Collection[str]) -> dict:
@@ -850,8 +500,6 @@ def _link_states(text: str, interfaces: Collection[str]) -> dict:
         result[row['ifname']] = [
             1,
             int(admin),
-            int(carrier),
-            int(operational),
             int(admin and carrier and operational and not flags & {'DORMANT', 'NO-CARRIER'}),
         ]
     return result
@@ -866,34 +514,11 @@ def _interface_metrics(metrics: Metrics, interfaces: list[str]) -> None:
     )
     for interface in interfaces:
         for name, state in zip(
-            ('present', 'admin_up', 'carrier_up', 'operational_up', 'up'),
-            states.get(interface, [0] * 5),
+            ('present', 'admin_up', 'up'),
+            states.get(interface, [0, 0, 0]),
             strict=False,
         ):
             metrics.emit('interface_' + name, state, interface=interface)
-
-    counters = (
-        metrics.query_command(
-            'host_netdev', ['cat', '/proc/net/dev'], lambda text: netdev(text, interfaces)
-        )
-        or {}
-    )
-    for interface, row in counters.items():
-        for name, count in zip(
-            (
-                'receive_bytes',
-                'receive_packets',
-                'receive_errors',
-                'receive_drops',
-                'transmit_bytes',
-                'transmit_packets',
-                'transmit_errors',
-                'transmit_drops',
-            ),
-            row,
-            strict=False,
-        ):
-            metrics.emit('interface_' + name + '_total', count, counter=True, interface=interface)
 
 
 def _dhcp_metrics(metrics: Metrics, expected: dict) -> None:
@@ -921,19 +546,8 @@ def _dhcp_metrics(metrics: Metrics, expected: dict) -> None:
             )
 
 
-def _ntp_metrics(metrics: Metrics) -> None:
-    state = metrics.query('chrony', ntp_health_runtime.read_observation)
-    if state is not None:
-        metrics.queries['chrony'] = int(state['query_success'])
-        metrics.emit('chrony_synchronised', int(state['synchronised']))
-        metrics.emit('chrony_observation_timestamp_seconds', state['observed_timestamp_seconds'])
-        for name in ('reference_timestamp_seconds', 'clock_error_bound_seconds'):
-            if state.get(name) is not None:
-                metrics.emit('chrony_' + name, state[name])
-
-
 def _ids_metrics(metrics: Metrics) -> None:
-    state = metrics.query('ids_capture', ids_observer.read_observation)
+    state = metrics.query('ids_capture', READERS['ids'].read_observation)
     metrics.emit('ids_stats_fresh', int(state is not None))
     if state is not None:
         metrics.emit('ids_stats_timestamp_seconds', state['timestamp'])
@@ -945,7 +559,7 @@ def _ids_metrics(metrics: Metrics) -> None:
 
 
 def _log_metrics(metrics: Metrics) -> None:
-    state = metrics.query('alloy', logs_runtime.read_observation)
+    state = metrics.query('alloy', READERS['log'].read_observation)
     if state is not None:
         metrics.emit('alloy_queue_capacity_bytes', state['queue_capacity_bytes'])
         metrics.emit('alloy_queue_size_bytes', state['queue_size_bytes'])
@@ -961,22 +575,12 @@ def _directory_metrics(metrics: Metrics) -> None:
         metrics.emit('policy_reader_latest_attempt', 1, outcome=attempt[0])
         metrics.emit('policy_reader_attempt_timestamp_seconds', attempt[1])
 
-    anchors = metrics.query(
-        'directory_trust', lambda: directory_runtime.trust_expiries(metrics.deadline)
-    )
-    if anchors is not None:
-        for fingerprint, expiry in anchors.items():
-            metrics.emit(
-                'directory_trust_certificate_not_after_seconds', expiry, sha256=fingerprint
-            )
-
-    state = metrics.query('directory', directory_runtime.read_observation)
+    state = metrics.query('directory', READERS['directory'].read_observation)
     if state is not None:
         metrics.emit('directory_tls_verified', int(state['tls_verified']))
         metrics.emit(
             'directory_tls_observation_timestamp_seconds', state['observed_timestamp_seconds']
         )
-        metrics.emit('directory_tls_endpoints_total', state['endpoints_total'])
         metrics.emit('directory_tls_endpoints_verified', state['endpoints_verified'])
         metrics.emit(
             'directory_tls_certificate_not_after_seconds',

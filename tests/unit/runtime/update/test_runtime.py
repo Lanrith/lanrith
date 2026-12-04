@@ -12,88 +12,32 @@ from unittest.mock import patch
 
 from lanrith.contracts.release.release import ReleaseError
 from lanrith.runtime.update import operations as runtime
-from lanrith.runtime.update import update
 
 
 class RuntimeDiagnosticTests(unittest.TestCase):
     """Report update failures while keeping credentials and owner inputs private."""
 
-    def test_seed_refresh_uses_only_the_verified_esp_and_restores_its_protection(self) -> None:
-        """Seed refresh uses only the verified ESP and restores its protection."""
-        with tempfile.TemporaryDirectory() as temporary:
-            esp = Path(temporary)
-            value = {'esp': str(esp)}
+    def test_seed_cli_waits_for_native_refresh_and_preserves_output(self) -> None:
+        """Keep the operator command while systemd runs the seed service."""
+        with (
+            patch.object(runtime.os, 'geteuid', return_value=0),
+            patch.object(runtime, 'command') as command,
+            patch('sys.stdout', new_callable=io.StringIO) as output,
+        ):
+            self.assertEqual(runtime.main(['refresh-boot-seed']), 0)
 
-            def check_esp_protection(*, failure: bool) -> None:
-                commands = []
+        command.assert_called_once_with(
+            ['systemctl', 'restart', 'systemd-boot-random-seed.service'], timeout=100
+        )
+        self.assertEqual(output.getvalue(), 'Boot loader random seed refreshed.\n')
 
-                def command(arguments: Sequence[str | Path], **_: object) -> str:
-                    commands.append(arguments)
-                    if arguments[0] == 'bootctl' and failure:
-                        msg = 'synthetic seed failure'
-                        raise ReleaseError(msg)
-                    return ''
-
-                with (
-                    self.subTest(failure=failure),
-                    patch.object(runtime, 'installed', return_value=value),
-                    patch.object(runtime, 'boot_esp', return_value=esp) as verified,
-                    patch.object(runtime, 'command', side_effect=command),
-                    patch.object(update, 'command', side_effect=command),
-                    patch.object(Path, 'is_mount', return_value=True),
-                ):
-                    if failure:
-                        with self.assertRaisesRegex(ReleaseError, 'synthetic seed failure'):
-                            runtime.refresh_boot_seed()
-                    else:
-                        runtime.refresh_boot_seed()
-                    verified.assert_called_once_with(value)
-
-                    self.assertEqual(
-                        commands,
-                        [
-                            [
-                                'mount',
-                                '--options',
-                                'remount,rw,nodev,nosuid,noexec',
-                                '--',
-                                str(esp),
-                            ],
-                            ['bootctl', '--esp-path=' + str(esp), '--graceful', 'random-seed'],
-                            [
-                                'mount',
-                                '--options',
-                                'remount,ro,nodev,nosuid,noexec',
-                                '--',
-                                str(esp),
-                            ],
-                        ],
-                    )
-
-            for failure in (False, True):
-                check_esp_protection(failure=failure)
-
-    def test_seed_refresh_refuses_unprivileged_callers_and_unverified_esp(self) -> None:
-        """Refuse seed refresh for an unprivileged caller or unverified ESP."""
         with (
             patch.object(runtime.os, 'geteuid', return_value=1000),
             patch.object(runtime, 'command') as command,
-            patch.object(runtime, 'writable_esp') as writable,
+            redirect_stderr(io.StringIO()),
         ):
-            with self.assertRaisesRegex(ReleaseError, 'requires root'):
-                runtime.refresh_boot_seed()
-            command.assert_not_called()
-            writable.assert_not_called()
-        with (
-            patch.object(runtime, 'installed', return_value={}),
-            patch.object(runtime, 'boot_esp', side_effect=ReleaseError('foreign ESP')),
-            patch.object(runtime, 'command') as command,
-            patch.object(runtime, 'writable_esp') as writable,
-        ):
-            with self.assertRaisesRegex(ReleaseError, 'foreign ESP'):
-                runtime.refresh_boot_seed()
-            command.assert_not_called()
-            writable.assert_not_called()
+            self.assertEqual(runtime.main(['refresh-boot-seed']), 1)
+        command.assert_not_called()
 
     def test_telemetry_binds_heartbeat_to_accepted_boot_and_signed_configuration(self) -> None:
         """Telemetry binds heartbeat to accepted boot and signed configuration."""

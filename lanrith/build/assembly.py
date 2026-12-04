@@ -13,29 +13,35 @@ from pathlib import Path
 from typing import TypedDict, Unpack
 
 from lanrith.build import credential_image, extensions
-from lanrith.build.boot import boot_policy
+from lanrith.build.boot import boot_policy, installed_initrd
 from lanrith.build.executables import build_tool
-from lanrith.build.recovery import recovery_failure_build
+from lanrith.build.recovery import media_policy, recovery_failure_build
+from lanrith.build.release.fallback import signed_fallback_binding
 from lanrith.build.runtime_files import (
+    COMMAND_MODULES,
     FACTORY_MODULES,
+    PACKAGE,
+    RETIRED_MODULES,
     STEADY_MODULES,
     install_commands,
     install_modules,
+    metric_readers,
+    module_files,
     steady_files,
+    steady_modules,
 )
 from lanrith.compiler import render as config
 from lanrith.compiler import runtime_plan
-from lanrith.compiler.boot import boot_policy as compiler_boot_policy
 from lanrith.compiler.credentials import bindings
+from lanrith.compiler.firewall import observations as firewall_observations
 from lanrith.compiler.hardware import hardware_config as hardware
 from lanrith.compiler.journal import journal
-from lanrith.contracts.release import image_contract, release
+from lanrith.compiler.metrics.metrics import image_info, selected_series, validate_router_manifest
+from lanrith.compiler.update import transfers
+from lanrith.contracts.release import fallback, image_contract, release
+from lanrith.contracts.release.partitions import GUIDS, UUID
 from lanrith.contracts.release.release import require
-from lanrith.runtime.boot import early_failure
-from lanrith.runtime.factory import factory, factory_console
-from lanrith.runtime.recovery import recovery_console
-from lanrith.runtime.update import repair
-from lanrith.runtime.update.update import GUIDS, UUID, layout_limits
+from lanrith.runtime.boot import measured_boot
 
 FACTORY_SECTOR_BYTES = 512
 
@@ -127,6 +133,12 @@ class _Workspace:
     def image_id(self) -> str:
         return self.value.get('release', {}).get('image_id', 'lanrith')
 
+    @property
+    def image_configuration(self) -> dict:
+        # Public previews can describe legacy bindings. Every deployed service
+        # and extension uses private image delivery, including anonymous profiles.
+        return {**self.value, 'credentials': self.value.get('credentials', {})}
+
     def generate(self) -> dict:
         self.validate_paths()
         credential_digest = self.validate_configuration()
@@ -142,22 +154,35 @@ class _Workspace:
         self.record_boot_authorities(installed, integration)
         self.write_image_identity(installed, machine_id)
 
-        _install_runtime_modules(self.overlay)
-        _install_runtime_commands(self.overlay, self.value)
         self.configure_services(installed, integration, receiver)
+        _install_runtime_commands(self.overlay, self.value)
+        _install_runtime_modules(self.overlay)
 
         boot = self.install_signing_inputs()
         self.write_image_partitions(installed, machine_id)
         initrd_overlay = self.prepare_initrd(machine_id)
-        failure_timeout = self.write_failure_identity(initrd_overlay, installed, boot)
+        self.write_failure_identity(initrd_overlay, installed, boot)
         _write_watchdog(self.overlay, initrd_overlay, self.value)
-        _install_factory_runtime(initrd_overlay, failure_timeout)
         _install_boot_trust(self.overlay, initrd_overlay, self.certificate, self.pcr_public_key)
 
+        # The removable environment is a separate signing input. mkosi only
+        # includes mkosi.extra in the installed image.
+        provisioner = self.destination / 'provisioning.extra'
+        shutil.copytree(initrd_overlay, provisioner, symlinks=True)
+        install_factory_runtime(
+            provisioner,
+            policy=(self.overlay / 'etc/router-policy-agent/runtime/runtime.json').is_file(),
+        )
+        for name, contents in storage_definitions(self.value, self.sequence).items():
+            definition = provisioner / 'usr/lib/lanrith/provisioning/repart.d' / name
+            definition.parent.mkdir(parents=True, exist_ok=True)
+            definition.write_text(contents)
+
+        installed_initrd.install(initrd_overlay, installed)
+        self.install_recovery_hash()
         kernel = _kernel_arguments(self.value, self.target_facts)
         self.write_mkosi_config(boot, kernel)
         _write_finalizer(self.destination, self.value)
-        self.install_recovery_hash()
 
         return {
             'configuration_sha256': digest,
@@ -226,9 +251,7 @@ class _Workspace:
             )
 
         if self.recovery_hash is not None:
-            recovery_console.require_build_terminal(
-                self.value['hardware']['boot']['recovery_console']
-            )
+            media_policy.require_build_terminal(self.value['hardware']['boot']['recovery_console'])
 
         self.credentials = (
             credential_image.resolve(self.value, self.integrations or {})
@@ -277,7 +300,7 @@ class _Workspace:
                 'Fallback binding requires a signed release, disk and ESP.',
             )
 
-            observation = repair.signed_fallback_binding(
+            observation = signed_fallback_binding(
                 self.fallback_release, self.certificate, image_id=self.image_id
             )
             self.fallback_binding = {
@@ -285,7 +308,7 @@ class _Workspace:
                 'esp_uuid': self.fallback_esp_uuid,
                 'release': observation['fallback'],
             }
-            early_failure.validate_fallback_binding(
+            fallback.validate_fallback_binding(
                 self.fallback_binding, image=self.image_id, current_sequence=self.sequence
             )
 
@@ -308,12 +331,17 @@ class _Workspace:
     def create_overlay(self) -> None:
         self.destination.mkdir(mode=0o700, parents=True)
         config.write(
-            self.value,
+            self.image_configuration,
             self.overlay,
             target_facts=self.target_facts,
             retained_allocations=self.retained_allocations,
             access_backend=self.access_backend,
         )
+
+        definitions = self.metadata / 'sysupdate'
+        definitions.mkdir(parents=True, exist_ok=True)
+        for name, contents in transfers.definitions(self.image_id, self.sequence).items():
+            (definitions / name).write_text(contents)
 
         loader = self.overlay / 'efi/loader/loader.conf'
         loader.parent.mkdir(parents=True, exist_ok=True)
@@ -328,7 +356,7 @@ class _Workspace:
             base_files, accounts, base_receiver = _read_base_services(self.base, receiver_path)
 
         integration = extensions.overlay(
-            self.value,
+            self.image_configuration,
             self.integrations or {},
             self.overlay,
             base_files=base_files,
@@ -351,7 +379,11 @@ class _Workspace:
         )
         bindings.verify_accounts(self.value, accounts, self.overlay)
         credential_image.install(
-            self.overlay, self.value, self.credentials, integration['credential_catalogs']
+            self.overlay,
+            self.value,
+            self.credentials,
+            integration['credential_catalogs'],
+            frr_password=integration['frr_password'],
         )
         return integration, receiver
 
@@ -384,7 +416,7 @@ class _Workspace:
     def installed_identity(self, machine_id: str, integration: dict, digest: str) -> dict:
         installed = {
             'schema': 1,
-            'layout': 'ab-verity-v1',
+            'layout': 'ab-verity-v3',
             'image_id': self.image_id,
             'machine_id': machine_id,
             'update_image_id': self.image_id,
@@ -392,6 +424,7 @@ class _Workspace:
             'deployment_sequence': self.sequence,
             'uki_name': f'{self.image_id}_{self.sequence}.efi',
             'state_directory': '/var/lib/lanrith',
+            'state_partuuid': installed_initrd.state_partuuid(machine_id),
             'certificate': '/usr/share/lanrith/owner.crt',
             'esp': 'auto',
             'operator': self.value['administration']['username'],
@@ -400,7 +433,7 @@ class _Workspace:
             'extension_credential_catalogs': integration['credential_catalogs'],
             'configuration_sha256': digest,
             'storage': self.value['hardware']['storage'],
-            'payload_limits': layout_limits(self.value['hardware']['storage']),
+            'payload_limits': transfers.layout_limits(self.value['hardware']['storage']),
             'boot': self.value['hardware']['boot'],
             'watchdog': self.value['hardware']['watchdog'],
             'active_labels': {
@@ -410,10 +443,15 @@ class _Workspace:
             },
         }
 
-        installed['factory_consoles'] = factory_console.specifications(
+        release.require(
+            isinstance(installed['operator'], str)
+            and re.fullmatch(r'[a-z][a-z0-9_-]{0,30}', installed['operator']),
+            'Invalid installed operator.',
+        )
+        installed['factory_consoles'] = media_policy.specifications(
             self.value['hardware']['boot'], self.value['administration']['serial']
         )
-        factory_console.allowed(installed)
+        media_policy.allowed(installed)
 
         installed['credential_delivery'] = 'image'
         credential_manifest = self.overlay / 'usr/share/lanrith/credentials.json'
@@ -486,21 +524,38 @@ class _Workspace:
         self.units.mkdir(parents=True, exist_ok=True)
 
         _write_integration_units(self.units, integration)
-        required, enabled = self.write_health_metadata(integration)
-        _install_login_commands(self.overlay)
+        required, enabled = self.write_health_metadata(integration, installed)
+        _install_login_commands(self.overlay, self.value['administration'])
         _write_image_operation_units(self.units, self.value)
-        _write_health_units(self.units, installed, required)
+        write_health_units(self.units, required)
+        boot_requires = self.units / 'boot-complete.target.requires'
+        boot_requires.mkdir(parents=True, exist_ok=True)
+        for unit in required:
+            (boot_requires / unit).symlink_to('/usr/lib/systemd/system/' + unit)
+        if installed['watchdog']['mode'] == 'required':
+            watchdog = self.units / 'lanrith-watchdog.service'
+            watchdog.write_text(
+                '[Unit]\nDescription=Confirm the configured hardware watchdog is owned by PID 1\n'
+                'Before=boot-complete.target\n[Service]\nType=oneshot\nRemainAfterExit=yes\n'
+                'ExecStart=/usr/bin/lanrith-runtime watchdog\n'
+            )
+            (boot_requires / watchdog.name).symlink_to('/usr/lib/systemd/system/' + watchdog.name)
 
         _install_service_confinement(self.overlay, self.wants)
-        self.write_storage_units(installed)
+        self.write_storage_units()
         _write_console_units(self.wants, self.value, installed)
-        selected = self.enable_selected_units(enabled, required, receiver)
+        selected = self.enable_selected_units(enabled, receiver)
         _write_postinstall(self.destination, selected)
         self.write_serial_supervision(installed)
 
-    def write_health_metadata(self, integration: dict) -> tuple[list[str], list[str]]:
+    def write_health_metadata(
+        self, integration: dict, installed: dict
+    ) -> tuple[list[str], list[str]]:
+        observed_units = list(integration['health_units'])
+        if (self.units / 'lanrith-log-health.service').is_file():
+            observed_units.append('lanrith-log-health.service')
         required = runtime_plan.required_units(
-            self.value, target_facts=self.target_facts, integrations=integration['health_units']
+            self.value, target_facts=self.target_facts, integrations=observed_units
         )
         enabled = sorted(set(required) | set(runtime_plan.advisory_timers(self.value)))
         (self.metadata / 'health.json').write_bytes(
@@ -508,18 +563,33 @@ class _Workspace:
                 runtime_plan.health(
                     self.value,
                     target_facts=self.target_facts,
-                    integrations=integration['health_units'],
+                    integrations=observed_units,
                     access_backend=self.access_backend,
                 )
             )
         )
         if self.value.get('observability', {}).get('metrics', {}).get('enabled'):
             metric_policy = json.loads((self.metadata / 'router-metrics.json').read_bytes())
+            textfiles = self.metadata / 'metrics'
+            textfiles.mkdir()
+            metric_policy['state_directory'] = installed['state_directory']
             metric_policy['units'] = enabled
-            (self.metadata / 'router-metrics.json').write_bytes(release.canonical(metric_policy))
+            (textfiles / 'image.prom').write_text(
+                image_info(installed) + selected_series(metric_policy)
+            )
+            (self.metadata / 'router-metrics.json').write_bytes(
+                release.canonical(validate_router_manifest(metric_policy))
+            )
         return required, enabled
 
-    def write_storage_units(self, installed: dict) -> None:
+    def write_storage_units(self) -> None:
+        (self.units / 'var.mount').write_text(
+            '[Unit]\nBefore=local-fs.target\n[Mount]\nWhat=/dev/mapper/var\n'
+            'Where=/var\nType=ext4\nOptions=nodev,nosuid,noexec\n'
+        )
+        requirement = self.units / 'local-fs.target.requires/var.mount'
+        requirement.parent.mkdir(parents=True, exist_ok=True)
+        requirement.symlink_to('../var.mount')
         state_mount = self.wants / 'var.mount.d/10-lanrith-state.conf'
         state_mount.parent.mkdir(parents=True, exist_ok=True)
         state_mount.write_text('[Mount]\nOptions=nodev,nosuid,noexec\n')
@@ -540,38 +610,13 @@ class _Workspace:
         # native bootctl command needs the same bounded write window as blessing.
         seed = self.wants / 'systemd-boot-random-seed.service.d/10-lanrith-esp.conf'
         seed.parent.mkdir(parents=True, exist_ok=True)
-        seed.write_text(
-            '[Service]\nExecStart=\nExecStart=/usr/bin/lanrith-runtime refresh-boot-seed\n'
-        )
+        shutil.copyfile(Path(__file__).with_name('update') / 'boot-seed.conf', seed)
 
         # Factory provisioning owns repartitioning and always supplies the observed
         # disk. Do not let an automatic service select a disk from global labels.
         (self.wants / 'systemd-repart.service').symlink_to('/dev/null')
-        for name, text in storage_definitions(self.value, self.sequence).items():
-            path = self.overlay / 'usr/lib/repart.d' / name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(text)
-        (self.units / 'lanrith-slot-initialization.service').write_text(
-            compiler_boot_policy.slot_initialization_unit(installed['storage'])
-        )
-        (self.units / 'lanrith-recovery-key.service').write_text(
-            '[Unit]\nDescription=Record an offline state recovery key\nRequires=var.mount '
-            'lanrith-slot-initialization.service\n'
-            'After=var.mount lanrith-slot-initialization.service\nBefore=multi-user.target\n'
-            'ConditionPathExists=!/var/lib/lanrith/recovery-key-verified\n'
-            '\n[Service]\nType=oneshot\nExecStart=/usr/bin/lanrith-runtime recovery\n'
-            'StandardInput=null\nStandardOutput=journal+console\nStandardError=journal+console\n'
-            'TimeoutStartSec=infinity\n'
-            '\n[Install]\nRequiredBy=multi-user.target\n'
-        )
-        for name in ('lanrith-slot-initialization.service', 'lanrith-recovery-key.service'):
-            path = self.units / 'multi-user.target.requires' / name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.symlink_to('/usr/lib/systemd/system/' + name)
 
-    def enable_selected_units(
-        self, enabled: list[str], required: list[str], receiver: str | None
-    ) -> list[str]:
+    def enable_selected_units(self, enabled: list[str], receiver: str | None) -> list[str]:
         for directory, unit in [
             ('boot-complete.target.requires', 'lanrith-health.service'),
             ('multi-user.target.wants', 'lanrith-observation.service'),
@@ -589,19 +634,16 @@ class _Workspace:
         )
         if self.value['services'].get('discovery', {}).get('enabled'):
             auxiliaries.add('avahi-daemon.socket')
+        if 'host_key_credential' not in self.value['administration']:
+            auxiliaries.add('lanrith-ssh-host-key.service')
         if receiver:
             auxiliaries.add('syslog.socket')
-        if 'freeradius.service' in required:
-            auxiliaries.add('lanrith-radius-runtime.service')
         selected_units = sorted(
             set(enabled)
             | auxiliaries
             | {
-                'lanrith-slot-initialization.service',
-                'lanrith-recovery-key.service',
                 'lanrith-health.service',
                 'lanrith-observation.service',
-                'lanrith-ssh-host-key.service',
             }
         )
 
@@ -627,9 +669,9 @@ class _Workspace:
             tty = self.value['administration']['serial'].get('tty', 'ttyS0')
             (self.units / 'lanrith-serial-idle-watchdog.service').write_text(
                 '[Unit]\nDescription=Expire idle serial administration\n'
-                'Requires=lanrith-recovery-key.service\nAfter=lanrith-recovery-key.service\n'
+                'Requires=var.mount\nAfter=var.mount\n'
                 f'Upholds=serial-getty@{tty}.service\n'
-                'ConditionPathExists=/var/lib/lanrith/recovery-key-verified\n'
+                'RequiresMountsFor=/var\n'
                 '\n[Service]\nType=exec\nExecStart=/usr/lib/lanrith/serial-idle-watchdog\n'
                 'Restart=always\nRestartSec=2s\nRuntimeDirectory=lanrith-serial-watchdog\n'
                 'RuntimeDirectoryMode=0700\n'
@@ -720,7 +762,7 @@ class _Workspace:
         (initrd_overlay / 'etc/machine-id').write_text(machine_id + '\n')
         return initrd_overlay
 
-    def write_failure_identity(self, initrd_overlay: Path, installed: dict, boot: dict) -> int:
+    def write_failure_identity(self, initrd_overlay: Path, installed: dict, boot: dict) -> None:
         # The failure identity is signed in the initrd; it does not depend on
         # mounting the candidate root or include the owner's build-time YAML.
         failure_path = initrd_overlay / 'usr/share/lanrith/initrd-failure.json'
@@ -734,9 +776,7 @@ class _Workspace:
 
         if 'fallback_timeout_seconds' in boot:
             failure_identity['fallback_timeout_seconds'] = boot['fallback_timeout_seconds']
-        failure_timeout = boot.get('fallback_timeout_seconds', factory.FALLBACK_DEADLINE_SECONDS)
         failure_path.write_bytes(release.canonical(failure_identity))
-        return failure_timeout
 
     def write_mkosi_config(self, boot: dict, kernel: str) -> None:
         shim = 'signed' if 'removable_shim_sha256' in boot else 'none'
@@ -765,10 +805,25 @@ class _Workspace:
                 f'VerityKey={self.private_key}\nVerityCertificate={self.certificate}\n'
             )
         if self.pcr_public_key is not None:
+            # mkosi passes the signing authority on ukify's command line. A
+            # named config group would create a second authority in ukify 257.
+            tools = self.destination / 'signing-tools'
+            tools.mkdir(mode=0o700)
+            ukify = tools / 'ukify'
+            ukify.write_text(
+                '#!/usr/bin/python3\nimport os, sys\n'
+                'args = sys.argv[1:]\n'
+                'if "--pcr-private-key" in args:\n'
+                '    args.extend(["--phases", "enter-initrd"])\n'
+                'os.execv(sys.executable, [sys.executable, "/usr/bin/ukify", *args])\n'
+            )
+            ukify.chmod(0o755)
             text += (
                 f'SignExpectedPcr=yes\nSignExpectedPcrKey={self.pcr_key}\n'
                 f'SignExpectedPcrCertificate={self.pcr_certificate}\nSignInitrdPCRs=no\n'
             )
+        if self.pcr_public_key is not None:
+            text += f'\n[Build]\nExtraSearchPaths={tools}\n'
         (self.destination / 'mkosi.conf').write_text(text)
 
     def install_recovery_hash(self) -> None:
@@ -831,28 +886,37 @@ def _check_login_credentials(value: dict, serial_hash: Path | None) -> None:
 def _install_runtime_modules(overlay: Path) -> None:
     library = overlay / 'usr/lib/lanrith/lanrith'
     library.mkdir(parents=True)
-    install_modules(library, STEADY_MODULES)
-    install_commands(library)
-    # Keep native transaction recovery imports available even without SNMP.
-    # None of these helpers activates a daemon or provisioning endpoint.
+    selected = steady_modules(overlay)
+    install_modules(library, selected)
+    install_commands(library, tuple(name for name in COMMAND_MODULES if name in selected))
     helpers = Path(__file__).resolve().parents[2] / 'mkosi/base/mkosi.extra/usr/lib/lanrith'
     for name in (
-        'disk-layout',
-        'grow-var',
-        'headscale-frr-runtime',
-        'policy-status',
-        'snmp-runtime',
-        'bind-vpp-device',
-        'verify-vpp-device',
-        'verify-journal-flush',
-        'verify-kea-sockets',
-        'wait-for-kea-interfaces',
-        'verify-ssh-listeners',
-        'router-network-status',
+        *(
+            ['policy-status']
+            if (overlay / 'etc/router-policy-agent/runtime/runtime.json').is_file()
+            else []
+        ),
+        *(
+            ['bind-vpp-device', 'verify-vpp-device']
+            if 'runtime/hardware/hardware.py' in selected
+            else []
+        ),
+        *(
+            ['router-network-status']
+            if 'runtime/hardware/hardware_diagnostics.py' in selected
+            else []
+        ),
     ):
         shutil.copyfile(helpers / name, library.parent / name)
         (library.parent / name).chmod(0o755)
-    shutil.copy2(helpers / 'service_namespace.py', library.parent / 'service_namespace.py')
+    if 'runtime/metrics/readers.py' in selected:
+        readers = metric_readers(overlay)
+        (library / 'runtime/metrics/readers.py').write_text(
+            ''.join(f'from lanrith.runtime.observations import {name}_health\n' for name in readers)
+            + 'READERS = {'
+            + ', '.join(f'{name!r}: {name}_health' for name in readers)
+            + '}\n'
+        )
 
 
 def _write_runtime_command(path: Path, module: str, *, isolated: bool) -> None:
@@ -870,17 +934,12 @@ def _install_runtime_commands(overlay: Path, value: dict) -> None:
     bin_dir.mkdir(parents=True, exist_ok=True)
     library = overlay / 'usr/lib/lanrith'
     _write_runtime_command(bin_dir / 'lanrith-runtime', 'update.operations', isolated=False)
-    _write_runtime_command(
-        library / 'fancontrol-runtime', 'fancontrol.fancontrol_runtime', isolated=True
-    )
-
-    policy_enabled = value.get('identity', {}).get('policy', {}).get('enabled')
+    library.mkdir(parents=True, exist_ok=True)
+    policy_enabled = value.get('identity', {}).get('policy', {}).get('enabled', False)
     if value.get('observability', {}).get('metrics', {}).get('enabled'):
         _write_runtime_command(
             library / 'router-metrics', 'metrics.router_metrics_runtime', isolated=True
         )
-        if value['services']['ntp']['enabled']:
-            _write_runtime_command(library / 'ntp-health', 'ntp.ntp_health_runtime', isolated=True)
         if policy_enabled:
             _write_runtime_command(
                 library / 'directory-health', 'directory.directory_runtime', isolated=True
@@ -888,20 +947,12 @@ def _install_runtime_commands(overlay: Path, value: dict) -> None:
 
     if policy_enabled:
         _write_runtime_command(library / 'policy-runtime', 'policy.policy_runtime', isolated=False)
-    if value.get('identity', {}).get('radius', {}).get('enabled'):
-        _write_runtime_command(library / 'radius-runtime', 'radius.radius_runtime', isolated=False)
-    if value.get('observability', {}).get('logs', {}).get('enabled'):
+    if (overlay / 'usr/lib/systemd/system/lanrith-log-health.service').is_file():
         _write_runtime_command(library / 'logs-runtime', 'logs.logs_runtime', isolated=False)
 
-    _write_runtime_command(bin_dir / 'lanrith-image', 'update.image_operation', isolated=True)
-    _write_runtime_command(
-        bin_dir / 'lanrith-credentials', 'credentials.credential_operation', isolated=True
-    )
-    _write_runtime_command(
-        bin_dir / 'lanrith-extension-credentials',
-        'extensions.extension_credential_operation',
-        isolated=True,
-    )
+    installed = json.loads((overlay / 'usr/share/lanrith/installed.json').read_bytes())
+    image_command = 'steady_recovery' if 'recovery_state' in installed else 'image_operation'
+    _write_runtime_command(bin_dir / 'lanrith-image', 'update.' + image_command, isolated=True)
 
 
 def _write_integration_units(units: Path, integration: dict) -> None:
@@ -930,10 +981,14 @@ def _write_integration_units(units: Path, integration: dict) -> None:
         activation.symlink_to('../lanrith-extension-start.service')
 
 
-def _install_login_commands(overlay: Path) -> None:
+def _install_login_commands(overlay: Path, admin: dict) -> None:
     # These helpers may come from an older admitted base. Replace every consumer
     # together with its generated administration contract.
-    for name in ('ensure-ssh-host-key', 'verify-serial-passphrase', 'serial-idle-watchdog'):
+    (overlay / 'usr/lib/lanrith').mkdir(parents=True, exist_ok=True)
+    names = [] if 'host_key_credential' in admin else ['ensure-ssh-host-key']
+    if admin['serial']['enabled']:
+        names.extend(('verify-serial-passphrase', 'serial-idle-watchdog'))
+    for name in names:
         helper = (
             Path(__file__).resolve().parents[2] / 'mkosi/base/mkosi.extra/usr/lib/lanrith' / name
         )
@@ -966,7 +1021,7 @@ def _write_image_operation_units(units: Path, value: dict) -> None:
         '[Unit]\nDescription=Accept the authorized image or return to its accepted fallback\n'
         'DefaultDependencies=no\nRequires=local-fs.target systemd-tmpfiles-setup.service\n'
         'After=local-fs.target systemd-tmpfiles-setup.service\n'
-        'After=lanrith-recovery-key.service\n'
+        'After=var.mount\n'
         'Before=shutdown.target\nConflicts=shutdown.target\n'
         '\n[Service]\nType=exec\nExecStart=/usr/bin/lanrith-image complete\n'
         'ExecStopPost=/usr/bin/lanrith-image fallback\n'
@@ -983,26 +1038,13 @@ def _write_image_operation_units(units: Path, value: dict) -> None:
         activation.symlink_to('../' + unit)
 
 
-def _write_health_units(units: Path, installed: dict, required: list[str]) -> None:
-    if (
-        installed.get('credential_delivery') != 'image'
-        and installed['credential_catalog_sha256'] is not None
-    ):
-        activation = units / 'sockets.target.wants/lanrith-credentials.socket'
-        activation.symlink_to('../lanrith-credentials.socket')
-    for extension in (
-        ()
-        if installed.get('credential_delivery') == 'image'
-        else installed['extension_credential_catalogs']
-    ):
-        unit = 'lanrith-extension-credential-' + extension + '.socket'
-        (units / 'sockets.target.wants' / unit).symlink_to('../' + unit)
+def write_health_units(units: Path, required: list[str]) -> None:
+    """Generate the native acceptance gate and its boot observation unit."""
     (units / 'lanrith-health.service').write_text(
-        '[Unit]\nDescription=Verify local router readiness before boot acceptance\n'
-        f'Requires=lanrith-recovery-key.service {" ".join(required)}\n'
-        f'After=lanrith-recovery-key.service {" ".join(required)}\nBefore=boot-complete.target\n'
-        '\n[Service]\nType=oneshot\nTimeoutStartSec=60s\nExecStart=/usr/bin/lanrith-runtime '
-        'health\n'
+        '[Unit]\nDescription=Require configured router units at boot acceptance\n'
+        f'Requires=var.mount\nRequisite={" ".join(required)}\n'
+        f'After=var.mount {" ".join(required)}\nBefore=boot-complete.target\n'
+        '\n[Service]\nType=oneshot\nTimeoutStartSec=60s\nExecStart=/usr/bin/true\n'
         '\n[Install]\nRequiredBy=boot-complete.target\n'
     )
     (units / 'lanrith-observation.service').write_text(
@@ -1046,8 +1088,8 @@ def _write_console_units(wants: Path, value: dict, installed: dict) -> None:
         dropin = wants / (template + '.service.d/15-lanrith-notice.conf')
         dropin.parent.mkdir(parents=True, exist_ok=True)
         dropin.write_text(
-            '[Unit]\nAfter=lanrith-recovery-key.service\n'
-            'ConditionPathExists=/var/lib/lanrith/recovery-key-verified\n'
+            '[Unit]\nAfter=var.mount\n'
+            'RequiresMountsFor=/var\n'
             '\n[Service]\nType=oneshot\nRemainAfterExit=yes\nRestart=no\n'
             'StandardInput=null\nTTYVTDisallocate=no\nExecStart=\n'
             'ExecStart=/usr/bin/echo ' + notice + '.\n'
@@ -1057,10 +1099,7 @@ def _write_console_units(wants: Path, value: dict, installed: dict) -> None:
         getty = 'getty@' if tty == 'tty1' else 'serial-getty@'
         dropin = wants / (getty + tty + '.service.d/10-recovery-gate.conf')
         dropin.parent.mkdir(parents=True, exist_ok=True)
-        dropin.write_text(
-            '[Unit]\nAfter=lanrith-recovery-key.service\n'
-            'ConditionPathExists=/var/lib/lanrith/recovery-key-verified\n'
-        )
+        dropin.write_text('[Unit]\nAfter=var.mount\nRequiresMountsFor=/var\n')
 
 
 def _write_postinstall(destination: Path, selected_units: list[str]) -> None:
@@ -1094,19 +1133,22 @@ def _write_watchdog(overlay: Path, initrd_overlay: Path, value: dict) -> None:
         )
 
 
-def _install_factory_runtime(initrd_overlay: Path, failure_timeout: int) -> None:
+def install_factory_runtime(initrd_overlay: Path, *, policy: bool = False) -> None:
+    """Install the factory commands and writers authorized by this initrd identity."""
     initrd_masks = initrd_overlay / 'etc/systemd/system'
-    initrd_masks.mkdir(parents=True)
+    initrd_masks.mkdir(parents=True, exist_ok=True)
     (initrd_masks / 'systemd-repart.service').symlink_to('/dev/null')
     initrd_units = initrd_overlay / 'usr/lib/systemd/system'
-    initrd_units.mkdir(parents=True)
+    initrd_units.mkdir(parents=True, exist_ok=True)
     initrd_library = initrd_overlay / 'usr/lib/lanrith/lanrith'
-    install_modules(initrd_library, FACTORY_MODULES)
+    install_modules(
+        initrd_library, FACTORY_MODULES + (('runtime/factory/policy_store.py',) if policy else ())
+    )
     entry = initrd_overlay / 'usr/bin/lanrith-factory'
     entry.parent.mkdir(parents=True)
     entry.write_text(
         '#!/usr/bin/python3\nimport sys\nsys.path.insert(0,"/usr/lib/lanrith")\n'
-        'from lanrith.runtime.factory.factory import main\nsys.exit(main())\n'
+        'from lanrith.runtime.factory.installer import main\nsys.exit(main())\n'
     )
     entry.chmod(0o755)
     (initrd_units / 'lanrith-factory.service').write_text(
@@ -1116,25 +1158,17 @@ def _install_factory_runtime(initrd_overlay: Path, failure_timeout: int) -> None
         'Before=initrd-udevadm-cleanup-db.service initrd-cleanup.service '
         'initrd-switch-root.target shutdown.target\n'
         'Conflicts=shutdown.target\n'
-        'OnFailure=lanrith-initrd-failure.service\nOnFailureJobMode=isolate\n'
+        'OnFailure=emergency.target\nOnFailureJobMode=isolate\n'
         '\n[Service]\nType=notify\nNotifyAccess=main\nRemainAfterExit=yes\n'
         'ExecStart=/usr/bin/lanrith-factory provision\n'
         'StandardInput=null\nStandardOutput=journal+console\nStandardError=journal+console\n'
         'TimeoutStartSec=300s\n'
     )
-    (initrd_units / 'lanrith-initrd-failure.service').write_text(
-        '[Unit]\nDescription=Return a failed candidate to its accepted default\n'
-        'DefaultDependencies=no\nAllowIsolate=yes\n'
-        'OnFailure=emergency.target\nOnFailureJobMode=isolate\n'
-        '\n[Service]\nType=oneshot\nExecStart=/usr/bin/lanrith-factory failed\n'
-        f'TimeoutStartSec={failure_timeout + 30}s\nStandardOutput=journal+console\n'
-        'StandardError=journal+console\n'
-    )
     emergency = initrd_units / 'emergency.service.d/60-lanrith-recovery.conf'
     emergency.parent.mkdir(parents=True)
     emergency.write_text(
         '[Unit]\nDescription=Hold for independent recovery media\n[Service]\nType=exec\n'
-        'ExecStart=\nExecStart=/usr/bin/lanrith-factory emergency\n'
+        'ExecStart=\nExecStart=/usr/bin/sleep infinity\n'
         'StandardInput=null\nStandardOutput=journal+console\nStandardError=journal+console\n'
     )
     link = (
@@ -1211,15 +1245,66 @@ def _write_finalizer(destination: Path, value: dict) -> None:
     selected = json.dumps(value['administration']['root_access'])
     discovery = value['services'].get('discovery', {})
     avahi_clients = sorted(discovery.get('local_clients', {})) if discovery.get('enabled') else []
+    overlay = destination / 'mkosi.extra'
+    inventory = steady_files(overlay)
+    obsolete = module_files(tuple(RETIRED_MODULES))
+    omitted = (module_files(STEADY_MODULES, COMMAND_MODULES) | obsolete) - inventory
+    observer = overlay / firewall_observations.CONFIG
+    expected = {}
+    if observer.is_file():
+        contract = observer.read_bytes()
+        expected[firewall_observations.CONFIG] = hashlib.sha256(contract).hexdigest()
+        expected[firewall_observations.RULESET] = json.loads(contract)['firewall_sha256']
+
+    for name in ('nat46', 'nat64', 'nat64-internal'):
+        path = overlay / f'usr/share/lanrith/{name}.json'
+        if path.is_file():
+            manifest = json.loads(path.read_bytes())
+            expected[str(path.relative_to(overlay))] = release.file_record(path)['sha256']
+            expected[manifest['config'].lstrip('/')] = manifest['config_sha256']
+
+    metadata = overlay / 'usr/share/lanrith'
+    installed = json.loads((metadata / 'installed.json').read_bytes())
+    seed_policy = 'etc/systemd/system/systemd-boot-random-seed.service.d/10-lanrith-esp.conf'
+    expected[seed_policy] = release.file_record(
+        Path(__file__).with_name('update') / 'boot-seed.conf'
+    )['sha256']
+    definitions = transfers.definitions(installed['image_id'], installed['deployment_sequence'])
+    for name, contents in definitions.items():
+        expected['usr/share/lanrith/sysupdate/' + name] = hashlib.sha256(
+            contents.encode()
+        ).hexdigest()
+
+    compiled = []
+    for name in ('ownership.json', 'directory-health.json'):
+        path = metadata / name
+        if path.is_file():
+            compiled.append(path)
+    if (overlay / 'etc/fancontrol').is_file():
+        compiled.append(overlay / 'etc/fancontrol')
+    compiled.extend(metadata / name for name in value.get('runtime', {}).get('trust', {}))
+    for path in compiled:
+        expected[str(path.relative_to(overlay))] = release.file_record(path)['sha256']
+
+    hardware = overlay / 'usr/share/lanrith/hardware.json'
+    if hardware.is_file() and json.loads(hardware.read_bytes()).get('acceleration'):
+        relative = Path('usr/lib/systemd/system/lanrith-service-namespace.service')
+        shutil.copyfile(PACKAGE.parent / 'mkosi/base/mkosi.extra' / relative, overlay / relative)
+
     (destination / 'mkosi.finalize').write_text(
         '#!/usr/bin/python3\n'
         + boundary
         + '\n'
+        + (PACKAGE / 'compiler/network/attachments.py').read_text()
+        + '\n'
         + hardening
         + '\n'
         + finalize.read_text()
-        + "\nif __name__ == '__main__':\n    finalize_image(verify_runtime, apply_root_access, "
-        + f'{sorted(steady_files())!r}, {selected}, {avahi_clients!r})\n'
+        + "\nif __name__ == '__main__':\n"
+        + "    install_vpp_network(Path(os.environ['BUILDROOT']).resolve(), vpp_network)\n"
+        + '    finalize_image(verify_runtime, apply_root_access, '
+        + f'({sorted(inventory)!r}, {sorted(omitted)!r}), {selected}, {avahi_clients!r})\n'
+        + f"    verify_compiled_files(Path(os.environ['BUILDROOT']).resolve(), {expected!r})\n"
     )
     (destination / 'mkosi.finalize').chmod(0o755)
 
@@ -1228,7 +1313,7 @@ def storage_definitions(value: dict, sequence: int) -> dict:
     """Expand only the selected installed disk; keep surplus space unallocated."""
     storage = value['hardware']['storage']
     definitions = {}
-    limits = layout_limits(storage)
+    limits = transfers.layout_limits(storage)
     capacities = {
         'verity-sig': f'{limits["verity-sig"] // 1024}K',
         'verity': f'{limits["verity"] // 1024**2}M',
@@ -1247,11 +1332,9 @@ def storage_definitions(value: dict, sequence: int) -> dict:
                 f'SizeMaxBytes={capacities[role]}\n'
             )
     # Manual encryption is completed by the explicit installer before first boot.
-    encrypt = (
-        'tpm2' if value['hardware']['boot'].get('tpm', 'required') == 'required' else 'key-file'
-    )
+    state_uuid = installed_initrd.state_partuuid(value['hardware']['machine_id'])
     definitions['30-var.conf'] = (
-        f'[Partition]\nType=var\nLabel=var\nFormat=ext4\nEncrypt={encrypt}\n'
+        f'[Partition]\nType=var\nLabel=var\nUUID={state_uuid}\nFormat=ext4\nEncrypt=key-file\n'
         f'SizeMinBytes={storage["state_mib"]}M\nSizeMaxBytes={storage["state_mib"]}M\n'
         'GrowFileSystem=yes\nPaddingWeight=1000\n'
     )
@@ -1380,6 +1463,39 @@ def verify_efi_entries(image: str, certificate: Path, boot: dict, copied_uki: Pa
         )
 
 
+UKI_PCR_INDEX = 11
+
+
+def measured_policy_digest(uki: Path) -> str:
+    """Calculate the initrd policy from the admitted UKI sections with systemd-measure."""
+    with tempfile.TemporaryDirectory() as directory, uki.open('rb') as stream:
+        args = [
+            '/usr/lib/systemd/systemd-measure',
+            'calculate',
+            '--phase=enter-initrd',
+            '--bank=sha256',
+            '--json=short',
+        ]
+        for name, offset, size in measured_boot.measured_layout(stream):
+            section = Path(directory) / name[1:].decode('ascii')
+            stream.seek(offset)
+            with section.open('xb') as output:
+                remaining = size
+                while remaining:
+                    chunk = stream.read(min(remaining, 1024 * 1024))
+                    require(chunk, 'Truncated measured UKI section.')
+                    output.write(chunk)
+                    remaining -= len(chunk)
+            args.append(f'--{section.name}={section}')
+        result = json.loads(subprocess.check_output(args, timeout=120))
+    (entry,) = result['sha256']
+    require(
+        entry['pcr'] == UKI_PCR_INDEX and entry['phase'] == 'enter-initrd',
+        'Unexpected UKI measurement.',
+    )
+    return measured_boot.policy_digest(bytes.fromhex(entry['hash']))
+
+
 def update_payload(destination: Path, identity: dict, output: Path) -> dict:
     """Copy the checked steady-update partition artifacts into the release directory."""
     return _payload(destination, identity, output, recovery=False)
@@ -1487,6 +1603,12 @@ def _payload(destination: Path, identity: dict, output: Path, *, recovery: bool)
             (destination / 'mkosi.extra/usr/share/lanrith/installed.json').read_bytes()
         ).get('image_contract'),
     )
+    policy = json.loads((destination / 'mkosi.extra/usr/share/lanrith/installed.json').read_bytes())
+    if not recovery and policy.get('tpm_policy'):
+        observation = measured_boot.verify(
+            output / selected['uki'], policy['tpm_policy'], calculate=measured_policy_digest
+        )
+        require(observation['signatures'] == 1, 'The UKI authorizes additional TPM unlock phases.')
     with disks[0].open('rb') as raw:
         for artifact in manifest['artifacts']:
             if artifact['role'] not in GUIDS:
@@ -1512,6 +1634,31 @@ def _payload(destination: Path, identity: dict, output: Path, *, recovery: bool)
     return manifest
 
 
+def _provisioning_disk(destination: Path, disk_name: str, target: Path) -> None:
+    """Build a separately signed USB boot image around the external installer."""
+    with tempfile.TemporaryDirectory(prefix='provisioner.', dir=destination) as tmp:
+        workspace = Path(tmp)
+        for source in destination.glob('mkosi.*'):
+            if source.is_dir():
+                shutil.copytree(source, workspace / source.name, symlinks=True)
+            else:
+                shutil.copy2(source, workspace / source.name)
+        overlay = workspace / 'mkosi.images/initrd/mkosi.extra'
+        shutil.rmtree(overlay)
+        shutil.copytree(destination / 'provisioning.extra', overlay, symlinks=True)
+        config = workspace / 'mkosi.conf'
+        config.write_text(
+            config.read_text()
+            .replace(
+                f'OutputDirectory={destination / "output"}',
+                f'OutputDirectory={workspace / "output"}',
+            )
+            .replace('SignExpectedPcr=yes', 'SignExpectedPcr=no')
+        )
+        run(workspace)
+        shutil.move(workspace / 'output' / disk_name, target)
+
+
 def factory_payload(
     destination: Path, identity: dict, update: Path, output: Path, *, consume: bool = False
 ) -> dict:
@@ -1525,6 +1672,9 @@ def factory_payload(
     output.mkdir(mode=0o700)
     value = release.document(release.read(update / 'release.json', 65536))
     files = {item['role']: item['name'] for item in value['artifacts']}
+    disk_name = f'{identity["image_id"]}_{identity["deployment_sequence"]}.raw'
+    installer_name = 'provisioning.raw'
+    _provisioning_disk(destination, disk_name, output / installer_name)
     for role, name in files.items():
         source = (
             destination
@@ -1551,6 +1701,7 @@ def factory_payload(
         require(source.is_file() and not source.is_symlink(), 'Factory artifact is missing.')
         (shutil.move if consume else shutil.copyfile)(source, output / name)
         files[role] = name
+    files['provisioner'] = installer_name
     value = release.unsigned_manifest(
         output,
         identity=release.ManifestIdentity(

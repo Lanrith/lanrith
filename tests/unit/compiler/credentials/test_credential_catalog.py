@@ -7,7 +7,6 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 from unittest import mock
 
 from lanrith.build import assembly as build
@@ -16,12 +15,9 @@ from lanrith.compiler.credentials import credential_config
 from lanrith.contracts.credentials import credential_values
 from lanrith.contracts.release.release import ReleaseError
 from lanrith.contracts.snmp import credentials as snmp_credentials
-from lanrith.runtime.logs import logs_runtime
-from lanrith.runtime.policy import policy_runtime
-from lanrith.runtime.radius import radius_runtime
-from lanrith.runtime.routing import routing_runtime
 from tests.support.credentials.catalog import declaration
 from tests.support.network.intent import minimal
+from tests.support.policy import profile_fixture
 
 
 class CredentialCatalogTests(unittest.TestCase):
@@ -125,15 +121,15 @@ class CredentialCatalogTests(unittest.TestCase):
             build.assembly(minimal(), base, root / 'work', version='0.1.0', sequence=12)
             tree = root / 'work/mkosi.extra/usr/lib/lanrith'
 
-            self.assertTrue((tree / 'lanrith/contracts/credentials/credential_values.py').is_file())
-            self.assertTrue((tree / 'lanrith/runtime/credentials/credential_store.py').is_file())
-            self.assertTrue((tree / 'lanrith/contracts/snmp/credentials.py').is_file())
+            self.assertFalse((tree / 'lanrith/contracts/credentials/credential_values.py').exists())
+            self.assertFalse((tree / 'lanrith/runtime/credentials/credential_store.py').exists())
+            self.assertFalse((tree / 'lanrith/contracts/snmp/credentials.py').exists())
             for name in (
                 'lanrith/runtime/snmp/service.py',
                 'lanrith/runtime/credentials/activation.py',
                 'lanrith/runtime/network/systemd_service.py',
             ):
-                self.assertTrue((tree / name).is_file())
+                self.assertFalse((tree / name).exists())
             self.assertFalse((tree / 'lanrith/compiler/credentials/credential_config.py').exists())
 
     def test_runtime_catalog_refuses_extra_commands_units_and_format_parameters(self) -> None:
@@ -240,29 +236,8 @@ class CredentialCatalogTests(unittest.TestCase):
         """Match password and RADIUS validation to the formats their runtime readers accept."""
         for kind, consumer, inputs in (
             (
-                'log-password',
-                lambda: logs_runtime.credential('reference'),
-                (
-                    b'valid-value\n',
-                    b'bad\nvalue',
-                    b'bad\x00value',
-                    b'A' * 4096 + b'\n',
-                    b'A' * 4097,
-                ),
-            ),
-            (
-                'radius-secret',
-                lambda: radius_runtime.credential('reference'),
-                (
-                    b'A' * 32,
-                    b'A' * 31,
-                    b'A' * 256 + b'\n',
-                    b'{"shared_secret":"' + b'A' * 32 + b'"}',
-                ),
-            ),
-            (
                 'directory-password',
-                lambda: policy_runtime.credential({'directory': {'credential_name': 'reference'}}),
+                lambda: profile_fixture.credential({'directory': {'credential_name': 'reference'}}),
                 (b'valid-value\n', b'\x00', b'\xff', b'A' * 4096 + b'\n', b'A' * 4097),
             ),
         ):
@@ -271,13 +246,7 @@ class CredentialCatalogTests(unittest.TestCase):
                 with (
                     self.subTest(kind=kind, raw=raw),
                     mock.patch.dict(os.environ, CREDENTIALS_DIRECTORY='/unused'),
-                    mock.patch.object(logs_runtime, 'read', return_value=raw),
-                    mock.patch.object(logs_runtime, 'read_credential', return_value=raw),
-                    mock.patch.object(
-                        logs_runtime.pwd, 'getpwnam', return_value=SimpleNamespace(pw_uid=997)
-                    ),
-                    mock.patch.object(radius_runtime, 'read', return_value=raw),
-                    mock.patch.object(policy_runtime, 'read', return_value=raw),
+                    mock.patch.object(profile_fixture, 'read', return_value=raw),
                 ):
                     try:
                         expected = credential_values.validate(item, raw)
@@ -312,34 +281,6 @@ class CredentialCatalogTests(unittest.TestCase):
 
         with self.assertRaises(credential_values.CredentialValueError):
             credential_values.validate(item, raw)
-
-    @unittest.skipUnless(
-        os.geteuid() == 0, 'The native routing reader requires actual root-owned metadata.'
-    )
-    def test_bgp_grammar_agrees_with_native_materialization(self) -> None:
-        """Materialize BGP credentials using the grammar accepted by the native service."""
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            source, target = root / 'reference', root / 'frr.conf'
-            manifest = {
-                'schema': 1,
-                'template': 'neighbor PEER password @LANRITH_BGP_0@\n',
-                'credentials': {'@LANRITH_BGP_0@': 'reference'},
-            }
-            item = {'format': 'bgp-token', 'parameters': {}}
-            for raw in (b'A', b'A' * 80 + b'\n', b'A' * 81, b'good\nrouter bgp 1', b'\xff'):
-                source.write_bytes(raw)
-                source.chmod(0o600)
-                with self.subTest(raw=raw):
-                    try:
-                        expected = credential_values.validate(item, raw)
-                    except ValueError:
-                        with self.assertRaises(ValueError):
-                            routing_runtime.materialize(manifest, root, target)
-                    else:
-                        routing_runtime.materialize(manifest, root, target)
-
-                        self.assertIn(expected, target.read_bytes())
 
 
 if __name__ == '__main__':

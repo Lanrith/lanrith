@@ -1,15 +1,17 @@
 [Unit]
 Description=Own the isolated router service namespace and its attachments
+Requires=systemd-networkd.service nftables.service
+BindsTo=nftables.service
 After=systemd-networkd.service nftables.service
 Before=vpp.service lanrith-vpp-service-attachment.service lanrith-network-base.service
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-RuntimeDirectory=lanrith-service-namespace
+RuntimeDirectory=lanrith-vpp-services
 RuntimeDirectoryMode=0700
 RuntimeDirectoryPreserve=yes
 TimeoutStartSec=60
 TimeoutStopSec=20
-ExecStart=/usr/lib/lanrith/initialize-service-namespace
-ExecStopPost=/usr/lib/lanrith/remove-service-namespace
+ExecStart=/usr/bin/python3 /usr/lib/lanrith/lanrith/service_runtime.py vpp start
+ExecStopPost=/usr/bin/python3 /usr/lib/lanrith/lanrith/service_runtime.py vpp stop

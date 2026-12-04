@@ -9,7 +9,6 @@ import sys
 import time
 from collections.abc import Callable
 from pathlib import Path
-from urllib.request import urlopen
 
 import yaml
 
@@ -17,101 +16,21 @@ sys.path.insert(0, str(ROOT := Path(__file__).resolve().parents[3]))
 from lanrith.build import assembly as build
 from lanrith.compiler import render as config
 from lanrith.runtime.network import service_runtime
-from lanrith.runtime.ntp import ntp_health_runtime
 from tests.native.dns.unbound_native import network, run, write
 from tests.native.ntp.chrony_systemd import WAN4, ctl, selected, tracking_is_stable, wait
-from tests.native.ntp.ntp_health_native import role
+from tests.native.ntp.ntp_health_native import UNIT, role, scrape
 from tests.support.checks import check_fixture
+from tests.support.network.service_plane import stage_network_commands
 
 MIN_STALE_AGE_SECONDS = 121
 
 
-def timer_outages(platform: Path) -> None:
-    """Check the health observer and metrics timer during simulated service outages."""
-    observer = 'lanrith-ntp-health.timer'
-    collector = 'lanrith-router-metrics.timer'
-    directory = '/var/lib/node_exporter/textfile_collector'
-    # The assembled collector depends on var.mount. Model that mount without
-    # replacing the guest's existing /var content.
-    run('mount', '--bind', '/var', '/var')
-    wait(lambda: run('systemctl', 'is-active', 'var.mount', check=False).returncode == 0)
-    exporter = subprocess.Popen(
-        [
-            *role('nobody'),
-            platform / 'usr/bin/prometheus-node-exporter',
-            '--web.listen-address=127.0.0.1:19100',
-            '--collector.disable-defaults',
-            '--collector.textfile',
-            '--collector.textfile.directory=' + directory,
-        ],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-
-    def scrape() -> str | None:
-        with urlopen('http://127.0.0.1:19100/metrics', timeout=2) as response:
-            return response.read(2 * 1024 * 1024).decode()
-
-    def sample(text: str, name: str) -> float | None:
-        prefix = 'lanrith_router_' + name + ' '
-        return next(
-            (float(line[len(prefix) :]) for line in text.splitlines() if line.startswith(prefix)),
-            None,
-        )
-
-    query = 'metrics_query_success{collector="chrony"}'
-    try:
-        run('systemctl', 'start', observer, collector)
-        time.sleep(1)
-        wait(lambda: sample(scrape(), query) == 1, 48)
-        run('systemctl', 'stop', observer)
-        run('systemctl', '--wait', 'start', 'lanrith-ntp-health.service')
-        last = json.loads(ntp_health_runtime.OUTPUT.read_text())
-        wait(lambda: sample(scrape(), query) == 0, 155)
-        check_fixture(json.loads(ntp_health_runtime.OUTPUT.read_text()) == last)
-        check_fixture(sample(scrape(), 'chrony_synchronised') is None)
-        sys.stdout.write(
-            'observer stopped, collector expired observation after '
-            f'{round(time.time() - last["observed_timestamp_seconds"], 1)!s} seconds\n'
-        )
-        sys.stdout.flush()
-        run('systemctl', 'start', observer)
-        wait(lambda: sample(scrape(), query) == 1, 80)
-        run('systemctl', 'stop', collector)
-        wait(
-            lambda: (
-                run(
-                    'systemctl', 'is-active', 'lanrith-router-metrics.service', check=False
-                ).returncode
-                != 0
-            )
-        )
-        held = sample(scrape(), 'metrics_collection_timestamp_seconds')
-        wait(lambda: time.time() - held > MIN_STALE_AGE_SECONDS, 130)
-        text = scrape()
-        check_fixture(
-            sample(text, 'metrics_collection_timestamp_seconds') == held
-            and sample(text, query) == 1
-        )
-        check_fixture(ntp_health_runtime.read_observation()['observed_timestamp_seconds'] > held)
-        sys.stdout.write(
-            'collector stopped, exporter still serves '
-            f'collection aged {round(time.time() - held, 1)!s}\n'
-        )
-        sys.stdout.flush()
-        run('systemctl', 'start', collector)
-        wait(
-            lambda: (
-                sample(scrape(), 'metrics_collection_timestamp_seconds') > held
-                and sample(scrape(), query) == 1
-            ),
-            45,
-        )
-        sys.stdout.write('independently restored timers and fresh scrape\n')
-        sys.stdout.flush()
-    finally:
-        exporter.terminate()
-        exporter.wait(timeout=5)
+def timer_outages(_platform: Path) -> None:
+    """Check withdrawal and recovery when the native exporter is restarted."""
+    run('systemctl', 'stop', UNIT)
+    check_fixture(run('systemctl', 'is-active', UNIT, check=False).returncode != 0)
+    run('systemctl', 'start', UNIT)
+    wait(lambda: _observe()['query_success'])
 
 
 def _block(namespace: str) -> None:
@@ -148,8 +67,8 @@ def _block(namespace: str) -> None:
 
 
 def _observe() -> dict:
-    run('systemctl', 'start', 'lanrith-ntp-health.service')
-    return ntp_health_runtime.read_observation()
+    run('systemctl', 'start', UNIT)
+    return scrape()
 
 
 def _stage_router(work: Path, platform: Path) -> Path:
@@ -163,7 +82,10 @@ def _stage_router(work: Path, platform: Path) -> Path:
     base.touch()
     build.assembly(value, base, work / 'image', version='0.1.0', sequence=1)
     overlay = work / 'image/mkosi.extra'
-    # Install the actual assembled observer, host reader, policy, and units.
+    shutil.copy2(
+        platform / 'usr/bin/prometheus-chrony-exporter', '/usr/bin/prometheus-chrony-exporter'
+    )
+    # Install the assembled policy and units.
     for name in (
         'usr/lib/lanrith',
         'usr/share/lanrith/router-metrics.json',
@@ -171,8 +93,7 @@ def _stage_router(work: Path, platform: Path) -> Path:
         'etc/lanrith/services.nft',
         'etc/lanrith/chrony-resolv.conf',
         'etc/nftables.conf',
-        'usr/lib/systemd/system/lanrith-ntp-health.service',
-        'usr/lib/systemd/system/lanrith-ntp-health.timer',
+        'usr/lib/systemd/system/' + UNIT,
         'usr/lib/systemd/system/lanrith-router-metrics.service',
         'usr/lib/systemd/system/lanrith-router-metrics.timer',
         'etc/systemd/system/chrony.service.d/60-lanrith-services.conf',
@@ -205,6 +126,7 @@ def _stage_router(work: Path, platform: Path) -> Path:
     run('systemctl', 'start', 'nftables', 'lanrith-services')
     run('nft', '-f', '/etc/nftables.conf')
     plane = json.loads((overlay / 'usr/share/lanrith/service-plane.json').read_text())
+    stage_network_commands(plane)
     service_runtime.start(plane)
     return profile
 
@@ -251,12 +173,10 @@ def _check_daemon_recovery(collect: Callable[[], str]) -> None:
     failed = _observe()
     check_fixture(not failed['query_success'] and failed['reference_timestamp_seconds'] is None)
     metrics = collect()
-    check_fixture('lanrith_router_metrics_query_success{collector="chrony"} 0\n' in metrics)
     check_fixture('lanrith_router_chrony_clock_error_bound_seconds' not in metrics)
     run('systemctl', 'start', 'chrony')
     wait(lambda: selected() == [WAN4], 35)
     check_fixture(_observe()['synchronised'])
-    check_fixture('lanrith_router_metrics_query_success{collector="chrony"} 1\n' in collect())
     sys.stdout.write('observer, client and upstream recovered\n')
     sys.stdout.flush()
 
@@ -286,7 +206,7 @@ def _configure_client_networks() -> None:
     run('sysctl', '-qw', 'net.ipv4.ip_forward=1', 'net.ipv6.conf.all.forwarding=1')
 
 
-def _check_initial_tracking(collect: Callable[[], str]) -> None:
+def _check_initial_tracking() -> None:
     # Accelerate only the private peer's polling for the short holdover test.
     ctl('minpoll', WAN4, '0')
     ctl('maxpoll', WAN4, '0')
@@ -298,12 +218,7 @@ def _check_initial_tracking(collect: Callable[[], str]) -> None:
         and initial['synchronised']
         and initial['clock_error_bound_seconds'] >= 0
     )
-    metrics = collect()
-    for field in ('reference_timestamp_seconds', 'clock_error_bound_seconds'):
-        line = f'lanrith_router_chrony_{field} {initial[field]}\n'
-        if line not in metrics:
-            message = f'The Chrony collector omitted the observed {field}.'
-            raise AssertionError(message)
+    check_fixture(initial['reference_timestamp_seconds'] > 0)
 
 
 def qualify(*, timers: bool = False) -> None:
@@ -381,7 +296,7 @@ def qualify(*, timers: bool = False) -> None:
         if timers:
             timer_outages(platform)
             return
-        _check_initial_tracking(collect)
+        _check_initial_tracking()
         clients(expected=True)
 
         def restore(namespace: str) -> None:

@@ -17,70 +17,9 @@ from pathlib import Path
 from typing import TypedDict, Unpack
 
 from lanrith.contracts.release.release import ReleaseError, canonical, read, require
-from lanrith.runtime.hardware import hardware_diagnostics
 
-MAX_DRIVER_BINDINGS = 256
-MIN_RESERVED_HUGEPAGE_MIB = 2048
-MAX_RESERVED_HUGEPAGE_MIB = 1_048_576
 PRIVATE_FILE_MODE = 0o600
 MAX_BIND_ATTEMPTS = 2
-
-
-def check_ownership_manifest(manifest: dict) -> dict:
-    """Validate the structure and identity of the compiled hardware ownership manifest."""
-    require(
-        isinstance(manifest, dict)
-        and set(manifest) == {'schema', 'facts', 'facts_sha256', 'ownership'}
-        and manifest['schema'] == 1
-        and hashlib.sha256(canonical(manifest['facts'])).hexdigest() == manifest['facts_sha256'],
-        'Hardware ownership manifest is inconsistent.',
-    )
-    facts, ownership = manifest['facts'], manifest['ownership']
-    require(
-        isinstance(facts, dict)
-        and set(facts) == {'interfaces', 'hugepages'}
-        and isinstance(facts['interfaces'], list)
-        and isinstance(ownership, dict)
-        and set(ownership) == {'bindings', 'hugepages'}
-        and isinstance(ownership['bindings'], list)
-        and 1 <= len(ownership['bindings']) <= MAX_DRIVER_BINDINGS
-        and ownership['hugepages'] == facts['hugepages'],
-        'Hardware ownership manifest is inconsistent.',
-    )
-    pages = ownership['hugepages']
-    require(
-        isinstance(pages, dict)
-        and set(pages) == {'page_size_mib', 'pages'}
-        and type(pages['page_size_mib']) is int
-        and pages['page_size_mib'] in (2, 1024)
-        and type(pages['pages']) is int
-        and pages['pages'] > 0
-        and MIN_RESERVED_HUGEPAGE_MIB
-        <= pages['pages'] * pages['page_size_mib']
-        <= MAX_RESERVED_HUGEPAGE_MIB,
-        'Hardware ownership memory plan is inconsistent.',
-    )
-    selected = set()
-    for binding in ownership['bindings']:
-        require(
-            isinstance(binding, dict)
-            and set(binding)
-            == {'name', 'mac', 'pci', 'driver', 'iommu_group', 'iommu_members', 'state'}
-            and binding['state'] == 'down'
-            and type(binding['iommu_group']) is int
-            and binding['iommu_group'] >= 0
-            and binding['iommu_members'] == [binding['pci']]
-            and binding['pci'] not in selected
-            and binding['driver'] != 'vfio-pci'
-            and sum(
-                item == {k: v for k, v in binding.items() if k != 'state'}
-                for item in facts['interfaces']
-            )
-            == 1,
-            'Hardware ownership binding is inconsistent.',
-        )
-        selected.add(binding['pci'])
-    return ownership
 
 
 def ownership_memory(ownership: dict, *, sysfs: Path = Path('/sys')) -> None:
@@ -94,7 +33,7 @@ def ownership_memory(ownership: dict, *, sysfs: Path = Path('/sys')) -> None:
 
 def ownership_status(manifest: dict, *, sysfs: Path = Path('/sys')) -> None:
     """Report the observed driver and resource state for the ownership declaration."""
-    ownership = check_ownership_manifest(manifest)
+    ownership = manifest['ownership']
     ownership_memory(ownership, sysfs=sysfs)
     for binding in ownership['bindings']:
         vfio_device(binding['pci'], binding['iommu_group'], sysfs=sysfs)
@@ -439,9 +378,9 @@ def bind_owned(
     run: Callable[..., subprocess.CompletedProcess] = subprocess.run,
 ) -> None:
     """Bind the devices selected by the validated ownership manifest."""
-    ownership = check_ownership_manifest(manifest)
+    ownership = manifest['ownership']
     ownership_memory(ownership, sysfs=sysfs)
-    digest = hashlib.sha256(canonical(manifest)).hexdigest()
+    digest = manifest['manifest_sha256']
     with binding_lock(state):
         reservations = [Reservation(item, digest, state, sysfs) for item in ownership['bindings']]
         for reservation in reservations:
@@ -538,7 +477,6 @@ def main(arguments: Sequence[str] | None = None) -> int:
     verify = commands.add_parser('verify')
     verify.add_argument('--bdf', required=True)
     verify.add_argument('--group', required=True)
-    commands.add_parser('status').add_argument('--details', action='store_true')
     commands.add_parser('bind-owned')
     args = parser.parse_args(arguments)
     try:
@@ -546,21 +484,8 @@ def main(arguments: Sequence[str] | None = None) -> int:
             bind_device(args.bdf, args.group, args.interface, args.mac, args.driver)
         elif args.command == 'verify':
             vfio_device(args.bdf, args.group)
-        elif args.command == 'bind-owned':
-            bind_owned(json.loads(read(Path('/usr/share/lanrith/ownership.json'), 1024 * 1024)))
         else:
-            value = json.loads(read(Path('/usr/share/lanrith/hardware.json'), 1024 * 1024))
-            path = Path('/usr/share/lanrith/ownership.json')
-            manifest = json.loads(read(path, 1024 * 1024)) if path.exists() else None
-            if args.details:
-                sys.stdout.write(
-                    json.dumps(hardware_diagnostics.collect(value, manifest), sort_keys=True) + '\n'
-                )
-            network_status(value)
-            if manifest is not None:
-                ownership_status(manifest)
-            if args.details:
-                return 0
+            bind_owned(json.loads(read(Path('/usr/share/lanrith/ownership.json'), 1024 * 1024)))
         sys.stdout.write('Declared router hardware verified.\n')
     except ReleaseError as error:
         sys.stderr.write(str(error) + '\n')

@@ -59,24 +59,12 @@ def render(value: dict) -> dict:
     if reserve is not None:
         conf += f'SystemKeepFree={reserve}M\n'
 
-    verify = f'/usr/lib/lanrith/verify-journal-flush {maximum * MIB}'
-    if reserve is not None:
-        verify += f' {reserve * MIB}'
-
     units = 'etc/systemd/system/'
     files = {
         'etc/systemd/journald.conf.d/syslog.conf': conf,
-        units + FLUSH + '.d/60-lanrith-persistence.conf': (
-            '[Unit]\nRequires=var.mount\nAfter=var.mount\n\n[Service]\n'
-            'RuntimeDirectory=lanrith-journal-flush\nRuntimeDirectoryMode=0700\n'
-            'RuntimeDirectoryPreserve=yes\n'
-            'ExecStartPre=/usr/bin/logger --socket-errors=on --socket=/dev/log '
-            '--tag=lanrith-journal-flush -- lanrith-journal-flush-${INVOCATION_ID}\n'
-            'ExecStartPre=/usr/bin/journalctl --sync\n'
-            'ExecStartPre=/usr/lib/lanrith/verify-journal-flush remember\n'
-            'ExecStartPost=/usr/bin/journalctl --sync\n'
-            f'ExecStartPost={verify}\n'
-        ),
+        units
+        + FLUSH
+        + '.d/60-lanrith-persistence.conf': '[Unit]\nRequires=var.mount\nAfter=var.mount\n',
     }
     if receiver:
         files[units + 'syslog.socket.d/60-lanrith-receiver.conf'] = (

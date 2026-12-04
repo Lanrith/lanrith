@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from lanrith.contracts.release import release
-from lanrith.runtime.factory import factory
+from lanrith.runtime.boot import device as factory
 from lanrith.runtime.recovery import recovery_slot as slot
 from lanrith.runtime.update import update
 

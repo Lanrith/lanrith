@@ -16,7 +16,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from lanrith.contracts.release import release
-from lanrith.runtime.factory import factory
+from lanrith.runtime.boot import device as boot_device
 from lanrith.runtime.recovery import (
     recovery_authority,
     recovery_backup_auth,
@@ -174,7 +174,6 @@ def create(value: dict, secret: bytearray, *, image_id: str) -> dict:
         isinstance(image_id, str) and re.fullmatch(r'[a-z][a-z0-9-]{0,47}', image_id),
         'Invalid offline backup image identity.',
     )
-    value = recovery_backup_preflight.policy(value)
     observation = recovery_backup_preflight.inspect(value)
     release.require(
         observation.get('authorized_to_write') is False
@@ -189,7 +188,7 @@ def create(value: dict, secret: bytearray, *, image_id: str) -> dict:
         isinstance(installed, dict) and installed.get('image_id') == image_id,
         'Offline backup image identity differs from the verified recovery root.',
     )
-    recovery_disk, _ = factory.verified_root('/sysroot')
+    recovery_disk, _ = boot_device.verified_root('/sysroot')
     target = recovery_inputs.canonical_disk(value['target_disk_by_id'])
     backup = recovery_inputs.canonical_disk(value['backup_disk_by_id'])
     release.require(
@@ -203,7 +202,7 @@ def create(value: dict, secret: bytearray, *, image_id: str) -> dict:
         'Offline backup disks became busy.',
     )
     state = recovery_inputs.partition(
-        target_rows, target, value['state_partuuid'], factory.VAR_GUID, label='var'
+        target_rows, target, value['state_partuuid'], boot_device.VAR_GUID, label='var'
     )
     media = recovery_inputs.partition(
         backup_rows,
@@ -246,9 +245,9 @@ def create(value: dict, secret: bytearray, *, image_id: str) -> dict:
             )
 
             def revalidate() -> None:
-                factory.secure_boot()
+                boot_device.secure_boot()
                 release.require(
-                    factory.verified_root('/sysroot')[0] == recovery_disk
+                    boot_device.verified_root('/sysroot')[0] == recovery_disk
                     and recovery_inputs.canonical_disk(value['target_disk_by_id']) == target
                     and recovery_inputs.canonical_disk(value['backup_disk_by_id']) == backup
                     and recovery_inputs.disk_snapshot(target) == (target_layout, target_rows),

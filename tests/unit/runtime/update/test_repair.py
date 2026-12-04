@@ -12,13 +12,14 @@ from unittest.mock import patch
 
 from lanrith.build import assembly as build
 from lanrith.build.boot import boot_policy
+from lanrith.build.release.fallback import signed_fallback_binding
 from lanrith.build.release.signing import sign
 from lanrith.compiler import render as config
 from lanrith.contracts.release import release
-from lanrith.runtime.boot import early_failure, tpm_migration
 from lanrith.runtime.recovery import recovery_state
 from lanrith.runtime.update import repair, update
 from tests.support.credentials.certificates import self_signed_rsa
+from tests.support.legacy import early_failure, tpm_migration
 
 
 class RepairInspectionTests(unittest.TestCase):
@@ -355,7 +356,7 @@ class RecoveryContractTests(unittest.TestCase):
 
     def test_signed_binding_records_exact_artifacts_without_authorizing_boot(self) -> None:
         """Signed binding records exact artifacts without authorizing boot."""
-        result = repair.signed_fallback_binding(self.previous, self.cert, image_id='lanrith')
+        result = signed_fallback_binding(self.previous, self.cert, image_id='lanrith')
         manifest = json.loads((self.previous / 'release.json').read_bytes())
         artifacts = {item['role']: item for item in manifest['artifacts']}
 
@@ -396,7 +397,7 @@ class RecoveryContractTests(unittest.TestCase):
         (self.previous / artifacts['root']['name']).write_bytes(b'tampered')
 
         with self.assertRaises(release.ReleaseError):
-            repair.signed_fallback_binding(self.previous, self.cert, image_id='lanrith')
+            signed_fallback_binding(self.previous, self.cert, image_id='lanrith')
 
     def test_assembly_binds_only_an_authenticated_older_release(self) -> None:
         """Assembly binds only an authenticated older release."""
@@ -432,12 +433,23 @@ class RecoveryContractTests(unittest.TestCase):
 
         self.assertEqual(
             embedded['fallback_binding']['release'],
-            repair.signed_fallback_binding(self.previous, self.cert, image_id='lanrith')[
-                'fallback'
-            ],
+            signed_fallback_binding(self.previous, self.cert, image_id='lanrith')['fallback'],
         )
         self.assertEqual(embedded['fallback_binding']['disk_by_id'], options['fallback_disk_by_id'])
         self.assertFalse(any(p.suffix in ('.yaml', '.yml') for p in initrd.rglob('*')))
+
+        unbound = self.root / 'first-install'
+        build.assembly(value, base, unbound, version='0.1.0', sequence=17)
+        for tree, bound in ((workspace, True), (unbound, False)):
+            overlay = tree / 'mkosi.extra'
+            module = overlay / 'usr/lib/lanrith/lanrith/runtime/update/steady_recovery.py'
+            entry = (overlay / 'usr/bin/lanrith-image').read_text()
+            self.assertEqual(module.is_file(), bound)
+            self.assertIn('steady_recovery' if bound else 'image_operation', entry)
+            definitions = sorted((overlay / 'usr/share/lanrith/sysupdate').glob('*.transfer'))
+            self.assertEqual(len(definitions), 4)
+            for definition in definitions:
+                self.assertIn(f'ProtectVersion={18 if bound else 17}\n', definition.read_text())
 
         self.assertFalse(early_failure.FALLBACK_AUTHENTICATION_QUALIFIED)
         cases = (

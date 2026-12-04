@@ -515,30 +515,19 @@ def render(value: dict) -> dict:
     policy = manifest(value)
     admission = value['identity']['radius']['admission']
     binding = admission.get('provider_policy', {}).get('binding_sha256')
-    references = sorted(
-        {
-            policy['proxy']['credential_name'],
-            *(client['credential_name'] for client in policy['clients']),
-        }
-    )
-    credentials = ''.join(
-        'LoadCredential=' + name + ':' + bindings.credential_path(value, name) + '\n'
-        for name in references
-    )
     allows = sorted(
         {client['address'] for client in policy['clients']}
         | {str(ip.ip_network(policy['proxy']['address']))}
     )
     unit = (
         '[Unit]\nDescription=Bounded network admission and accounting\n'
-        'Requires=lanrith-services.service lanrith-radius-runtime.service\n'
-        'After=lanrith-services.service lanrith-radius-runtime.service systemd-journald.service\n'
+        'Requires=lanrith-services.service\n'
+        'After=lanrith-services.service systemd-journald.service\n'
         'BindsTo=lanrith-services.service nftables.service\n'
         'Before=lanrith-policy-bindings.service\n\n[Service]\n'
         'NetworkNamespacePath=/run/netns/' + service_plane.NAMESPACE + '\n'
         'ExecStartPre=\n'
         'ExecStartPre=/usr/sbin/freeradius -Cx -lstdout\n'
-        'BindReadOnlyPaths=/run/lanrith-radius/radius.conf:/etc/freeradius/3.0/proxy.conf\n'
         'ReadWritePaths=/run/freeradius\nLogsDirectory=freeradius\nLogsDirectoryMode=0750\n'
         'IPAddressDeny=any\nIPAddressAllow=localhost\n'
         + ''.join('IPAddressAllow=' + prefix + '\n' for prefix in allows)
@@ -547,28 +536,10 @@ def render(value: dict) -> dict:
         'ProtectKernelTunables=yes\nProtectKernelModules=yes\nProtectKernelLogs=yes\n'
         'Restart=on-failure\nRestartSec=2s\n'
     )
-    # Mount sources must exist before systemd constructs the daemon's sandbox.
-    # A separate root helper also keeps the native fragments read-only to freerad.
-    stage = (
-        '[Unit]\nDescription=Prepare protected RADIUS configuration fragments\n'
-        'Before=freeradius.service\n\n[Service]\nType=oneshot\nUser=root\nGroup=freerad\n'
-        'ExecStart=/usr/lib/lanrith/radius-runtime stage\n'
-        + credentials
-        + 'RuntimeDirectory=lanrith-radius\nRuntimeDirectoryMode=0700\n'
-        'RuntimeDirectoryPreserve=yes\n'
-        'UMask=0077\nTimeoutStartSec=30s\nNoNewPrivileges=yes\nCapabilityBoundingSet=\n'
-        'ProtectSystem=strict\nProtectHome=yes\nPrivateTmp=yes\nPrivateDevices=yes\n'
-        'PrivateNetwork=yes\n'
-        'ProtectKernelTunables=yes\nProtectKernelModules=yes\nProtectKernelLogs=yes\n'
-        'ProtectControlGroups=yes\nRestrictAddressFamilies=AF_UNIX\nRestrictNamespaces=yes\n'
-        'RestrictRealtime=yes\nRestrictSUIDSGID=yes\nLockPersonality=yes\n'
-        'ReadWritePaths=/run/lanrith-radius\nMemoryMax=64M\nMemorySwapMax=0\nTasksMax=8\n'
-        'LimitCORE=0\n'
-    )
     return {
         'usr/share/lanrith/radius.json': canonical(policy).decode(),
         'etc/freeradius/3.0/clients.conf': (
-            '# Runtime credentials are staged through systemd credentials.\n'
+            '# Private RADIUS client definitions are installed during image assembly.\n'
         ),
         'etc/freeradius/3.0/proxy.conf': _static_proxy(),
         # The generated service is MAC admission only and rejects EAP input.
@@ -587,5 +558,4 @@ def render(value: dict) -> dict:
             'server lanrith_mab_fallback {\n    authorize {\n        reject\n    }\n}\n'
         ),
         'etc/systemd/system/freeradius.service.d/60-lanrith.conf': unit,
-        'usr/lib/systemd/system/lanrith-radius-runtime.service': stage,
     }

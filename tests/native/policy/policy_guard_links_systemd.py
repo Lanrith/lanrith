@@ -15,9 +15,11 @@ sys.path.insert(0, str(ROOT := Path(__file__).resolve().parents[3]))
 sys.path.insert(1, str(ROOT / 'tests'))
 import tests.native.policy.policy_bindings_component_native as bindings_test
 import tests.native.policy.policy_observer_component_native as base
-from lanrith.runtime.firewall import firewall_activation as firewall
+from lanrith.contracts.firewall import paths as firewall
 from lanrith.runtime.policy import policy_runtime
+from tests.native.policy.policy_enrollment_native import fixture_provision
 from tests.support.checks import check_fixture
+from tests.support.policy import profile_fixture
 
 MIN_GUARD_TIMEOUT_SECONDS = 43
 MAX_GUARD_TIMEOUT_SECONDS = 60
@@ -112,7 +114,7 @@ def _check_missing_guard_device() -> None:
     journal = base.run('journalctl', '--no-pager', '-b', '-u', device, '-o', 'cat').stdout
     if not (b'timed out' in journal.lower() and LATE.encode() in journal):
         raise AssertionError(journal)
-    check_fixture(not (elements('tp_started') or policy_runtime.ENROLLMENT.exists()))
+    check_fixture(not elements('tp_started'))
     base.run('ip', 'link', 'add', 'unlisted', 'type', 'dummy')
     base.run('udevadm', 'settle')
     check_fixture(not (active(TIMER) or active(GUARDS) or elements('tp_started')))
@@ -126,7 +128,7 @@ class LinkFixture:
     ) -> None:
         """Install the candidate and exercise guard activation with the late interface."""
         self.contract = contract
-        policy_runtime.ENROLLMENT.parent.mkdir(mode=0o700, parents=True)
+        fixture_provision(contract)
         check_fixture(Path(contract['profile_metadata']).is_file())
         # The synthetic reader submits over its authenticated socket only when
         # this test requests it. No directory refresh can renew a prior grant.
@@ -148,16 +150,13 @@ class LinkFixture:
             firewall.HARDENING,
             '/etc/nftables.conf',
             '/usr/lib/systemd/system/lanrith-firewall-floor.service',
+            '/usr/lib/systemd/system/lanrith-host-firewall.service',
             '/etc/systemd/system/systemd-networkd.service.d/60-lanrith-firewall-floor.conf',
             '/etc/systemd/system/nftables.service.d/60-lanrith-activation.conf',
         ):
             path = Path(name)
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(files[name.lstrip('/')])
-        shutil.copyfile(
-            ROOT / 'lanrith/runtime/firewall/firewall_activation.py',
-            '/usr/lib/lanrith/lanrith/firewall_activation.py',
-        )
         # The fixture owns test interface addressing. Keep the daemon running
         # with no address changes when testing its process lifetime.
         path = Path('/run/systemd/network/01-fixture.network')
@@ -185,7 +184,7 @@ class LinkFixture:
             lambda: systemctl('is-failed', GUARDS, check=False) == 'failed', seconds=20
         )
         check_fixture(not (active(NETWORKD) or active(BOOTSTRAP) or active(base.HELPER)))
-        check_fixture(not (elements('tp_started') or policy_runtime.ENROLLMENT.exists()))
+        check_fixture(not elements('tp_started'))
 
         base.run('ip', 'link', 'delete', LATE)
         base.run('udevadm', 'settle')
@@ -195,8 +194,12 @@ class LinkFixture:
         # No manual policy start is allowed between this event and readiness.
         arrive()
         wait_for_helper()
-        check_fixture(active(GUARDS) and active(BOOTSTRAP) and policy_runtime.ENROLLMENT.is_file())
-        policy_runtime.verify_guard_hooks(contract)
+        check_fixture(
+            active(GUARDS)
+            and active(BOOTSTRAP)
+            and Path('/var/lib/lanrith/policy-agent/state.json').is_file()
+        )
+        profile_fixture.verify_guard_hooks(contract)
         check_fixture(elements('tp_started') and not grants())
         sys.stdout.write(
             'PASS late signed link, failed manager, unrelated link and boot admission\n'
@@ -242,7 +245,7 @@ class LinkFixture:
         check_fixture(
             all(active(u) for u in units) and invocations() == original and installed == program()
         )
-        policy_runtime.verify_guard_hooks(self.contract)
+        profile_fixture.verify_guard_hooks(self.contract)
 
     def observed(self, stage: str, _value: dict, _files: dict) -> None:
         """Check active grants and handle the observed stage of the binding lifecycle."""
@@ -287,14 +290,14 @@ class LinkFixture:
         check_fixture(not (active(base.HELPER) or elements('tp_started')))
         arrive()
         wait_for_helper()
-        policy_runtime.verify_guard_hooks(self.contract)
+        profile_fixture.verify_guard_hooks(self.contract)
         check_fixture(elements('tp_started') and not grants())
         check_fixture(policy_runtime.cohort(self.contract) == [bindings_test.MAC])
         before = systemctl('show', '-p', 'InvocationID', '--value', GUARDS)
         base.run('ip', 'link', 'delete', LATE)
         arrive()
         wait_for_helper(previous_guard=before)
-        policy_runtime.verify_guard_hooks(self.contract)
+        profile_fixture.verify_guard_hooks(self.contract)
         check_fixture(elements('tp_started') and not grants())
         sys.stdout.write(
             'PASS both settled and rapid device replacement restore coverage without replay\n'

@@ -9,18 +9,22 @@ accepted boot entry remains a fallback until the candidate is accepted.
 Each device also needs a permanent `hardware.machine_id`, generated once in its
 private configuration. Preserve the installed ID when migrating an existing
 router. The signed root and initrd use the same ID, and repartitioning uses it
-as its seed. systemd binds automatic `/var` discovery to this identity; never
-derive it from a release, rotating key, hostname or changing network settings.
-See [systemd's partition discovery rules](https://github.com/systemd/systemd/blob/main/man/systemd-gpt-auto-generator.xml).
+as its seed. The builder derives the encrypted state partition’s GPT UUID from
+this ID. The installed initrd’s udev rule matches the UUID, the provisioned
+size and the configured disk by-id when present. Its crypttab entry opens the
+matching partition as `var`.
 
-Fresh TPM state enrollment binds to direct PCRs 7 and 15 and signed PCR 11.
-The verified initrd unlocks state and closes the PCR 15 window before switching
-root. Boot health checks the enrollment and current-boot unlock observation.
-Keep the offline recovery key before changing
-firmware or Secure Boot policy. Automatic pcrlock policy generation stays
-disabled unless a reviewed signed-image integration supplies its profile and
-`/usr/share/lanrith/enable-pcrlock-policy` marker. See the pinned
-[systemd enrollment interface](https://github.com/systemd/systemd/blob/v257/man/systemd-cryptenroll.xml).
+The v3 layout requires a fresh installation from the owner’s signed USB medium.
+Before erasing a v1 or v2 disk, export the service data you intend to keep and
+verify that you can read the export. Prepare new media when changing the image.
+Subsequent compatible v3 releases use the offline A/B updater.
+
+The USB installer enrolls direct SHA-256 PCRs 7 and 15, plus signed PCR 11 for
+the installed UKI’s `enter-initrd` phase. On installed boot, systemd-cryptsetup
+opens the existing LUKS volume and systemd-pcrextend closes PCR 15 before
+switch-root. The passphrase profile prompts through the native systemd password
+agent. Keep the offline recovery key available before changing firmware or
+Secure Boot policy.
 
 The signed manifest declares purpose, image identity, platform version,
 sequence, effective configuration/integration digest, architecture and the
@@ -65,10 +69,11 @@ restores its mount flags and reads back the accepted one-shot entry. A new
 trigger can proceed once `lanrith-image status` reports the interrupted
 operation as `failed`. An unresolved selection keeps the operation pending.
 
-The image deliberately installs no static files in `/usr/lib/sysupdate.d`.
-Invoking `systemd-sysupdate` directly is unsupported: only `lanrith-runtime`
-may generate the temporary definitions after it has authenticated the release,
-identified the mounted verified-root graph, and selected the inactive slots.
+The signed file patterns, partition roles and UKI attempt limits live in
+`/usr/share/lanrith/sysupdate/`. After verifying the release and identifying
+the inactive slot, the staging worker adds the source directory, target device,
+ESP path and protected version. It passes those definitions privately to
+`systemd-sysupdate`.
 
 Staging also requires the running slot to be the explicitly accepted persistent
 default. Accept a healthy candidate before staging another update, so its
@@ -81,14 +86,11 @@ candidate must return automatically to the previously accepted entry. Keep the
 matching factory image, public trust, recovery key and previous configuration
 offline. Exercise recovery with populated state before a production cutover.
 
-Boot health checks the declared LAN gateway prefixes and usable address flags,
-required local routes, and listeners owned by the SSH, Kea and Unbound daemons.
-A disconnected optional uplink can remain offline. When it has carrier, its
-declared static addresses and gateways must be installed. The gate sends local
-DNS queries through the host resolver and, when Chrony has a named upstream,
-through its private resolver. With BIND enabled it also checks each zone's SOA, generated service
-answers and release-managed RRsets against the running authority. Failure
-messages identify the requirement in the journal for `lanrith-health.service`.
+Boot promotion reads the native status of every required unit in the signed
+health plan and verifies the current boot, slot and storage evidence. Use
+`systemctl --failed` and `journalctl -u lanrith-health.service -b` to diagnose
+a failed attempt. Interface, listener, DNS answer and lease checks run during
+image qualification.
 
 Run `lanrith-status` to read the latest whole-boot health check. Its `health`
 object reports `passed` or `failed` for a completed check within 60 seconds
@@ -158,18 +160,17 @@ a readable root. A deployment requiring confidentiality after loss of that
 media needs separate provisioning or a device-bound design qualified for
 replacement and fallback.
 
-The image stores its selected credentials under
-`/usr/lib/lanrith/credentials/`, in root-owned private directories and files.
-Services receive only their declared values through systemd `LoadCredential`;
-SNMP reads its private image configuration while retaining its engine identity
-and boot counter in encrypted persistent state. Owner YAML and controller source
-paths are not runtime inputs.
+Private assembly writes the FRR and FreeRADIUS configurations and BIND's TSIG
+include. Alloy receives its password through systemd. The directory reader
+reads its private image configuration, and SNMP opens its image credential
+while retaining its engine identity and boot counter on encrypted state.
+Assembly rejects a missing or malformed active input before signing.
 
-First boot checks each integration's inputs before starting its daemon or
-preparation helper. A missing log password blocks Alloy. FRR can still start
-with valid routing credentials. Candidate acceptance verifies the complete
-bound catalog and every required extension. Offline recovery-key verification
-remains a separate installation step.
+An installed image has no credential provisioning socket or stage/commit
+command. Supply each reference to the private builder. For an extension,
+replace calls to the former provisioning tools with its declared
+`LoadCredential=` binding. Keep the predecessor's credentials available at the
+peer while that slot remains an authorized fallback.
 
 Rotate credentials by building a new image. Each slot retains its own
 credentials. Before cutover, generate a plan from the mounted, verified roots.
@@ -362,24 +363,18 @@ matching case. An empty or mismatched answer displays the prompt again; after
 three failed attempts installation stops. Type `CANCEL` to stop immediately.
 No disk write occurs until the exact confirmation and final disk checks pass.
 
-First-boot recovery-key enrollment also offers both consoles. Press Enter on
-the console where you will record the key. Recovery keys and encryption
-passphrases use only that console and are never copied to the other screen or
-the journal. Disable recording on the chosen console before continuing. Record
-the displayed key offline, then enter that copy at the hidden prompt. Reboot
-and enter the same copy if enrollment stops. The first boot of an upgraded
-installation asks for its existing copy. If that copy is lost and the console
-offers replacement, type `REPLACE`. Keep the new copy for any retry. The old
-slot is retired only after the new copy unlocks its own slot. A bound TPM
-migration requires the existing copy and cannot replace it.
+Keep console recording disabled while entering secrets. The USB installer
+displays a unique offline recovery key on the selected console. Record it
+offline and retype it at the hidden prompt. The installer checks that copy
+against its own keyslot before retiring the temporary TPM-profile password and
+powering off. On passphrase profiles it also asks you to choose the passphrase
+for ordinary boot. Remove the USB before starting the installed disk.
 
-Slot and encrypted state provisioning must finish before the initrd switches
-to the installed root. A candidate failure attempts authenticated fallback;
-if that cannot pass, the initrd holds for serial or independent media recovery.
-See [boot recovery](recovery.md) for build inputs, slot selection and offline
-backup and restore. Disk checks bind GPT identities to kernel partition numbers,
-capacity and in-use state; cached udev partition properties do not select the
-state volume or update slots.
+The signed factory manifest identifies two disk images. The media writer
+boots the provisioner on USB. Its installer copies the separate installed
+disk image to the confirmed target. Installed boot requires the existing state
+partition and holds on failure. A counted candidate may reboot to its signed
+predecessor when the EFI selection and predecessor UKI match. [Boot recovery](recovery.md)
 
 Create a USB installer from the owner's authenticated factory release directory:
 

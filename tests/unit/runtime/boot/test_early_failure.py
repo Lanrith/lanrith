@@ -2,8 +2,6 @@
 
 import copy
 import hashlib
-import io
-import json
 import signal
 import stat
 import tempfile
@@ -12,13 +10,13 @@ import traceback
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from typing import ClassVar, Never
+from typing import ClassVar
 from unittest.mock import patch
 
 from lanrith.contracts.release import release
-from lanrith.runtime.boot import early_failure, early_unlock, measured_boot, tpm_migration
-from lanrith.runtime.factory import factory
+from lanrith.runtime.boot import measured_boot
 from lanrith.runtime.update import repair, update
+from tests.support.legacy import early_failure, early_unlock, factory, tpm_migration
 
 FINAL_INSPECTION = 4
 
@@ -919,17 +917,6 @@ class FailureFallbackTests(unittest.TestCase):
                 early_failure.inspect_bound_fallback(value)
             command.assert_not_called()
 
-    def test_factory_failure_uses_only_initrd_identity(self) -> None:
-        """Factory failure uses only initrd identity."""
-        payload = json.dumps(self.identity).encode()
-        with (
-            patch.object(factory, 'read', return_value=payload) as read,
-            patch.object(factory, 'bounded_fallback') as failed,
-        ):
-            self.assertEqual(factory.main(['failed']), 0)
-        read.assert_called_once_with(Path('/usr/share/lanrith/initrd-failure.json'), 65536)
-        failed.assert_called_once_with(self.identity)
-
     def test_unsafe_runtime_directory_cannot_reserve_a_verification_attempt(self) -> None:
         """Unsafe runtime directory cannot reserve a verification attempt."""
         with tempfile.TemporaryDirectory() as tmp:
@@ -970,101 +957,6 @@ class FailureFallbackTests(unittest.TestCase):
         ):
             factory.bounded_fallback(self.identity)
         failed.assert_not_called()
-
-    def test_emergency_holds_when_unqualified_fallback_is_denied(self) -> None:
-        """Emergency holds when unqualified fallback is denied."""
-        payload = json.dumps(self.identity).encode()
-
-        with (
-            patch.object(factory.os, 'geteuid', return_value=0),
-            patch.object(Path, 'is_file', return_value=True),
-            patch.object(factory, 'read', return_value=payload),
-            patch.object(
-                early_failure, 'failed_boot', side_effect=release.ReleaseError('denied')
-            ) as failed,
-            patch('time.sleep', side_effect=RuntimeError('stop test')),
-            patch('sys.stdout', new_callable=io.StringIO) as output,
-            self.assertRaisesRegex(RuntimeError, 'stop test'),
-        ):
-            factory.main(['emergency'])
-        failed.assert_not_called()
-
-        self.assertIn('no bound previous release', output.getvalue())
-        self.assertIn('holding for recovery', output.getvalue())
-
-    def test_emergency_holds_after_a_fallback_timeout(self) -> None:
-        """Hold in emergency mode when fallback selection times out."""
-        payload = json.dumps(self.identity).encode()
-
-        with (
-            patch.object(factory.os, 'geteuid', return_value=0),
-            patch.object(Path, 'is_file', return_value=True),
-            patch.object(factory, 'read', return_value=payload),
-            patch.object(
-                factory, 'bounded_fallback', side_effect=TimeoutError('synthetic timeout')
-            ) as failed,
-            patch('time.sleep', side_effect=RuntimeError('stop test')),
-            patch('sys.stdout', new_callable=io.StringIO) as output,
-            self.assertRaises(RuntimeError),
-        ):
-            factory.main(['emergency'])
-        failed.assert_called_once_with(self.identity)
-        printed = output.getvalue()
-
-        self.assertIn('holding for recovery', printed)
-        self.assertNotIn('synthetic timeout', printed)
-
-    def test_emergency_diagnostic_does_not_disclose_exception_text(self) -> None:
-        """Emergency diagnostic does not disclose exception text."""
-        payload = json.dumps(self.identity).encode()
-
-        def fail_with_secret(_value: dict) -> Never:
-            msg = 'synthetic-secret-do-not-report'
-            raise release.ReleaseError(msg)
-
-        with (
-            patch.object(factory.os, 'geteuid', return_value=0),
-            patch.object(Path, 'is_file', return_value=True),
-            patch.object(factory, 'read', return_value=payload),
-            patch.object(factory, 'bounded_fallback', side_effect=fail_with_secret),
-            patch('time.sleep', side_effect=RuntimeError('stop test')),
-            patch('sys.stdout', new_callable=io.StringIO) as output,
-            self.assertRaises(RuntimeError),
-        ):
-            factory.main(['emergency'])
-
-        printed = output.getvalue()
-
-        self.assertIn('Automatic fallback diagnostic: verification', printed)
-        self.assertNotIn('synthetic-secret-do-not-report', printed)
-
-    def test_first_install_and_unqualified_bindings_explain_both_failure_paths(self) -> None:
-        """Explain both failure paths for a first installation and an unqualified binding."""
-        for value, reason in (
-            (self.identity, 'no bound previous release'),
-            (self.bound_identity(), 'signed recovery policy is unqualified'),
-        ):
-            for entry in ('failed', 'emergency'):
-                with (
-                    self.subTest(entry=entry, reason=reason),
-                    patch.object(factory.os, 'geteuid', return_value=0),
-                    patch.object(factory, 'read_failure_identity', return_value=value),
-                    patch.object(Path, 'is_file', lambda path: str(path) == '/etc/initrd-release'),
-                    patch('time.sleep', side_effect=RuntimeError('fixture hold')),
-                    patch('sys.stdout', new_callable=io.StringIO) as output,
-                    patch.object(early_failure, 'command') as reboot,
-                ):
-                    if entry == 'failed':
-                        self.assertEqual(factory.main([entry]), 1)
-                    else:
-                        with self.assertRaisesRegex(RuntimeError, 'fixture hold'):
-                            factory.main([entry])
-                    text = output.getvalue()
-
-                    self.assertIn(reason, text)
-                    self.assertIn('independently signed recovery media', text)
-                    self.assertNotIn(value['uki_name'], text)
-                    reboot.assert_not_called()
 
     def assert_diagnostic_location(
         self, error: release.ReleaseError, module: str, function: str

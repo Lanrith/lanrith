@@ -11,7 +11,7 @@ from unittest.mock import Mock, patch
 from lanrith.compiler import render as config
 from lanrith.compiler import runtime_plan
 from lanrith.contracts.release.release import ReleaseError
-from lanrith.runtime.boot import boot_health
+from tests.native.boot import boot_health
 from tests.support.dns.authoritative import declaration
 from tests.support.logs.declarations import declaration as logs_declaration
 from tests.support.snmp.declarations import fixture as snmp_profile
@@ -67,10 +67,16 @@ class BootHealthTests(unittest.TestCase):
 
                 self.assertIn('kea-dhcp4-server.service', plan['units'])
 
-                scopes = json.loads(files['usr/share/lanrith/kea-listeners.json'])
+                dhcp = json.loads(files['etc/kea/kea-dhcp4.conf'])['Dhcp4']
                 interfaces = {i['name']: i for i in plan['interfaces']}
-                for name, (address, length) in scopes.items():
-                    self.assertIn(f'{address}/{length}', interfaces[name]['addresses'])
+                for scope in dhcp['subnet4']:
+                    gateway = next(
+                        o['data'] for o in scope['option-data'] if o['name'] == 'routers'
+                    )
+                    prefix = ipaddress.ip_network(scope['subnet']).prefixlen
+                    self.assertIn(
+                        f'{gateway}/{prefix}', interfaces[scope['interface']]['addresses']
+                    )
                 checks = plan['dns']
 
                 self.assertEqual(
@@ -91,7 +97,6 @@ class BootHealthTests(unittest.TestCase):
                     {
                         'lanrith-telemetry-heartbeat.timer',
                         'lanrith-router-metrics.timer',
-                        'lanrith-ntp-health.timer',
                         'lanrith-directory-health.timer',
                         'lanrith-ids-rotate.timer',
                     },

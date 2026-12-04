@@ -156,9 +156,15 @@ def document(inventory: dict, custom: dict, version: str, digest: str, stamp: st
         'router-policy-helper',
         'router-policy-collector',
     }
+    if 'prometheus-chrony-exporter' in identities:
+        required.add('chrony-exporter')
     require(required <= components.keys(), 'Custom dependency SBOM coverage is incomplete.')
     for component, report in sorted(components.items()):
-        package_name = 'prometheus-node-exporter' if component == 'node-exporter' else component
+        package_name = (
+            'prometheus-' + component
+            if component in ('node-exporter', 'chrony-exporter')
+            else component
+        )
         parent = identities.get(package_name)
         if parent is None:
             # PAM is installed as a reviewed file rather than a Debian package.

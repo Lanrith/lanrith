@@ -46,12 +46,9 @@ ignore = [
 "tests/support/radius/radius_proxy_fixture.py" = ["S324"]
 
 # Each recovery image installs only its selected state, repair, backup and firmware modules.
-# Load these seven optional feature imports when the signed policy selects them.
+# Load optional handlers only when the signed policy selects them.
 "lanrith/runtime/recovery/recovery_console.py" = ["PLC0415"]
 
-# Credential command failures expose only a fixed message, including unexpected errors.
-"lanrith/runtime/dns/dns_runtime.py" = ["BLE001"]
-"lanrith/runtime/routing/routing_runtime.py" = ["BLE001"]
 # The forked provisioning child reports a fixed failure and exits before returning to its parent.
 "lanrith/runtime/factory/factory_console.py" = ["BLE001"]
 
@@ -78,19 +75,16 @@ ignore = [
 "lanrith/runtime/boot/measured_boot.py" = ["S603"]
 
 # The DNS migration passes local key and configuration paths to nsupdate and named.
-"lanrith/runtime/dns/dns_migration.py" = ["S603"]
+"scripts/maintenance/dns_migration.py" = ["S603"]
 
 # The nft and sysctl programs and policy paths are pinned in the signed image.
-"lanrith/runtime/firewall/firewall_activation.py" = ["S603"]
 
 # ssh-keygen reads the opened key via procfs or writes a key in a private staging directory.
 "lanrith/runtime/host_access/ensure_ssh_host_key.py" = ["S603"]
 
 # Journalctl matches the current boot, generated marker and selected journal directory.
-"lanrith/runtime/journal/verify_flush.py" = ["S603"]
 
 # The SSH listener probe supplies systemd properties and journal matches as individual argv entries.
-"lanrith/runtime/host_access/verify_ssh_listeners.py" = ["S603"]
 
 # The local builder uses the resolved owner-selected controller for pull, run and
 # cleanup. Container ownership is checked before removal. OpenSSL reads the staged
@@ -133,7 +127,6 @@ ignore = [
 
 # Fixed Python probes import the staged fan controller or exercise a disposable terminal.
 # Their input paths and console descriptors are passed separately from the program text.
-"tests/unit/runtime/fancontrol/test_fancontrol.py" = ["S603"]
 "tests/unit/runtime/factory/test_factory_console.py" = ["S603"]
 
 # A fixed, isolated Python program checks the staged initrd and recovery modules.
@@ -233,7 +226,6 @@ ignore = [
 
 # Fixed interpreter programs connect to the private test socket or read a fixture file
 # after setpriv drops privileges. The socket name and file path are separate arguments.
-"tests/unit/runtime/credentials/test_credential_operation.py" = ["S603"]
 "tests/unit/runtime/credentials/test_systemd_credential.py" = ["S603"]
 
 # The current interpreter runs the tracked receiver checker on synthetic manifests.
@@ -257,21 +249,19 @@ ignore = [
 
 # The TPM probe starts the installed interpreter in isolation. Device and token identifiers are
 # argv data.
-"lanrith/runtime/boot/early_unlock.py" = ["S603"]
+"tests/support/legacy/early_unlock.py" = ["S603"]
 
 # Systemctl accepts a fixed operation and a validated unit inventory after the option
 # terminator.
-"lanrith/runtime/credentials/credential_operation.py" = ["S603"]
 
 # The log supervisor launches the image-defined Alloy command and removes its own notification
 # environment.
-"lanrith/runtime/logs/logs_runtime.py" = ["S603"]
 
 # The recovery programs pass verified device and slot identities as argv. Key material travels
 # on stdin or an inherited descriptor.
 "lanrith/runtime/recovery/firmware_recovery.py" = ["S603"]
 "lanrith/runtime/recovery/recovery_backup_device.py" = ["S603"]
-"lanrith/runtime/recovery/recovery_enrollment.py" = ["S603"]
+"tests/support/legacy/recovery_enrollment.py" = ["S603"]
 "lanrith/runtime/recovery/recovery_restore_layout.py" = ["S603"]
 "lanrith/runtime/recovery/recovery_state.py" = ["S603"]
 
@@ -314,7 +304,6 @@ ignore = [
 # identity. pathlib would normalize a link containing a "." path component.
 # Namespace setup passes interface names, namespace handles, mount paths and sysctl settings as
 # individual ip, nsenter and mount-tool arguments.
-"lanrith/runtime/network/service_namespace.py" = ["PTH115", "S603"]
 "scripts/build/compiler_identity.py" = ["PTH115"]
 
 # The signed contract pins /usr/bin/router-policy-helper. Exec retains the systemd service PID
@@ -490,11 +479,10 @@ ignore = [
 
 # State growth invokes block, LUKS and ext4 tools with the identified volume and sizes. Partition
 # edits and filesystem growth run under the disk lock.
-"lanrith/runtime/factory/grow_var.py" = ["S603"]
 
 # Metric collection passes fixed journal, nft and policy queries to a bounded process reader with
 # a deadline and output limit.
-"lanrith/runtime/metrics/router_metrics_runtime.py" = ["S603"]
+"lanrith/runtime/metrics/query.py" = ["S603"]
 
 # Namespace setup passes interface names, namespace handles, mount paths and sysctl settings as
 # individual ip, nsenter and mount-tool arguments.
@@ -502,7 +490,6 @@ ignore = [
 
 # The systemd adapter invokes unit-management and service-specific acceptance tools with separate
 # arguments and bounded timeouts.
-"lanrith/runtime/network/systemd_service.py" = ["S603"]
 
 # The translator supplies interface names, route prefixes and address families to ip and
 # conntrack. Batched route lookups use stdin.

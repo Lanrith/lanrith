@@ -136,7 +136,7 @@ def main() -> None:
                 sys.stdout.write('Media VM: installing synthetic accepted image.\n')
                 sys.stdout.flush()
                 install_factory_guest(guest)
-                boot(guest, first=True)
+                boot(guest)
                 # Attach the same synthetic medium only after boot to avoid
                 # duplicate PARTUUIDs during root discovery. QEMU enforces RO.
                 guest.control(

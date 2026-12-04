@@ -25,7 +25,7 @@ import tempfile
 import threading
 import time
 from contextlib import ExitStack, suppress
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple, TypedDict
 
@@ -237,7 +237,7 @@ def install_recovery_probe(root: Path, name: str, program: str) -> None:
     binary.write_text(program)
     binary.chmod(0o755)
 
-    unit = root / 'usr/lib/systemd/system/lanrith-factory.service'
+    unit = root / 'usr/lib/systemd/system/lanrith-recovery.service'
     original = unit.read_text()
     expected = 'ExecStart=/usr/bin/lanrith-recovery\n'
     release.require(original.count(expected) == 1, 'Synthetic recovery unit differs.')
@@ -626,7 +626,7 @@ def _fixed_error_literals(buffer: bytes) -> set[str]:
 def _contract_error_literals(buffer: bytes) -> set[str]:
     literals = set()
     for module in (
-        'lanrith/runtime/factory/factory.py',
+        'lanrith/runtime/factory/installer.py',
         'lanrith/runtime/update/update.py',
         'lanrith/runtime/update/staging.py',
         'lanrith/runtime/update/state_contract.py',
@@ -634,7 +634,8 @@ def _contract_error_literals(buffer: bytes) -> set[str]:
         'lanrith/contracts/release/release.py',
         'lanrith/build/release/signing.py',
         'lanrith/runtime/update/operations.py',
-        'lanrith/runtime/boot/early_failure.py',
+        'lanrith/runtime/update/steady_recovery.py',
+        'tests/support/legacy/early_failure.py',
         'lanrith/contracts/release/fallback.py',
         'lanrith/runtime/update/repair.py',
     ):
@@ -1039,7 +1040,7 @@ class Guest:
         """Verify that the offline recovery prompt concerns the disposable disk copy."""
         # The generated key and prompt can arrive in different serial reads. Only this
         # private fixture consumes both; diagnostics never receive captured key text.
-        prompt = b'Offline recovery key: '
+        prompt = b'Enter the recorded offline recovery key: '
         with self.console.condition:
             self.console.condition.wait_for(
                 lambda: prompt in self.console.data or self.console.closed, timeout=timeout
@@ -1342,7 +1343,7 @@ class ImageBuild:
     signing_directory: Path
 
 
-def image(inputs: ImageBuild, sequence: int) -> tuple:
+def image(inputs: ImageBuild, sequence: int, *, failed_oneshot: bool = False) -> tuple:
     """Assemble and verify the signed guest image for the selected deployment sequence."""
     assembly = inputs.workspace / ('image-' + str(sequence))
     recovery = {}
@@ -1395,6 +1396,18 @@ def image(inputs: ImageBuild, sequence: int) -> tuple:
         '[Service]\nEnvironment=SYSTEMD_LOG_TARGET=console\n'
         'StandardOutput=journal+console\nStandardError=inherit\n'
     )
+    if failed_oneshot:
+        units = assembly / 'mkosi.extra/etc/systemd/system'
+        name = 'lanrith-qualification-failed.service'
+        (units / name).write_text(
+            '[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=/usr/bin/false\n'
+        )
+        gate = units / 'lanrith-health.service.d/90-failed-qualification.conf'
+        gate.parent.mkdir(parents=True, exist_ok=True)
+        gate.write_text(f'[Unit]\nRequisite={name}\nAfter={name}\n')
+        wants = units / 'multi-user.target.wants'
+        wants.mkdir(exist_ok=True)
+        (wants / name).symlink_to('../' + name)
     build.run(assembly)
     update = inputs.workspace / ('update-' + str(sequence))
     build.update_payload(assembly, identity, update)
@@ -1418,6 +1431,7 @@ def install_factory_guest(guest: Guest) -> None:
     )
     release.require(event == 0, 'Synthetic installer entered emergency mode.')
     guest.serial.sendall(b'ERASE-AND-INSTALL /dev/disk/by-id/virtio-lanrith-qa-disk\r')
+    guest.verify_disposable_copy()
     guest.expect(rb'Installation read-back passed')
     guest.wait_shutdown()
     guest.close()
@@ -1434,7 +1448,9 @@ def factory_medium(assembly: Path, identity: dict, update: Path, work: Path, sec
         secret / 'test.crt',
         policy=release.ReleasePolicy(purpose='factory', image_id='lanrith'),
     )
-    source = output / next(item['name'] for item in manifest['artifacts'] if item['role'] == 'disk')
+    source = output / next(
+        item['name'] for item in manifest['artifacts'] if item['role'] == 'provisioner'
+    )
     target = work / 'factory-medium.raw'
     shutil.copyfile(source, target)
     before = json.loads(run('sfdisk', '--json', str(source)))['partitiontable']
@@ -1611,10 +1627,7 @@ print(json.dumps(leases, sort_keys=True, separators=(',', ':')))
 PY
 dir=/var/log/journal/$(cat /etc/machine-id)
 first_boot=$(cat /var/lib/lanrith/qualification-state/journal-boot)
-first_marker=$(cat /var/lib/lanrith/qualification-state/journal-marker)
-journalctl --directory="$dir" --quiet -n1 -o cat "_BOOT_ID=$first_boot" _TRANSPORT=syslog _UID=0 \
-  SYSLOG_IDENTIFIER=lanrith-journal-flush "MESSAGE=$first_marker" | grep -Fxq "$first_marker"
-journalctl --directory="$dir" --quiet --no-pager -t lanrith-qualification |
+journalctl --directory="$dir" --quiet --no-pager "_BOOT_ID=$first_boot" -t lanrith-qualification |
   grep -q synthetic-persistent-state
 """
 )
@@ -2071,9 +2084,178 @@ def check_state(guest: Guest, expected: bytes, message: str) -> None:
     release.require(observed == expected, message + ' Changed categories: ' + ', '.join(changed))
 
 
-def boot(
-    guest: Guest, *, manual: bool = False, first: bool = False, root_access: bool = True
-) -> None:
+def verify_unit_admission(guest: Guest) -> None:
+    """Exercise the generated boot gate against real PID 1 unit transitions."""
+    daemon = 'lanrith-qa-daemon.service'
+    oneshot = 'lanrith-qa-oneshot.service'
+    optional = 'lanrith-qa-optional.service'
+    gate = 'lanrith-qa-admission.service'
+    with tempfile.TemporaryDirectory() as directory:
+        units = Path(directory)
+        build.write_health_units(units, [daemon, oneshot])
+        definitions = {
+            gate: (units / 'lanrith-health.service').read_text(),
+            daemon: (
+                '[Service]\nType=exec\nExecStartPre=/usr/bin/test -f /run/lanrith-qa-permit\n'
+                'ExecStart=/usr/bin/sleep infinity\n'
+            ),
+            oneshot: (
+                '[Service]\nType=oneshot\nRemainAfterExit=yes\n'
+                'ExecStart=/usr/bin/test -f /run/lanrith-qa-permit\n'
+            ),
+            optional: '[Service]\nType=oneshot\nExecStart=/usr/bin/false\n',
+        }
+    setup = ''.join(
+        f'printf %s {shlex.quote(content)} > /run/systemd/system/{name}\n'
+        for name, content in definitions.items()
+    )
+    root(
+        guest,
+        'set -eu\n'
+        + setup
+        + f"""cleanup() {{
+    systemctl stop {gate} {daemon} {oneshot} {optional} || :
+    systemctl reset-failed {daemon} {oneshot} {optional} || :
+    rm -f /run/lanrith-qa-permit {' '.join('/run/systemd/system/' + name for name in definitions)}
+    systemctl daemon-reload
+}}
+trap cleanup EXIT
+systemctl daemon-reload
+refuse() {{ if systemctl start "$1"; then exit 1; fi; }}
+refuse {daemon}
+refuse {oneshot}
+refuse {gate}
+touch /run/lanrith-qa-permit
+systemctl start {daemon}
+refuse {gate}
+systemctl start {oneshot}
+refuse {optional}
+systemctl start {gate}
+systemctl kill --signal=KILL {daemon}
+for attempt in 1 2 3 4 5; do
+    systemctl is-failed --quiet {daemon} && break
+    sleep 1
+done
+systemctl is-failed --quiet {daemon}
+refuse {gate}
+systemctl start {daemon}
+systemctl start {gate}
+""",
+        timeout=90,
+    )
+
+
+def verify_boot_seed(guest: Guest) -> None:
+    """Refresh the real ESP seed, then interrupt a writer inside its private mount."""
+    root(
+        guest,
+        """set -eu
+esp=$(bootctl --print-esp-path)
+unit=systemd-boot-random-seed.service
+dir=$(mktemp -d /run/lanrith-qa-seed.XXXXXX)
+config=/run/systemd/system/$unit.d/90-qualification.conf
+cleanup() {
+    rm -f "$config"
+    systemctl daemon-reload
+    rm -rf "$dir"
+}
+trap cleanup EXIT
+readonly_esp() {
+    findmnt -n -M "$esp" -t vfat -O ro,nodev,nosuid,noexec >/dev/null
+    if touch "$esp/loader/.lanrith-qa-write" 2>/dev/null; then
+        rm "$esp/loader/.lanrith-qa-write"
+        return 1
+    fi
+}
+readonly_esp
+before=$(sha256sum "$esp/loader/random-seed")
+lanrith-runtime refresh-boot-seed
+test "$before" != "$(sha256sum "$esp/loader/random-seed")"
+readonly_esp
+
+cat >"$dir/bootctl" <<'SH'
+#!/bin/sh
+if [ "$1" = --print-esp-path ]; then exec /usr/bin/bootctl "$@"; fi
+set -eu
+findmnt -n -M "${1#--esp-path=}" -t vfat -O rw,nodev,nosuid,noexec >/dev/null
+touch "$SEED_TEST_DIR/open"
+exec sleep 60
+SH
+chmod 0755 "$dir/bootctl"
+mkdir -p "${config%/*}"
+printf '[Service]\nEnvironment=PATH=%s:/usr/sbin:/usr/bin SEED_TEST_DIR=%s\n' \\
+    "$dir" "$dir" >"$config"
+systemctl daemon-reload
+systemctl restart --no-block "$unit"
+for i in $(seq 1 100); do [ -e "$dir/open" ] && break; sleep 0.1; done
+test -e "$dir/open"
+readonly_esp
+systemctl kill --signal=KILL "$unit"
+for i in $(seq 1 100); do systemctl is-failed --quiet "$unit" && break; sleep 0.1; done
+systemctl is-failed --quiet "$unit"
+readonly_esp
+
+# Give only the service an unrelated block device in the discovery result.
+before=$(sha256sum "$esp/loader/random-seed")
+printf 'What=%s\n' "$(findmnt -n -o SOURCE -M /)" >"$dir/foreign.mount"
+fragment=/run/systemd/generator.late/${esp#/}.mount
+printf '[Service]\nBindReadOnlyPaths=%s:%s\n' "$dir/foreign.mount" "$fragment" >"$config"
+systemctl daemon-reload
+if systemctl restart "$unit"; then exit 1; fi
+test "$before" = "$(sha256sum "$esp/loader/random-seed")"
+readonly_esp
+
+cleanup
+trap - EXIT
+systemctl restart "$unit"
+readonly_esp
+""",
+        timeout=90,
+    )
+
+
+def verify_closed_unlock(guest: Guest) -> None:
+    """Check the actual mapped LUKS device and require policy denial from its TPM provider."""
+    # Keep the test on the controller and use the distribution's native TPM provider.
+    program = """import json, os, re, subprocess
+from pathlib import Path
+value = json.loads(Path('/usr/share/lanrith/installed.json').read_bytes())
+device = '/dev/disk/by-partuuid/' + value['state_partuuid']
+assert Path(device).is_block_device()
+mapped = Path('/sys/class/block') / Path('/dev/mapper/var').resolve().name / 'slaves'
+assert {p.name for p in mapped.iterdir()} == {Path(device).resolve().name}
+# PID 1 can extend PCR 15 again for the machine ID after switch-root.
+current = Path('/sys/class/tpm/tpm0/pcr-sha256/15').read_text().strip().lower()
+assert re.fullmatch('[0-9a-f]{64}', current) and current != '0' * 64
+events = ['journalctl','-b','-u','lanrith-close-unlock.service','-o','cat']
+journal = subprocess.check_output(events)
+assert b"Extended PCR index 15 with 'lanrith-state-unlock-closed-v1' (banks SHA256)" in journal
+dump = ['/usr/sbin/cryptsetup','luksDump','--dump-json-metadata',device]
+header = json.loads(subprocess.check_output(dump))
+tokens = [token for token in header['tokens'].values() if token['type'] == 'systemd-tpm2']
+assert len(tokens) == 1 and tokens[0]['tpm2-pcrs'] == [7,15]
+assert tokens[0]['tpm2_pubkey_pcrs'] == [11]
+signature = Path('/run/systemd/tpm2-pcr-signature.json')
+assert json.loads(signature.read_bytes())['sha256']
+options = f'tpm2-device=/dev/tpmrm0,tpm2-signature={signature},headless=yes,password-cache=no'
+tool = '/usr/lib/systemd/systemd-cryptsetup'
+mapping = 'lanrith-qualification-late'
+assert not Path('/dev/mapper',mapping).exists()
+attempt = subprocess.run(
+    [tool,'attach',mapping,device,'-',options], stdin=subprocess.DEVNULL,
+    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=45, check=False,
+    env={**os.environ,'SYSTEMD_LOG_LEVEL':'debug','SYSTEMD_LOG_TARGET':'console','LC_ALL':'C'},
+)
+if attempt.returncode == 0:
+    subprocess.run([tool,'detach',mapping],check=True)
+    raise ValueError('The TPM opened the state volume after switch-root.')
+# v257 rejects the unsigned late phase before checking the direct PCR policy.
+assert b"Couldn't find signature for this PCR bank, PCR index and public key" in attempt.stdout
+"""
+    root(guest, 'python3 -I -c ' + shlex.quote(program), timeout=60)
+
+
+def boot(guest: Guest, *, manual: bool = False, root_access: bool = True) -> None:
     """Boot the guest and check its reported acceptance and health."""
     guest.start()
 
@@ -2085,43 +2267,13 @@ def boot(
         guest.serial.sendall(answer.encode() + b'\r')
 
     if manual:
-        if first:
-            expect(rb'Press Enter on this console to set the state encryption passphrase: ', '')
-            expect(rb'State encryption passphrase .*: ', guest.state_passphrase)
-            expect(rb'Repeat state encryption passphrase: ', guest.state_passphrase)
-        else:
-            expect(
-                rb'(?:Please enter passphrase|Please enter password|Password:).*',
-                guest.state_passphrase,
-            )
-    if first:
-        if manual:
-            # The generator may ask for the initial state passphrase before real-root enrollment.
-            for _ in range(8):
-                event = guest.expect_any(
-                    [
-                        rb'Press Enter on this console to record the offline recovery key: ',
-                        rb'Please enter (?:current )?(?:passphrase|password)[^\r\n]*: ?',
-                        rb'(?:You are in|Entering) emergency mode',
-                    ]
-                )
-                release.require(
-                    event != EMERGENCY_EVENT,
-                    'Installed initrd entered emergency mode: ' + guest.last_diagnostic,
-                )
-                if event == 0:
-                    guest.serial.sendall(b'\r')
-                    break
-                guest.serial.sendall(guest.state_passphrase.encode() + b'\r')
-            else:
-                msg = 'Manual state boot repeated too many unlock prompts.'
-                raise release.ReleaseError(msg)
-        else:
-            expect(rb'Press Enter on this console to record the offline recovery key: ', '')
-        guest.verify_disposable_copy()
-        if manual:
-            expect(rb'Current state passphrase: ', guest.state_passphrase)
+        expect(
+            rb'(?:Please enter passphrase|Please enter password|Password:).*',
+            guest.state_passphrase,
+        )
     guest.ready(root_access=root_access)
+    if root_access and not manual:
+        verify_closed_unlock(guest)
 
 
 def network_hardening() -> None:
@@ -2288,7 +2440,7 @@ def provisioning_failure(
     """Check that a post-provisioning failure keeps the guest in the initrd."""
     work.mkdir(mode=0o700)
     assembly = work / 'image'
-    build.assembly(
+    identity = build.assembly(
         value,
         base,
         assembly,
@@ -2296,37 +2448,32 @@ def provisioning_failure(
         sequence=12,
         certificate=secret / 'test.crt',
         private_key=secret / 'test.key',
-        serial_hash=secret / 'serial.hash',
+        serial_hash=secret / 'serial.hash'
+        if value['administration'].get('serial', {}).get('enabled')
+        else None,
         initrd_base=initrd,
     )
-    unit = (
-        assembly / 'mkosi.images/initrd/mkosi.extra/usr/lib/systemd/system/lanrith-factory.service'
-    )
-    with unit.open('a') as stream:
-        stream.write('ExecStartPost=/usr/bin/false\n')
+    units = assembly / 'mkosi.images/initrd/mkosi.extra/etc/systemd/system'
+    close = units / 'lanrith-close-unlock.service.d/90-inject-failure.conf'
+    close.parent.mkdir()
+    close.write_text('[Service]\nExecStart=\nExecStart=/usr/bin/false\n')
     build.run(assembly)
+    update_dir = work / 'update-12'
+    build.update_payload(assembly, identity, update_dir)
+    sign(update_dir, secret / 'test.key')
+    medium = factory_medium(assembly, identity, update_dir, work, secret)
     disk = work / 'installed.raw'
-    shutil.copyfile(assembly / 'output/lanrith_12.raw', disk)
-    with disk.open('r+b') as stream:
+    with disk.open('xb') as stream:
         stream.truncate(40 * 1024**3)
-    guest = Guest(work / 'guest', secret, disk, hardware=GuestHardware(tpm=True))
-    sys.stdout.write('Native VM: verifying a provisioning failure prevents switch-root.\n')
+    guest = Guest(work / 'guest', secret, disk, hardware=GuestHardware(tpm=True, medium=medium))
+    sys.stdout.write('Native VM: verifying a failed PCR close prevents switch-root.\n')
     sys.stdout.flush()
     try:
+        install_factory_guest(guest)
         guest.start()
-        event = guest.expect_any(
-            [
-                rb'(?:You are in|Entering) emergency mode',
-                rb'Press Enter on this console to record the offline recovery key: ',
-            ]
+        guest.expect(
+            rb'Failed to start lanrith-close-unlock|Dependency failed for .*Initrd File Systems'
         )
-        if event == 1:
-            # Measured images enroll recovery in the verified initrd before
-            # closing PCR 15. Complete that ceremony, then inject the post-start
-            # failure and prove that it still cannot switch to the root system.
-            guest.serial.sendall(b'\r')
-            guest.verify_disposable_copy()
-            guest.expect(rb'(?:You are in|Entering) emergency mode')
         # A failed target alone previously let the distribution's switch-root
         # service proceed. Observe beyond normal root startup, including sshd,
         # without authenticating or recording console payloads.
@@ -2489,6 +2636,10 @@ def _boot_factory_guest(guest: Guest, medium: Path | None, *, manual: bool) -> N
         sys.stdout.write('Native VM: confirmed the disposable installation target.\n')
         sys.stdout.flush()
         guest.serial.sendall(b'ERASE-AND-INSTALL /dev/disk/by-id/virtio-lanrith-qa-disk\r')
+        if manual:
+            guest.expect(rb'State encryption passphrase .*: ', guest.state_passphrase)
+            guest.expect(rb'Repeat state encryption passphrase: ', guest.state_passphrase)
+        guest.verify_disposable_copy()
         guest.expect(rb'Installation read-back passed')
         sys.stdout.write('Native VM: signed factory installation read-back passed.\n')
         sys.stdout.flush()
@@ -2506,7 +2657,7 @@ def _boot_factory_guest(guest: Guest, medium: Path | None, *, manual: bool) -> N
         + '\n'
     )
     sys.stdout.flush()
-    boot(guest, manual=manual, first=True)
+    boot(guest, manual=manual)
 
 
 def _check_installed_network(
@@ -2546,9 +2697,6 @@ systemctl stop kea-dhcp4-server.service
 printf synthetic-credential > /var/lib/lanrith/qualification-state/credentials
 printf synthetic-enrollment > /var/lib/lanrith/qualification-state/enrollment
 tr -d '-' < /proc/sys/kernel/random/boot_id > /var/lib/lanrith/qualification-state/journal-boot
-invocation=$(systemctl show systemd-journal-flush.service -p InvocationID --value)
-test -n "$invocation"
-echo "lanrith-journal-flush-$invocation" > /var/lib/lanrith/qualification-state/journal-marker
 chmod 0600 /var/lib/lanrith/qualification-state/*
 logger -t lanrith-qualification synthetic-persistent-state
 journalctl --sync
@@ -2597,17 +2745,8 @@ def _build_update_candidates(guest: Guest, inputs: ImageBuild) -> tuple[Path, st
     firewall_failure(guest)
     second_assembly, _, second = image(inputs, 10)
     shutil.rmtree(second_assembly)
-    # This signed candidate keeps administration reachable but cannot pass
-    # health: its additional required physical NIC does not exist in QEMU.
-    failed_value = json.loads(json.dumps(inputs.configuration))
-    failed_value['hardware']['interfaces']['absent'] = {'match': {'mac': '02:00:00:00:09:09'}}
-    failed_value['networks']['absent'] = {
-        'interface': 'absent',
-        'addresses': ['192.0.2.1/24'],
-        'ra': False,
-        'dns': False,
-    }
-    third_assembly, _, third = image(replace(inputs, configuration=failed_value), 11)
+    # The final fixture keeps SSH available and fails a required native oneshot.
+    third_assembly, _, third = image(inputs, 11, failed_oneshot=True)
     shutil.rmtree(third_assembly)
     second_path, third_path = upload(guest, second), upload(guest, third)
     guest.ssh('sudo lanrith-runtime promote ' + second_path, timeout=900)
@@ -2704,18 +2843,9 @@ def qualify(inputs: ImageBuild, *, manual: bool = False) -> dict:
     inputs.configuration['hardware']['boot']['tpm'] = 'disabled' if manual else 'required'
     assembly, identity, first = image(inputs, 9)
     disk = inputs.workspace / 'installed.raw'
-    if manual:
-        shutil.copyfile(assembly / 'output/lanrith_9.raw', disk)
-    else:
-        with disk.open('xb'):
-            pass
-    with disk.open('r+b') as stream:
+    with disk.open('xb') as stream:
         stream.truncate(40 * 1024**3)
-    medium = (
-        None
-        if manual
-        else factory_medium(assembly, identity, first, inputs.workspace, inputs.signing_directory)
-    )
+    medium = factory_medium(assembly, identity, first, inputs.workspace, inputs.signing_directory)
     guest = Guest(
         inputs.workspace / 'guest',
         inputs.signing_directory,
@@ -2724,6 +2854,9 @@ def qualify(inputs: ImageBuild, *, manual: bool = False) -> dict:
     )
     try:
         _boot_factory_guest(guest, medium, manual=manual)
+        verify_unit_admission(guest)
+        if not manual:
+            verify_boot_seed(guest)
         _check_installed_network(inputs, medium, assembly, guest)
         state = _populate_installed_state(guest)
         _check_persistent_state(state, guest)
@@ -2770,6 +2903,7 @@ def qualify(inputs: ImageBuild, *, manual: bool = False) -> dict:
             'result': 'pass',
             'interrupted_staging': fault,
             'checks': [
+                'native-seed-refresh-and-private-write-window',
                 'factory-install-readback',
                 'secure-boot',
                 'dm-verity',
@@ -2805,16 +2939,17 @@ def qualify_rootless(
     value['hardware']['boot']['tpm'] = 'required'
     value['administration']['root_access'] = 'disabled'
     value['administration']['serial'] = {'enabled': False}
-    assembly, _, _ = image(ImageBuild(value, base, initrd, work, secret), 20)
+    assembly, identity, release_dir = image(ImageBuild(value, base, initrd, work, secret), 20)
+    medium = factory_medium(assembly, identity, release_dir, work, secret)
     disk = work / 'installed.raw'
-    shutil.copyfile(assembly / 'output/lanrith_20.raw', disk)
-    with disk.open('r+b') as stream:
+    with disk.open('xb') as stream:
         stream.truncate(40 * 1024**3)
-    guest = Guest(work / 'guest', secret, disk, hardware=GuestHardware(tpm=True))
+    guest = Guest(work / 'guest', secret, disk, hardware=GuestHardware(medium=medium, tpm=True))
     try:
+        install_factory_guest(guest)
         sys.stdout.write('Native VM: booting the rootless-administration profile.\n')
         sys.stdout.flush()
-        boot(guest, first=True, root_access=False)
+        boot(guest, root_access=False)
         release.require(
             guest.ssh('id -u', user='root', agent=False, success=False).returncode != 0,
             'Rootless image accepted direct root SSH login.',

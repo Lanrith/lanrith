@@ -19,6 +19,7 @@ from lanrith.build.executables import build_tool
 from lanrith.build.recovery import recovery_build
 from lanrith.contracts.release import release
 from lanrith.runtime.recovery import recovery_backup_files
+from tests.support.recovery.backup import create as create_fixture
 from tests.vm.platform.vm import (
     Guest,
     GuestHardware,
@@ -164,20 +165,20 @@ import hashlib, json, os, re, subprocess, sys, tempfile, time
 from pathlib import Path
 
 sys.path.insert(0, '/usr/lib/lanrith')
-from lanrith.runtime.factory import factory
+from lanrith.runtime.boot import device as boot_device
 from lanrith.runtime.recovery import recovery_console
 from lanrith.contracts.release import release
 from lanrith.runtime.update import repair, update
 
 try:
     disk = Path('/dev/disk/by-id/virtio-lanrith-state-test').resolve(strict=True)
-    boot, _ = factory.verified_root('/sysroot')
+    boot, _ = boot_device.verified_root('/sysroot')
     release.require(
         str(disk) == '/dev/vdb' and str(disk) != boot, 'Synthetic target identity differs.'
     )
     layout = repair.disk_layout(str(disk))
     rows = update.geometry(str(disk))
-    matches = [r for r in rows if r['type'] == factory.VAR_GUID and r['label'] == 'var']
+    matches = [r for r in rows if r['type'] == boot_device.VAR_GUID and r['label'] == 'var']
     release.require(
         len(matches) == 1
         and matches[0]['device'] == '/dev/vdb1'
@@ -525,7 +526,7 @@ def _check_backup_integrity(
     directory = work / 'synthetic-backup-directory'
     directory.mkdir(mode=0o700)
     binding = {'image_id': 'lanrith', 'volume_uuid': state_uuid}
-    name = recovery_backup_files.create(directory, partition, recovery_key, **binding)
+    name = create_fixture(directory, partition, recovery_key, **binding)
     observation = recovery_backup_files.inspect(
         directory,
         name,

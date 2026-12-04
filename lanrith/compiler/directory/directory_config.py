@@ -2,7 +2,6 @@
 
 import ipaddress as ip
 import re
-from pathlib import PurePosixPath
 from urllib.parse import urlsplit
 
 from lanrith.compiler import intent
@@ -74,12 +73,8 @@ def validate(identity: dict) -> None:
         text(directory['base_dn'])
         text(directory['bind_dn'])
         bindings.validate_reference(directory['credential'])
-        path = PurePosixPath(text(directory['ca_file']))
         require(
-            not path.is_absolute()
-            and path.parts[0] == 'trust'
-            and '..' not in path.parts
-            and re.fullmatch(r'trust/[a-zA-Z0-9_.-]+\.pem', str(path)),
+            re.fullmatch(r'trust/[a-zA-Z0-9_.-]+\.pem', text(directory['ca_file'])),
             'CA must reference a protected trust file.',
         )
 

@@ -12,11 +12,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from lanrith.build import assembly as build
 from lanrith.build.executables import build_tool
+from lanrith.build.release.fallback import signed_fallback_binding
 from lanrith.build.release.signing import sign
 from lanrith.compiler import render as config
 from lanrith.contracts.release import release
-from lanrith.runtime.boot import early_failure
-from lanrith.runtime.update import repair, update
+from lanrith.contracts.release.fallback import validate_fallback_binding
+from lanrith.runtime.update import update
 from tests.vm.platform.vm import require_matching_base
 
 
@@ -155,10 +156,12 @@ def main() -> None:
             build.run(assembly)
             embedded = _embedded_failure_identity(assembly, cert, work)
 
-            expected = repair.signed_fallback_binding(previous, cert, image_id='lanrith')[
-                'fallback'
-            ]
-            early_failure.failure_identity(embedded)
+            expected = signed_fallback_binding(previous, cert, image_id='lanrith')['fallback']
+            validate_fallback_binding(
+                embedded['fallback_binding'],
+                image=identity['image_id'],
+                current_sequence=identity['deployment_sequence'],
+            )
             release.require(
                 embedded['fallback_binding']
                 == {
@@ -174,10 +177,6 @@ def main() -> None:
             release.verify(
                 target, cert, policy=release.ReleasePolicy(purpose='update', image_id='lanrith')
             )
-            release.require(
-                not early_failure.FALLBACK_AUTHENTICATION_QUALIFIED,
-                'Unqualified automatic fallback was unexpectedly enabled.',
-            )
             report.update(
                 result='pass',
                 checks=[
@@ -186,7 +185,6 @@ def main() -> None:
                     'generated-initrd-in-signed-uki',
                     'exact-binding-in-initrd',
                     'signed-update-release',
-                    'fallback-remains-disabled',
                 ],
             )
     finally:

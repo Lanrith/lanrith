@@ -175,19 +175,4 @@ def render(plan: dict, fixed: dict, cuts: dict, primary: str) -> dict[str, str]:
         'etc/bind/lanrith-migration.conf': '\n'.join(lines) + '\n',
         'usr/share/lanrith/dns-migration.json': canonical(plan).decode(),
         'usr/share/lanrith/dns-fixed.json': canonical(checks).decode(),
-        'etc/systemd/system/named.service.d/59-lanrith-migration.conf': (
-            '[Unit]\nRequires=lanrith-dns-migrate.service\nAfter=lanrith-dns-migrate.service\n'
-        ),
-        'usr/lib/systemd/system/lanrith-dns-migrate.service': (
-            '[Unit]\nDescription=Apply declared authoritative DNS RRset transitions\n'
-            'Requires=lanrith-dns-state.service\nAfter=lanrith-dns-state.service\n'
-            'Before=named.service\n'
-            '[Service]\nType=oneshot\nRemainAfterExit=yes\nUser=bind\nGroup=bind\nUMask=0077\n'
-            'RuntimeDirectory=lanrith-dns-migrate\nRuntimeDirectoryMode=0700\n'
-            'BindPaths=/run/lanrith-dns-migrate:/var/lib/bind\nWorkingDirectory=/var/lib/bind\n'
-            'PrivateNetwork=yes\nRestrictAddressFamilies=AF_UNIX AF_INET AF_NETLINK\n'
-            'ProtectSystem=strict\nReadWritePaths=/var/cache/bind\nProtectHome=yes\nPrivateTmp=yes\n'
-            'NoNewPrivileges=yes\nCapabilityBoundingSet=\nTimeoutStartSec=180\n'
-            'ExecStart=/usr/bin/python3 /usr/lib/lanrith/lanrith/dns_migration.py\n'
-        ),
     }

@@ -12,8 +12,8 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from lanrith.compiler.loader import Loader
+from lanrith.compiler.logs.logs import validate_manifest
 from lanrith.contracts.release.release import require, unique
-from lanrith.runtime.logs.logs_runtime import validate_manifest
 
 HTTPS_PORT = 443
 MAX_PORT = 65_535

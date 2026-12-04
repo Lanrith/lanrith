@@ -40,17 +40,17 @@ def run(
     return subprocess.run(arguments, check=True, stdin=subprocess.DEVNULL, **kwargs)
 
 
-def _package_node_exporter(work: Path, output: Path, version: str) -> Path:
-    name = 'prometheus-node-exporter'
+def _package_exporter(work: Path, output: Path, version: str, component: str) -> Path:
+    name = 'prometheus-' + component
     with tempfile.TemporaryDirectory(prefix='lanrith-package.') as temporary:
         root = Path(temporary)
         (root / 'DEBIAN').mkdir()
         (root / 'usr/bin').mkdir(parents=True)
         (root / ('usr/share/doc/' + name)).mkdir(parents=True)
-        shutil.copyfile(work / 'node_exporter', root / ('usr/bin/' + name))
+        shutil.copyfile(work / component.replace('-', '_'), root / ('usr/bin/' + name))
         (root / ('usr/bin/' + name)).chmod(0o755)
         shutil.copyfile(
-            work / 'node-exporter/LICENSE', root / ('usr/share/doc/' + name + '/copyright')
+            work / component / 'LICENSE', root / ('usr/share/doc/' + name + '/copyright')
         )
         shutil.copyfile(
             work / 'exporter-notices.txt', root / ('usr/share/doc/' + name + '/THIRD-PARTY-NOTICES')
@@ -96,35 +96,27 @@ def _upstream_reviews() -> dict:
     return reports
 
 
-def _build_node_exporter(work: Path, output: Path, scanner: str) -> dict:
-    pin = json.loads((ROOT / 'builders/node-exporter/source.json').read_text())
-    source = work / 'node-exporter'
+def _build_exporter(work: Path, output: Path, scanner: str, component: str) -> dict:
+    definition = ROOT / 'builders' / component
+    binary = component.replace('-', '_')
+    name = 'prometheus-' + component
+    pin = json.loads((definition / 'source.json').read_text())
+    source = work / component
     run('git', 'clone', '--depth', '1', '--branch', pin['tag'], pin['repository'], str(source))
     require(
         run(
             'git', '-C', str(source), 'rev-parse', 'HEAD', capture_output=True, text=True
         ).stdout.strip()
         == pin['commit'],
-        'Node exporter source tag changed.',
+        'Exporter source tag changed.',
     )
-    run(
-        'git',
-        '-C',
-        str(source),
-        'apply',
-        '--check',
-        str(ROOT / 'builders/node-exporter/dependencies.patch'),
-    )
-    run(
-        'git',
-        '-C',
-        str(source),
-        'apply',
-        str(ROOT / 'builders/node-exporter/dependencies.patch'),
-    )
+    patch = definition / 'dependencies.patch'
+    if component == 'node-exporter':
+        run('git', '-C', str(source), 'apply', '--check', str(patch))
+        run('git', '-C', str(source), 'apply', str(patch))
     shutil.copyfile(ROOT / 'scripts/build/alloy/collect_notices.py', work / 'collect_notices.py')
     shutil.copyfile(ROOT / 'lanrith/build/packages/go_download.py', work / 'go-download.py')
-    shutil.copyfile(ROOT / 'builders/node-exporter/build.sh', work / 'build-node-exporter.sh')
+    shutil.copyfile(definition / 'build.sh', work / 'build-exporter.sh')
     run(
         'docker',
         'run',
@@ -156,29 +148,29 @@ def _build_node_exporter(work: Path, output: Path, scanner: str) -> dict:
         '-v',
         str(scanner) + ':/scanner:ro',
         '-w',
-        '/work/node-exporter',
+        '/work/' + component,
         pin['builder'],
         'sh',
         '-ec',
-        'sh /work/build-node-exporter.sh; /scanner ./... > /work/exporter-source.txt; '
-        '/scanner -mode=binary /work/node_exporter > /work/exporter-binary.txt',
+        'sh /work/build-exporter.sh; /scanner ./... > /work/exporter-source.txt; '
+        f'/scanner -mode=binary /work/{binary} > /work/exporter-binary.txt',
     )
-    package = _package_node_exporter(work, output, pin['package_version'])
-    binary_sha = file_record(work / 'node_exporter')['sha256']
+    package = _package_exporter(work, output, pin['package_version'], component)
+    binary_sha = file_record(work / binary)['sha256']
     return {
         'source_commit': pin['commit'],
-        'patch_sha256': file_record(ROOT / 'builders/node-exporter/dependencies.patch')['sha256'],
+        **({'patch_sha256': file_record(patch)['sha256']} if patch.is_file() else {}),
         'package_sha256': file_record(package)['sha256'],
-        'binary_sha256': {'prometheus-node-exporter': binary_sha},
+        'binary_sha256': {name: binary_sha},
         'go_modules': {
-            'prometheus-node-exporter': go_modules(
+            name: go_modules(
                 json.loads(
                     run(
                         'go',
                         'version',
                         '-m',
                         '-json',
-                        str(work / 'node_exporter'),
+                        str(work / binary),
                         capture_output=True,
                         text=True,
                     ).stdout
@@ -325,7 +317,19 @@ def _scan_component_packages(work: Path, output: Path, scanner: str) -> dict:
             continue
         tree = work / name
         run('dpkg-deb', '--extract', str(package), str(tree))
-        binaries = [p for p in (tree / 'usr/bin').iterdir() if p.is_file()]
+        directory = tree / 'usr/bin'
+        files = list(directory.iterdir())
+        for path in files:
+            if path.is_symlink():
+                require(
+                    name == 'router-policy-helper'
+                    and path.name == 'router-policy-operator-status'
+                    and path.readlink() == Path('router-policy-status')
+                    and (directory / 'router-policy-status').is_file()
+                    and not (directory / 'router-policy-status').is_symlink(),
+                    'Component executable alias has an unapproved target.',
+                )
+        binaries = [path for path in files if not path.is_symlink() and path.is_file()]
         require(binaries, 'Component package contains no executable.')
         scanned = {}
         for binary in binaries:
@@ -371,7 +375,10 @@ def main() -> None:
     )
     with tempfile.TemporaryDirectory(prefix='lanrith-custom.', dir=args.output.parent) as temporary:
         work = Path(temporary)
-        reports['node-exporter'] = _build_node_exporter(work, args.output, scanner)
+        for component in ('node-exporter', 'chrony-exporter'):
+            component_work = work / (component + '-build')
+            component_work.mkdir()
+            reports[component] = _build_exporter(component_work, args.output, scanner, component)
         reports['alloy'] = _build_alloy(work, args.output)
         reports['pam-rssh'] = _build_pam(work, args.output, inputs)
         # Recheck the exact component binaries independently of their original release age.

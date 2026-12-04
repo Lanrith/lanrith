@@ -104,7 +104,16 @@ def _inventory(library: Path, expected: set[str]) -> tuple[dict[str, Path], set[
 def verify_runtime(root: Path, expected: set[str]) -> None:
     """Check the exact package inventory and dependencies before signing an image."""
     _check_image_inputs(root)
-    modules, packages = _inventory(root / 'usr/lib/lanrith/lanrith', expected)
+    library = root / 'usr/lib/lanrith'
+    modules, packages = _inventory(library / 'lanrith', expected)
+    # Extensionless entry points from systemd, PAM and the operator shell also import modules.
+    for path in (*library.iterdir(), *(root / 'usr/bin').glob('lanrith-*')):
+        if path.is_file() and not path.is_symlink() and path.suffix != '.py':
+            with path.open('rb') as stream:
+                interpreter = stream.readline(128)
+            if interpreter.startswith(b'#!') and b'python' in interpreter:
+                modules[str(path.relative_to(root))] = path
+
     for name, path in modules.items():
         _require_image(
             'The runtime configuration contains an unsafe Python source.',

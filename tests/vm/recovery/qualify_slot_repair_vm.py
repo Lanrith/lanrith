@@ -57,7 +57,7 @@ def _accept_installed_slot(original: KeyCapturingGuest) -> tuple[bytes, str]:
         'Slot repair VM: creating and accepting the disposable measured installation.\n'
     )
     sys.stdout.flush()
-    boot(original, first=True)
+    boot(original)
     original.ssh('sudo lanrith-runtime accept 9')
     root(original, 'printf preserved-state > /var/lib/lanrith/slot-repair-probe')
     logical_before = root(

@@ -24,6 +24,7 @@ AUTOMATIC_INPUTS = frozenset(
         'go.sum',
         'builders/alloy/source.json',
         'builders/node-exporter/source.json',
+        'builders/chrony-exporter/source.json',
         'builders/alloy/ui-dependencies.patch',
         'builders/unbound-source.lock',
         'build-inputs.json',

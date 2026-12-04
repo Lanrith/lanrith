@@ -126,7 +126,7 @@ class DnsEvidenceTests(unittest.TestCase):
                     path.unlink()
                 elif alteration.endswith('-source'):
                     selected = {
-                        'runtime-source': 'lanrith/runtime/dns/dns_metadata.py',
+                        'runtime-source': 'lanrith/runtime/observations/dns_metadata.py',
                         'installer-source': 'lanrith/build/dns/install.py',
                         'test-source': 'tests/native/dns/dns_observations_native.py',
                         'runner-source': 'scripts/qualify/dns/qualify_dns.py',
@@ -198,7 +198,9 @@ def _simulate_execution(
         receipt['checks'] = []
     (stage / 'native.json').write_bytes(canonical(receipt))
     if failure == 'source':
-        (project / 'lanrith/runtime/dns/dns_metadata.py').write_text('changed during native tests')
+        (project / 'lanrith/runtime/observations/dns_metadata.py').write_text(
+            'changed during native tests'
+        )
     if failure == 'base':
         base.write_bytes(b'changed during native tests')
     if failure == 'native':

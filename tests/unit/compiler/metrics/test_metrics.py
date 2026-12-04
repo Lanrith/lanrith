@@ -36,7 +36,7 @@ class MetricsTests(unittest.TestCase):
         self.assertIn('NetworkNamespacePath=\n', exporter)
         self.assertIn('PrivateNetwork=no', exporter)
         self.assertIn('--web.listen-address=10.255.254.1:9101', exporter)
-        self.assertIn('--collector.systemd.unit-include=^.+[.](service|socket)$$', exporter)
+        self.assertIn('--collector.systemd.unit-include=^.+[.](service|socket|timer)$$', exporter)
         self.assertIn(
             '--collector.textfile.directory=/var/lib/node_exporter/textfile_collector', exporter
         )
@@ -199,7 +199,7 @@ class MetricsTests(unittest.TestCase):
             settings['listeners'], ['172.30.40.50', 'fd42:1234:5678:700::50', '2001:db8:20:700::50']
         )
         self.assertEqual(settings['backend'], '172.30.40.1')
-        self.assertEqual(metrics_runtime.validate(settings), settings)
+        self.assertEqual(metrics.validate_proxy_manifest(settings), settings)
 
     def test_authoritative_dns_generates_metrics_records_only_when_enabled(self) -> None:
         """Authoritative DNS generates metrics records only when enabled."""
@@ -284,7 +284,7 @@ class MetricsTests(unittest.TestCase):
             {'schema': 2},
         ):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
-                metrics_runtime.validate({**copy.deepcopy(settings), **changes})
+                metrics.validate_proxy_manifest({**copy.deepcopy(settings), **changes})
 
     def test_proxy_accepts_only_bounded_bodyless_metrics_gets(self) -> None:
         """Proxy accepts only bounded bodyless metrics gets."""

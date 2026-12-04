@@ -201,7 +201,7 @@ class FirewallEvidenceTests(unittest.TestCase):
                     path.unlink()
                 elif alteration.endswith('-source'):
                     selected = {
-                        'runtime-source': 'lanrith/runtime/firewall/'
+                        'runtime-source': 'lanrith/runtime/observations/'
                         'firewall_observations_runtime.py',
                         'test-source': 'tests/native/firewall/firewall_service_native.py',
                         'runner-source': 'scripts/qualify/firewall/qualify_firewall.py',
@@ -313,7 +313,7 @@ def _simulate_execution(
         receipt['checks'] = []
     (stage / 'native.json').write_bytes(canonical(receipt))
     if failure == 'source':
-        (project / 'lanrith/runtime/firewall/firewall_metadata.py').write_text(
+        (project / 'lanrith/runtime/observations/firewall_metadata.py').write_text(
             'changed during execution'
         )
     if failure == 'base':

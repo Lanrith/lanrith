@@ -9,6 +9,7 @@ from pathlib import Path
 from lanrith.contracts.release.release import ReleaseError
 from lanrith.runtime.recovery import recovery_backup_files as backup_files
 from tests.support.recovery import luks
+from tests.support.recovery.backup import create as create_fixture
 
 
 @unittest.skipUnless(luks.CRYPTSETUP, 'cryptsetup is unavailable')
@@ -59,7 +60,7 @@ class LuksHeaderRecoveryTests(unittest.TestCase):
             backups.mkdir(mode=0o700)
             binding = {'image_id': 'lanrith', 'volume_uuid': identity.decode('ascii')}
 
-            name = backup_files.create(backups, volume, secret, **binding)
+            name = create_fixture(backups, volume, secret, **binding)
 
             self.assertFalse(
                 backup_files.inspect(

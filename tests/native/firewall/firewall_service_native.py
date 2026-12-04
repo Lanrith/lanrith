@@ -121,8 +121,8 @@ class Receiver:
             *[
                 'usr/lib/lanrith/lanrith/' + name
                 for name in (
-                    'runtime/firewall/firewall_observations_runtime.py',
-                    'runtime/firewall/firewall_metadata.py',
+                    'runtime/observations/firewall_observations_runtime.py',
+                    'runtime/observations/firewall_metadata.py',
                     'runtime/observations/observation_spool.py',
                 )
             ],
@@ -183,7 +183,7 @@ class Receiver:
         )
         probe = (
             'import sys;sys.path.insert(0,"/usr/lib/lanrith");from '
-            'lanrith.runtime.firewall.firewall_metadata import '
+            'lanrith.runtime.observations.firewall_metadata import '
             'kernel_listener;kernel_listener()'
         )
         check_fixture(run(*clone, 'python3', '-I', '-c', probe, check=False).returncode != 0)

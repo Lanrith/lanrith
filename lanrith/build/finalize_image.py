@@ -2,10 +2,12 @@
 """Verify persistent identities and the actual final boot transaction."""
 
 import hashlib
+import inspect
 import json
 import os
 import re
 import shutil
+import ssl
 import stat
 import subprocess
 import sys
@@ -54,13 +56,80 @@ def enabled_socket_units(root: Path) -> list:
     return result
 
 
-def remove_obsolete_helpers(root: Path) -> None:
-    """Old bases can retain unused Bind entrypoints with a missing TSIG module.
+def _remove_obsolete_units(root: Path, unselected: tuple[str, ...] = ()) -> None:
+    for prefix in ('usr/lib/systemd/system', 'etc/systemd/system'):
+        system = root / prefix
+        for pattern in (
+            *unselected,
+            'lanrith-credential-*.service',
+            'lanrith-credentials.socket',
+            'lanrith-credentials@.service',
+            'lanrith-extension-credential-*.service',
+            'lanrith-extension-credential-*.socket',
+            'lanrith-slot-initialization.service',
+            'lanrith-recovery-key.service',
+            'lanrith-factory-failure-console@.service',
+            'lanrith-grow-var.service',
+            'lanrith-network-base.service',
+            'lanrith-oob-address.service',
+            'lanrith-oob-readiness.service',
+            'lanrith-boot-health.service',
+            'boot-complete.target.d/10-lanrith-health.conf',
+            'systemd-repart.service.d/10-factory-boundary.conf',
+            'lanrith-radius-runtime.service',
+            'lanrith-routing-credentials.service',
+            '*.service.d/50-lanrith-credentials.conf',
+        ):
+            for directory in (system, *system.glob('*.wants'), *system.glob('*.requires')):
+                if directory.is_symlink():
+                    continue
+                for path in directory.glob(pattern):
+                    if path.parent.resolve() != path.parent:
+                        msg = 'Unexpected symlink in the inherited unit directory.'
+                        raise ValueError(msg)
+                    path.unlink()
 
-    Authoritative DNS now uses the compiled DNS runtime and systemd credentials.
-    Remove only these retired files, including when assembling on an older base.
-    """
+
+def remove_obsolete_helpers(root: Path) -> None:
+    """Drop launchers inherited from base images for retired or unselected services."""
+    login = root / 'usr/lib/lanrith'
+    if (root / 'etc/ssh/ssh_host_ed25519_key').is_file():
+        (login / 'ensure-ssh-host-key').unlink(missing_ok=True)
+    if not (root / 'usr/lib/systemd/system/lanrith-serial-idle-watchdog.service').is_file():
+        for helper in ('verify-serial-passphrase', 'serial-idle-watchdog'):
+            (login / helper).unlink(missing_ok=True)
+
+    for name in ('lanrith-credentials', 'lanrith-extension-credentials'):
+        (root / 'usr/bin' / name).unlink(missing_ok=True)
+    inactive_translators = tuple(
+        f'lanrith-{name}.service'
+        for name in ('nat46', 'nat64', 'nat64-internal')
+        if not (root / f'usr/share/lanrith/{name}.json').is_file()
+    )
+    _remove_obsolete_units(root, inactive_translators)
+
     for name in (
+        'configure-nat46',
+        'configure-nat64',
+        'configure-nat64-internal',
+        'disk-layout',
+        'grow-var',
+        'grow-var-or-defer',
+        'hold-factory-failure-console',
+        'run-recovery-key-console',
+        'enroll-recovery-key',
+        'verify-boot-health',
+        'verify-host-hardening',
+        'verify-oob-readiness',
+        'activate-oob-address',
+        'headscale-frr-runtime',
+        'routing-runtime',
+        'radius-runtime',
+        'snmp-runtime',
+        'verify-journal-flush',
+        'verify-kea-sockets',
+        'wait-for-kea-interfaces',
+        'verify-ssh-listeners',
         'bind-runtime',
         'bind_runtime.py',
         'credential_runtime.py',
@@ -76,6 +145,38 @@ def remove_obsolete_helpers(root: Path) -> None:
                 msg = 'Obsolete runtime path is not a regular file.'
                 raise ValueError(msg)
             path.unlink()
+
+
+def _remove_inactive_profile_units(root: Path, modules: list[str], *, vpp: bool = False) -> None:
+    legacy_units = []
+    if not vpp:
+        legacy_units.extend(
+            (
+                'lanrith-service-namespace.service',
+                'lanrith-unbound-network.service',
+                'lanrith-chrony-network.service',
+                'lanrith-unbound-private.service',
+                'lanrith-vpp-service-attachment.service',
+                'lanrith-prometheus-node-exporter.service',
+            )
+        )
+        for name in (
+            'configure-vpp-service-attachment',
+            'enable-unbound-network',
+            'disable-unbound-network',
+            'enable-chrony-network',
+            'disable-chrony-network',
+        ):
+            (root / 'usr/lib/lanrith' / name).unlink(missing_ok=True)
+    if 'runtime/hardware/hardware.py' not in modules:
+        legacy_units.append('lanrith-vpp-device.service')
+    if 'runtime/host_access/serial_idle_watchdog.py' not in modules:
+        legacy_units.append('lanrith-serial-idle-watchdog.service')
+    if 'runtime/policy/policy_runtime.py' not in modules:
+        legacy_units.extend(
+            ('lanrith-policy-*.service', 'lanrith-policy-*.socket', 'lanrith-policy-*.timer')
+        )
+    _remove_obsolete_units(root, tuple(legacy_units))
 
 
 def remove_vpp_hugepage_default(root: Path) -> None:
@@ -195,18 +296,154 @@ def finalize_policy(root: Path) -> None:
     scratch.mkdir(mode=0o700)
     _compile_policy_in_namespace(root)
     _install_policy_profile(root, scratch)
+    if (root / 'usr/lib/systemd/system' / r'run-lanrith\x2dpolicy-config.mount').is_file():
+        finalize_policy_inputs(root)
+        make_policy_seed(root, scratch)
 
     shutil.rmtree(scratch)
     shutil.rmtree(root / 'usr/lib/lanrith-build')
 
 
+def make_policy_seed(root: Path, scratch: Path) -> None:
+    """Let the image's pinned helper produce the exact first-install records."""
+    config = scratch / 'initial-config'
+    config.mkdir(mode=0o700)
+    state = scratch / 'initial-state'
+    state.mkdir(mode=0o700)
+    helper = json.loads((root / 'etc/router-policy-agent/config/helper.json').read_bytes())
+    helper['state_directory'] = '/' + str(state.relative_to(root))
+    with (config / 'helper.json').open('x') as stream:
+        os.fchmod(stream.fileno(), 0o600)
+        json.dump(helper, stream)
+    proc = root / 'proc'
+    proc.mkdir(exist_ok=True)
+    subprocess.run(
+        [
+            '/usr/bin/unshare',
+            '--mount',
+            '--pid',
+            '--fork',
+            '--propagation=private',
+            '--mount-proc=' + str(proc),
+            '/usr/sbin/chroot',
+            str(root),
+            '/usr/bin/router-policy-helper',
+            '-config-directory',
+            '/' + str(config.relative_to(root)),
+            '-initialize-state',
+        ],
+        check=True,
+        timeout=30,
+    )
+    if {p.name for p in state.iterdir()} != {'.lock', 'state.json', 'ownership-epoch.json'}:
+        msg = 'Native helper produced an unexpected first-install inventory.'
+        raise ValueError(msg)
+    target = root / 'usr/share/lanrith/provisioning/policy-store'
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(state, target)
+
+
+def finalize_policy_inputs(root: Path) -> None:
+    """Resolve service UIDs, compiler pins and translation hashes in the final image."""
+    base = root / 'etc/router-policy-agent'
+    contract = json.loads((base / 'runtime/runtime.json').read_bytes())
+    profile = json.loads((root / contract['profile_metadata'].lstrip('/')).read_bytes())
+    users = {
+        fields[0]: (int(fields[2]), int(fields[3]))
+        for row in (root / 'etc/passwd').read_text().splitlines()
+        if (fields := row.split(':'))[3:4]
+    }
+    reader, operator = (
+        users[name][0] for name in ('router-policy-reader', 'router-policy-operator')
+    )
+    if not reader or not operator or reader == operator:
+        msg = 'Policy reader and operator require distinct service identities.'
+        raise ValueError(msg)
+    entries = [
+        {
+            'kind': row['kind'],
+            'manifest': row['manifest'],
+            'sha256': hashlib.sha256((root / row['manifest'].lstrip('/')).read_bytes()).hexdigest(),
+        }
+        for row in contract['translation_manifests']
+    ]
+    encoded = json.dumps(
+        {'schema_version': 1, 'translations': entries}, sort_keys=True, separators=(',', ':')
+    ).encode()
+    generation = {
+        'schema_version': 1,
+        'sequence': 1,
+        'ready': True,
+        'floor_hash': profile['floor_sha256'],
+        'mapping_hash': hashlib.sha256(encoded).hexdigest(),
+    }
+    helper = {
+        'schema_version': 1,
+        'mode': 'enforce',
+        'backend': 'tun',
+        'profile': {
+            'directory': contract['profile_directory'],
+            'sha256': profile['profile_sha256'],
+        },
+        'generation_directory': contract['generation_directory'],
+        'state_directory': contract['state_directory'],
+        'nft_executable': contract['nft_executable'],
+        'conntrack_executable': '/usr/sbin/conntrack',
+        'reader_uid': reader,
+        'operator_uid': operator,
+        'request_timeout_ms': 10000 if entries else 5000,
+        'request_socket': '/run/router-policy-ipc/requests.sock',
+        'status_socket': '/run/router-policy-ipc/status.sock',
+        'expected_generation': generation,
+    }
+    if observer := contract.get('observer'):
+        if observer['uid'] in (0, reader, operator) or users.get(observer['user']) != (
+            observer['uid'],
+            observer['gid'],
+        ):
+            msg = 'Policy observation identity differs from the image account.'
+            raise ValueError(msg)
+        helper.update(
+            observer_uid=observer['uid'],
+            observations_socket='/run/lanrith-policy-observations/observations.sock',
+        )
+    for path, data in (
+        (base / 'config/helper.json', helper),
+        (base / 'generation/generation.json', generation),
+    ):
+        path.parent.mkdir(mode=0o700)
+        with path.open('x') as stream:
+            os.fchmod(stream.fileno(), 0o600)
+            stream.write(json.dumps(data, sort_keys=True, separators=(',', ':')) + '\n')
+    rules = base / 'profile/load-guards.nft'
+    with rules.open('xb') as stream:
+        os.fchmod(stream.fileno(), 0o400)
+        stream.write(b'add table netdev lanrith_identity\nflush table netdev lanrith_identity\n')
+        stream.write((base / 'profile/guards.nft').read_bytes())
+
+
+def verify_reader(directory: dict, configuration: bytes) -> None:
+    """Check the compiled directory mapping with the native consumer at build time."""
+    subprocess.run(
+        ['/usr/bin/router-policy-reader', '-check-config', '-check-bind-dn', directory['bind_dn']],
+        input=configuration,
+        timeout=10,
+        check=True,
+    )
+
+
 def _compile_policy_in_namespace(root: Path) -> None:
-    program = r"""
+    program = (
+        'import subprocess\n'
+        + inspect.getsource(verify_reader)
+        + r"""
 import json, pathlib, subprocess, sys
 sys.path.insert(0, '/usr/lib/lanrith')
-from lanrith.runtime.policy.policy_runtime import load_contract, check_reader_configuration
-
-check_reader_configuration(load_contract()['directory'])
+contract = json.loads(pathlib.Path('/etc/router-policy-agent/runtime/runtime.json').read_bytes())
+directory = contract['directory']
+if 'mapping' in directory or 'search_mode' in directory:
+    reader = pathlib.Path('/etc/router-policy-agent/reader/reader.json')
+    verify_reader(directory, reader.read_bytes())
 root = pathlib.Path('/run/lanrith-policy-build')
 backend = pathlib.Path('/usr/lib/lanrith-build/policy-backend')
 selected = backend.read_text().strip()
@@ -233,6 +470,7 @@ subprocess.run(['/usr/bin/router-policy-profile', '-backend', selected,
     '-output-directory', '/run/lanrith-policy-build/output']+extra,
     check=True, stdin=0)
 """
+    )
     result = subprocess.run(
         [
             '/usr/bin/unshare',
@@ -321,8 +559,228 @@ def _install_policy_profile(root: Path, scratch: Path) -> None:
     observed.chmod(0o444)
 
 
+def directory_trust_metadata(authority: bytes) -> dict[str, int]:
+    """Inspect the final public trust bundle once, before signing the image."""
+    text = authority.decode('ascii')
+    blocks = re.findall(
+        r'-----BEGIN CERTIFICATE-----\n[A-Za-z0-9+/=\n]+-----END CERTIFICATE-----\n', text
+    )
+    if (
+        len(authority) > MAX_TRUST_BYTES
+        or not 1 <= len(blocks) <= MAX_TRUST_CERTIFICATES
+        or ''.join(blocks) != text
+    ):
+        msg = 'Invalid directory trust bundle.'
+        raise ValueError(msg)
+    result = {}
+    for block in blocks:
+        parsed = subprocess.run(
+            ['/usr/bin/openssl', 'x509', '-noout', '-enddate'],
+            input=block.encode('ascii'),
+            capture_output=True,
+            timeout=3,
+            env={'LC_ALL': 'C'},
+            check=False,
+        )
+        if parsed.returncode or not parsed.stdout.startswith(b'notAfter='):
+            msg = 'Invalid directory trust certificate.'
+            raise ValueError(msg)
+        fingerprint = hashlib.sha256(ssl.PEM_cert_to_DER_cert(block)).hexdigest()
+        result[fingerprint] = int(
+            ssl.cert_time_to_seconds(parsed.stdout[9:].decode('ascii').strip())
+        )
+    return result
+
+
+MAX_TRUST_BYTES = 64 * 1024
+MAX_TRUST_CERTIFICATES = 16
+
+
+def directory_metrics(anchors: dict[str, int], endpoints: int) -> str:
+    """Publish directory inventory from the signed certificate bundle and pinned addresses."""
+    return (
+        f'lanrith_router_directory_tls_endpoints_total {endpoints}\n'
+        'lanrith_router_metrics_query_success{collector="directory_trust"} 1\n'
+        + ''.join(
+            'lanrith_router_directory_trust_certificate_not_after_seconds'
+            f'{{sha256="{fingerprint}"}} {expiry}\n'
+            for fingerprint, expiry in sorted(anchors.items())
+        )
+    )
+
+
+def finalize_private_configs(root: Path) -> None:
+    """Set target service ownership using only the assembled image's group registry."""
+    catalog = root / 'usr/share/lanrith/credentials.json'
+    entries = json.loads(catalog.read_bytes())['credentials'] if catalog.is_file() else []
+    formats = {entry['format'] for entry in entries}
+    if (root / 'etc/frr/frr.conf').is_file():
+        formats.add('bgp-token')
+    manifest = root / 'usr/share/lanrith/directory-health.json'
+    if manifest.is_file():
+        directory = json.loads(manifest.read_bytes())
+        ca = root / directory['ca_file'].lstrip('/')
+        if ca.resolve() != ca or not ca.is_file():
+            msg = 'Directory observer trust bundle is missing or unsafe.'
+            raise ValueError(msg)
+        metadata = directory_trust_metadata(ca.read_bytes())
+        textfiles = manifest.parent / 'metrics'
+        textfiles.mkdir(exist_ok=True)
+        (textfiles / 'directory.prom').write_text(
+            directory_metrics(metadata, len(directory['addresses']))
+        )
+    if not formats:
+        return
+    groups = {
+        fields[0]: int(fields[2])
+        for row in (root / 'etc/group').read_text().splitlines()
+        if (fields := row.split(':')) and fields[2:3]
+    }
+    for kind, relative, group in (
+        ('tsig-base64', 'etc/bind/lanrith-keys.conf', 'bind'),
+        ('bgp-token', 'etc/frr/frr.conf', 'frr'),
+        ('radius-secret', 'etc/freeradius/3.0/proxy.conf', 'freerad'),
+    ):
+        if kind in formats:
+            path = root / relative
+            if path.resolve() != path or not path.is_file():
+                msg = 'Private native configuration is missing or unsafe.'
+                raise ValueError(msg)
+            os.chown(path, 0, groups[group])
+            path.chmod(0o640)
+
+    if 'directory-password' in formats:
+        _finalize_reader(root)
+
+
+def _finalize_reader(root: Path) -> None:
+    reader = root / 'etc/router-policy-agent/reader'
+    config = json.loads((root / 'etc/router-policy-agent/runtime/runtime.json').read_bytes())
+    ca = root / config['directory']['ca_file'].lstrip('/')
+    if ca.resolve() != ca or not ca.is_file() or reader.resolve() != reader:
+        msg = 'Private directory reader trust material is missing or unsafe.'
+        raise ValueError(msg)
+    (account,) = [
+        fields
+        for line in (root / 'etc/passwd').read_text().splitlines()
+        if (fields := line.split(':'))[0] == 'router-policy-reader'
+    ]
+    uid, gid = int(account[2]), int(account[3])
+    if not uid or not gid:
+        msg = 'Directory reader requires a dedicated account.'
+        raise ValueError(msg)
+    with (reader / 'ca.pem').open('xb') as stream:
+        stream.write(ca.read_bytes())
+    for path in (
+        reader,
+        *(reader / name for name in ('reader.json', 'credentials.json', 'ca.pem')),
+    ):
+        if path.resolve() != path:
+            msg = 'Unsafe directory reader configuration.'
+            raise ValueError(msg)
+        os.chown(path, uid, gid)
+        path.chmod(0o700 if path == reader else 0o600)
+
+
+_PARSER_MOUNTS = """
+root=$1
+shift
+mount -t tmpfs -o mode=0755 tmpfs "$root/dev"
+for dev in null zero random urandom; do
+    touch "$root/dev/$dev"
+    mount --bind "/dev/$dev" "$root/dev/$dev"
+done
+mount -t tmpfs -o mode=0755 tmpfs "$root/run"
+mount -t proc -o ro,nosuid,nodev,noexec proc "$root/proc"
+exec chroot "$root" "$@"
+"""
+
+_PARSER_COMMANDS = """
+import json, pathlib, subprocess, sys
+for name in ('named', 'kea', 'freeradius', 'frr'):
+    pathlib.Path('/run', name).mkdir()
+for args in json.loads(sys.argv[1]):
+    if args[0] == '/usr/sbin/kea-dhcp4':
+        config = json.loads(pathlib.Path(args[-1]).read_bytes())['Dhcp4']
+        for iface in config['interfaces-config']['interfaces']:
+            link = ['/usr/sbin/ip', 'link', 'add', 'dev', iface, 'type', 'dummy']
+            subprocess.run(link, check=True)
+    # Parser diagnostics can echo a credential-bearing line.
+    result = subprocess.run(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+    if result.returncode:
+        sys.exit(f'{args[0]} rejected the assembled configuration (exit {result.returncode}).')
+"""
+
+
+def verify_compiled_files(root: Path, expected: dict[str, str], *, owner: int = 0) -> None:
+    """Verify immutable files in the merged root against their compiled hashes."""
+    prefix = 'usr/share/lanrith/sysupdate/'
+    definitions = {name.removeprefix(prefix) for name in expected if name.startswith(prefix)}
+    if definitions and {entry.name for entry in (root / prefix).iterdir()} != definitions:
+        msg = 'Sysupdate definition directory differs from the compiled transfer set.'
+        raise ValueError(msg)
+
+    for name, digest in expected.items():
+        path = root / name
+        info = path.lstat()
+        if (
+            path.resolve() != path
+            or not stat.S_ISREG(info.st_mode)
+            or info.st_uid != owner
+            or info.st_nlink != 1
+            or info.st_mode & 0o022
+        ):
+            msg = f'Unsafe compiled file in final image: {name}'
+            raise ValueError(msg)
+        with path.open('rb') as stream:
+            if hashlib.file_digest(stream, 'sha256').hexdigest() != digest:
+                msg = f'Compiled file changed: {name}'
+                raise ValueError(msg)
+
+
 def _verify_service_configuration(root: Path) -> None:
     health_units = json.loads((root / 'usr/share/lanrith/health.json').read_bytes())['units']
+    validators = {
+        'frr.service': ['/usr/bin/vtysh', '-C', '-f', '/etc/frr/frr.conf'],
+        'freeradius.service': ['/usr/sbin/freeradius', '-Cx'],
+        'kea-dhcp4-server.service': ['/usr/sbin/kea-dhcp4', '-t', '/etc/kea/kea-dhcp4.conf'],
+        'named.service': ['/usr/bin/named-checkconf', '/etc/bind/named.conf'],
+    }
+    commands = [args for unit, args in validators.items() if unit in health_units]
+    if 'named.service' in health_units:
+        commands.extend(
+            ['/usr/bin/named-checkzone', zone.name[3:], '/' + str(zone.relative_to(root))]
+            for zone in sorted((root / 'usr/share/lanrith/zones').glob('db.*'))
+        )
+    if commands:
+        # BIND opens random devices at startup. Kea resolves named links even in
+        # parser mode. All mounts, interfaces and daemon scratch data die here.
+        subprocess.run(
+            [
+                '/usr/bin/unshare',
+                '--mount',
+                '--pid',
+                '--net',
+                '--fork',
+                '--propagation',
+                'private',
+                '/bin/sh',
+                '-eu',
+                '-c',
+                _PARSER_MOUNTS,
+                'validate-service-files',
+                str(root),
+                '/usr/bin/python3',
+                '-I',
+                '-S',
+                '-c',
+                _PARSER_COMMANDS,
+                json.dumps(commands),
+            ],
+            check=True,
+            stdin=subprocess.DEVNULL,
+            timeout=90,
+        )
     if 'chrony.service' in health_units:
         check_chrony(root)
     if 'unbound.service' in health_units:
@@ -516,10 +974,80 @@ def _verify_boot_transaction(root: Path, installed: dict) -> None:
             raise ValueError('Final native boot transaction failed: ' + result.stderr.strip())
 
 
+def finalize_fancontrol(root: Path) -> None:
+    """Keep only the qualified native controller, or omit software cooling entirely."""
+    for name in (
+        'usr/lib/systemd/system/lanrith-fancontrol.service',
+        'usr/lib/sysusers.d/80-lanrith-fancontrol.conf',
+        'usr/share/lanrith/fancontrol.json',
+        'usr/lib/systemd/system/multi-user.target.wants/lanrith-fancontrol.service',
+        'etc/systemd/system/lanrith-fancontrol.service',
+        'usr/sbin/pwmconfig',
+        'etc/init.d/fancontrol',
+    ):
+        (root / name).unlink(missing_ok=True)
+    if (root / 'etc/fancontrol').is_file():
+        check = subprocess.run(
+            ['/usr/sbin/chroot', str(root), '/usr/sbin/fancontrol', '--check'],
+            check=False,
+            capture_output=True,
+            timeout=10,
+        )
+        if check.returncode or not (root / 'usr/lib/systemd/system/fancontrol.service').is_file():
+            msg = 'The selected board requires the native fancontrol package and configuration.'
+            raise ValueError(msg)
+    else:
+        for name in (
+            'usr/sbin/fancontrol',
+            'usr/lib/systemd/system/fancontrol.service',
+            'usr/lib/systemd/system-sleep/fancontrol',
+        ):
+            (root / name).unlink(missing_ok=True)
+
+
+def finalize_chrony_exporter(root: Path) -> None:
+    """Install the native tracking exporter only on NTP observation profiles."""
+    exporter = root / 'usr/bin/prometheus-chrony-exporter'
+    if (root / 'usr/lib/systemd/system/lanrith-chrony-exporter.service').is_file():
+        if not exporter.is_file() or not os.access(exporter, os.X_OK):
+            msg = 'NTP observation requires the packaged Chrony exporter in the base image.'
+            raise ValueError(msg)
+    else:
+        exporter.unlink(missing_ok=True)
+    for suffix in ('service', 'timer'):
+        (root / ('usr/lib/systemd/system/lanrith-ntp-health.' + suffix)).unlink(missing_ok=True)
+
+
+def install_vpp_network(root: Path, render: Callable[[str], dict]) -> bool:
+    """Resolve externally supplied link identities while assembling the signed image."""
+    hardware = root / 'usr/share/lanrith/hardware.json'
+    profile = root / 'etc/lanrith/integrations/network-profile.sh'
+    if (
+        not hardware.is_file()
+        or not json.loads(hardware.read_bytes()).get('acceleration')
+        or not profile.is_file()
+    ):
+        return False
+
+    files = render(profile.read_text())
+    default = root / 'usr/share/lanrith/service-plane.json'
+    if default.is_file():
+        plane = json.loads(files['usr/share/lanrith/vpp-service-plane.json'])
+        if plane['namespace'] == json.loads(default.read_bytes())['namespace']:
+            msg = 'The VPP and default service namespaces must be distinct.'
+            raise ValueError(msg)
+    for name, contents in files.items():
+        dest = root / name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        with dest.open('x') as stream:
+            stream.write(contents)
+    return True
+
+
 def finalize_image(
     verify_runtime: Callable[[Path, set[str]], None],
     apply_root_access: Callable[[Path, str, str], None],
-    runtime_files: list[str],
+    inventory: tuple[list[str], list[str]],
     root_access: str,
     avahi_clients: list[str],
 ) -> None:
@@ -527,10 +1055,74 @@ def finalize_image(
     root = Path(os.environ['BUILDROOT']).resolve()
     root.chmod(0o755)
     remove_obsolete_helpers(root)
+    (root / 'usr/lib/tmpfiles.d/76-router-policy-enrollment.conf').unlink(missing_ok=True)
+    (root / 'usr/lib/systemd/system/lanrith-dns-migrate.service').unlink(missing_ok=True)
+    library = root / 'usr/lib/lanrith/lanrith'
+    runtime_files, omitted = inventory
+    if not any(
+        (root / 'usr/share/lanrith' / name).is_file()
+        for name in ('service-plane.json', 'vpp-service-plane.json')
+    ):
+        unused = {
+            'service_runtime.py',
+            'runtime/network/service_runtime.py',
+            'runtime/network/__init__.py',
+        }
+        omitted = sorted(set(omitted) | unused)
+        runtime_files = sorted(set(runtime_files) - unused)
+    _remove_inactive_profile_units(
+        root, runtime_files, vpp=(root / 'usr/share/lanrith/vpp-service-plane.json').is_file()
+    )
+    for command, module in (
+        ('serial-idle-watchdog', 'runtime/host_access/serial_idle_watchdog.py'),
+        ('verify-serial-passphrase', 'runtime/host_access/verify_serial_passphrase.py'),
+        ('ensure-ssh-host-key', 'runtime/host_access/ensure_ssh_host_key.py'),
+        ('router-network-status', 'runtime/hardware/hardware_diagnostics.py'),
+        ('bind-vpp-device', 'runtime/hardware/hardware.py'),
+        ('verify-vpp-device', 'runtime/hardware/hardware.py'),
+        ('network-checks.sh', 'runtime/hardware/hardware.py'),
+        ('service_namespace.py', 'runtime/network/service_namespace.py'),
+        ('initialize-service-namespace', 'runtime/network/service_namespace.py'),
+        ('remove-service-namespace', 'runtime/network/service_namespace.py'),
+        ('fancontrol-runtime', 'runtime/fancontrol/fancontrol_runtime.py'),
+        ('logs-runtime', 'runtime/logs/logs_runtime.py'),
+        ('router-metrics', 'runtime/metrics/router_metrics_runtime.py'),
+        ('ntp-health', 'runtime/ntp/ntp_health_runtime.py'),
+        ('directory-health', 'runtime/directory/directory_runtime.py'),
+        ('policy-status', 'runtime/policy/status.py'),
+        ('policy-runtime', 'runtime/policy/policy_runtime.py'),
+    ):
+        if module not in runtime_files:
+            (library.parent / command).unlink(missing_ok=True)
+    for relative in omitted:
+        path = library / relative
+        if path.parent.resolve() != path.parent:
+            msg = 'Unexpected symlink in the inherited runtime package.'
+            raise ValueError(msg)
+        path.unlink(missing_ok=True)
+
+    operator_status = root / 'usr/bin/router-policy-operator-status'
+    adapter = 'runtime/policy/status.py'
+    if adapter in runtime_files and operator_status.is_symlink():
+        if (
+            operator_status.readlink() != Path('router-policy-status')
+            or not operator_status.is_file()
+        ):
+            msg = 'The packaged operator status command does not resolve to the admitted client.'
+            raise ValueError(msg)
+        (library / adapter).unlink()
+        runtime_files = [name for name in runtime_files if name != adapter]
+        launcher = library.parent / 'policy-status'
+        launcher.unlink()
+        launcher.symlink_to('../../bin/router-policy-operator-status')
+
+    finalize_chrony_exporter(root)
+    finalize_fancontrol(root)
     remove_vpp_hugepage_default(root)
     finalize_policy(root)
 
     verify_runtime(root, set(runtime_files))
+    finalize_private_configs(root)
     _verify_service_configuration(root)
     administration = json.loads((root / 'usr/share/lanrith/administration.json').read_text())
     installed = json.loads((root / 'usr/share/lanrith/installed.json').read_text())

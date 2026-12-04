@@ -10,7 +10,7 @@ from unittest.mock import patch
 from lanrith.compiler import intent
 from lanrith.compiler import render as config
 from lanrith.contracts.release.release import ReleaseError
-from lanrith.runtime.boot import boot_health
+from tests.native.boot import boot_health
 
 ROOT = Path(__file__).resolve().parents[4]
 WAITER = 'etc/systemd/system/systemd-networkd-wait-online.service.d/60-lanrith.conf'

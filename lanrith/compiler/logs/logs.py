@@ -2,13 +2,19 @@
 
 import ipaddress as ip
 import json
+import re
 from urllib.parse import urlsplit
 
 from lanrith.compiler import intent
 from lanrith.compiler.credentials import bindings
+from lanrith.compiler.extensions.extension_observations import validate_observer
 from lanrith.compiler.network import service_plane
 from lanrith.compiler.validation import domain, service_fields, telemetry_username, text
 from lanrith.contracts.release.release import ReleaseError, canonical, require
+
+MAX_DNS_NAME_LENGTH = 253
+MAX_USERNAME_LENGTH = 64
+NAME = re.compile(r'[a-z][a-z0-9_-]{0,63}\Z')
 
 
 def validate(settings: dict) -> None:
@@ -63,6 +69,59 @@ def authentication(settings: dict) -> str:
     return mode
 
 
+def validate_manifest(value: dict) -> dict:
+    """Check log destinations, credentials and observer limits."""
+    if not isinstance(value, dict):
+        msg = 'Log delivery contract differs.'
+        raise ReleaseError(msg)
+    mode = value.get('authentication', 'basic')
+    if mode not in ('none', 'basic'):
+        msg = 'Log authentication mode differs.'
+        raise ReleaseError(msg)
+    auth_fields = {'username', 'credential_name'} if mode == 'basic' else set()
+    keys = (
+        {'schema_version', 'endpoint', 'target', 'source', 'tls_server_name'}
+        | auth_fields
+        | ({'authentication'} if 'authentication' in value else set())
+        | ({'observer'} if 'observer' in value else set())
+    )
+    require(set(value) == keys, 'Log delivery fields differ.')
+    if 'observer' in value:
+        validate_observer(value['observer'])
+    try:
+        target = ip.ip_address(value['target'])
+        source = ip.ip_address(value['source'])
+        parsed = urlsplit(value['endpoint'])
+    except (TypeError, ValueError) as error:
+        msg = 'Log delivery address differs.'
+        raise ReleaseError(msg) from error
+    if (
+        type(value['schema_version']) is not int
+        or value['schema_version'] != 1
+        or parsed.scheme != 'https'
+        or parsed.hostname != str(target)
+        or parsed.port not in (None, 443)
+        or parsed.username
+        or parsed.password
+        or parsed.query
+        or parsed.fragment
+        or target.version != source.version
+        or not isinstance(value['tls_server_name'], str)
+        or not 1 <= len(value['tls_server_name']) <= MAX_DNS_NAME_LENGTH
+    ):
+        msg = 'Log delivery contract differs.'
+        raise ReleaseError(msg)
+    if mode == 'basic' and (
+        not isinstance(value['username'], str)
+        or not 1 <= len(value['username']) <= MAX_USERNAME_LENGTH
+        or not isinstance(value['credential_name'], str)
+        or not NAME.fullmatch(value['credential_name'])
+    ):
+        msg = 'Log authentication contract differs.'
+        raise ReleaseError(msg)
+    return value
+
+
 def manifest(value: dict, *, observer: dict | None = None) -> dict:
     """Describe the log destination, authentication and optional observation source."""
     settings = value['observability']['logs']
@@ -72,20 +131,22 @@ def manifest(value: dict, *, observer: dict | None = None) -> dict:
         for address in intent.service_addresses(value, 'logs')
         if ip.ip_address(address).version == target.version
     )
-    return {
-        **({'observer': observer} if observer is not None else {}),
-        'schema_version': 1,
-        'endpoint': settings['endpoint'],
-        'target': str(target),
-        'source': source,
-        'tls_server_name': settings['tls_server_name'],
-        'authentication': authentication(settings),
-        **(
-            {'username': settings['username'], 'credential_name': settings['credential']}
-            if authentication(settings) == 'basic'
-            else {}
-        ),
-    }
+    return validate_manifest(
+        {
+            **({'observer': observer} if observer is not None else {}),
+            'schema_version': 1,
+            'endpoint': settings['endpoint'],
+            'target': str(target),
+            'source': source,
+            'tls_server_name': settings['tls_server_name'],
+            'authentication': authentication(settings),
+            **(
+                {'username': settings['username'], 'credential_name': settings['credential']}
+                if authentication(settings) == 'basic'
+                else {}
+            ),
+        }
+    )
 
 
 # Alloy parses each regular expression from a quoted string before applying it to the log.
@@ -136,7 +197,8 @@ def configuration(value: dict, *, observer: dict | None = None) -> str:
     if policy['authentication'] == 'basic':
         auth_components = (
             'local.file "router_password" {\n'
-            '  filename  = "/run/lanrith-logs/password"\n  is_secret = true\n}\n\n'
+            '  filename  = sys.env("LANRITH_LOG_PASSWORD")\n'
+            '  is_secret = true\n}\n\n'
             'otelcol.auth.basic "router" {\n  username = ' + quote(policy['username']) + '\n'
             '  password = local.file.router_password.content\n}\n'
         )
@@ -253,6 +315,21 @@ AUTH_HANDLER    timeout  = "15s"
         .replace('AUTH_COMPONENTS', auth_components)
         .replace('AUTH_HANDLER', auth_handler)
     )
+    if value['observability'].get('ids', {}).get('forward_alerts'):
+        projection = r"""  stage.match {
+    selector = "{unit=\"lanrith-ids-observer.service\"} |~ \"^[{]\""
+    stage.json {
+      drop_malformed = true
+      expressions = {
+        alert = "to_string({sid: sid, interface: interface, event_time: event_time})",
+      }
+    }
+    stage.output { source = "alert" }
+  }"""
+        content = content.replace(
+            '  stage.output { source = "message" }',
+            '  stage.output { source = "message" }\n' + projection,
+        )
     if observer is not None:
         content = content.replace(
             'forward_to = [otelcol.receiver.loki.router.receiver]',
@@ -302,27 +379,37 @@ def render(value: dict, *, observer: dict | None = None) -> dict:
     # Resolving the target to exactly one declared attachment is both a
     # validation gate and the source of the firewall's outgoing interface.
     service_plane.destination_network(value, ip.ip_address(policy['target']))
-    credential = policy.get('credential_name')
     credential_binding = (
-        'LoadCredential=' + credential + ':' + bindings.credential_path(value, credential) + '\n'
-        if credential
+        'LoadCredential=password:/usr/lib/lanrith/credentials/native/alloy-password\n'
+        'Environment=LANRITH_LOG_PASSWORD=%d/password\n'
+        if 'credential_name' in policy
         else ''
+    )
+    prepare = 'ExecStartPre=+/usr/lib/lanrith/logs-runtime prepare-local\n' if observer else ''
+    supervised = observer is not None or value.get('observability', {}).get('metrics', {}).get(
+        'enabled'
+    )
+    launch = (
+        '/usr/bin/alloy run --stability.level=public-preview --disable-reporting '
+        '--server.http.listen-addr=127.0.0.1:12345 '
+        '--storage.path=/var/lib/lanrith-alloy/state /etc/alloy/config.alloy'
     )
     unit = (
         '[Unit]\nDescription=Redact and export the router journal\n'
         'Requires=lanrith-services.service\nAfter=lanrith-services.service '
         'systemd-journald.service\n'
-        'BindsTo=lanrith-services.service nftables.service\n\n[Service]\nType=notify\n'
-        'NotifyAccess=main\n'
-        'User=alloy\nGroup=alloy\nSupplementaryGroups=systemd-journal\n'
+        'BindsTo=lanrith-services.service nftables.service\n'
+        + ('Wants=lanrith-log-health.service\n' if supervised else '')
+        + '\n[Service]\nType=exec\n'
+        + 'User=alloy\nGroup=alloy\nSupplementaryGroups=systemd-journal\n'
         'NetworkNamespacePath=/run/netns/'
         + service_plane.NAMESPACE
         + '\n'
         + credential_binding
-        + 'ExecStartPre=+/usr/lib/lanrith/logs-runtime stage\n'
-        'ExecStart=\nExecStart=/usr/lib/lanrith/logs-runtime run\nExecReload=\n'
+        + prepare
+        + f'ExecStart=\nExecStart={launch}\nExecReload=\n'
         'EnvironmentFile=\nWorkingDirectory=/var/lib/lanrith-alloy\n'
-        'TimeoutStartSec=70s\nTimeoutStopSec=20s\nWatchdogSec=30s\n'
+        'TimeoutStartSec=70s\nTimeoutStopSec=20s\n'
         'StateDirectory=lanrith/alloy\nStateDirectoryMode=0750\n'
         'BindPaths=/var/lib/lanrith/alloy:/var/lib/lanrith-alloy\n'
         'RuntimeDirectory=lanrith-logs\nRuntimeDirectoryMode=0750\nUMask=0027\n'
@@ -345,7 +432,33 @@ def render(value: dict, *, observer: dict | None = None) -> dict:
             'ReadWritePaths=/var/lib/lanrith-alloy /run/lanrith-logs '
             '-/run/lanrith-log-observations\n',
         )
+    health_units = {}
+    if supervised:
+        health_units['usr/lib/systemd/system/lanrith-log-health.service'] = (
+            '[Unit]\nDescription=Observe the Alloy component graph and delivery queue\n'
+            'After=alloy.service\nBindsTo=alloy.service\nPartOf=alloy.service\n'
+            'OnFailure=lanrith-log-restart.service\n'
+            '[Service]\nType=notify\nNotifyAccess=main\nWatchdogSec=30s\nTimeoutStartSec=70s\n'
+            'User=alloy\nGroup=alloy\nUMask=0027\n'
+            f'NetworkNamespacePath=/run/netns/{service_plane.NAMESPACE}\n'
+            'ExecStart=/usr/lib/lanrith/logs-runtime observe\n'
+            'ProtectSystem=strict\nProtectHome=yes\nPrivateDevices=yes\nPrivateTmp=yes\n'
+            'NoNewPrivileges=yes\nCapabilityBoundingSet=\nRestrictAddressFamilies=AF_UNIX AF_INET\n'
+            'IPAddressDeny=any\nIPAddressAllow=127.0.0.1/32\nReadWritePaths=/run/lanrith-logs'
+            + (' /run/lanrith-log-observations' if observer else '')
+            + '\n'
+        )
+        health_units['usr/lib/systemd/system/lanrith-log-restart.service'] = (
+            '[Unit]\nDescription=Restart Alloy after component graph failure\n'
+            '[Service]\nType=oneshot\n'
+            'ExecStart=/usr/bin/systemctl --no-block restart alloy.service\n'
+        )
+    if observer is not None:
+        health_units['usr/lib/tmpfiles.d/79-lanrith-log-observations.conf'] = (
+            'd /run/lanrith-log-observations :2700 :alloy :alloy -\n'
+        )
     return {
+        **health_units,
         'usr/share/lanrith/logs.json': canonical(policy).decode(),
         'etc/alloy/config.alloy': configuration(value, observer=observer),
         'etc/systemd/system/alloy.service.d/60-lanrith.conf': unit,

@@ -15,10 +15,10 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from lanrith.compiler.boot import boot_policy
 from lanrith.contracts.release import release
-from lanrith.runtime.factory import factory
 from lanrith.runtime.update import image_operation, slot_state, update
 from lanrith.runtime.update import operations as runtime
 from tests.support.checks import check_fixture
+from tests.support.legacy import factory, legacy_slots
 
 MIN_INITIALIZATION_SECONDS = 2
 SLOT_MARKER_SCHEMA = 2
@@ -111,11 +111,12 @@ def failed_completion(root: Path, installed: dict) -> None:
             patch.object(update, 'IMAGE_LOCK_DIR', lockdir),
             patch.object(runtime, 'health', gate),
             patch.object(image_operation, 'time', SimpleNamespace(monotonic=times.__next__)),
-            patch('lanrith.runtime.credentials.credential_operation.wait_ready', return_value=True),
             patch('lanrith.runtime.update.steady_recovery.runtime_fallback') as fallback,
         ):
             try:
-                image_operation.complete(policy_path, deadline_seconds=30)
+                image_operation.complete(
+                    policy_path, deadline_seconds=30, fallback=fallback if bound else None
+                )
             except release.ReleaseError as error:
                 if 'readiness deadline expired' not in str(error):
                     raise AssertionError from error
@@ -238,14 +239,15 @@ def _check_tpm_standby(root: Path, installed: dict, rows: dict) -> None:
     sys.stdout.flush()
     check_fixture(
         worker(root) == 0
-        and slot_state.read_health(installed, max_age_seconds=60)['standby']['available']
+        and legacy_slots.read_health(installed, max_age_seconds=60)['standby']['available']
     )
     standby = rows[6]['device']
     run('dmsetup', 'create', 'slot-fixture-holder', '--table', '0 16 linear ' + standby + ' 0')
     try:
         check_fixture(
             worker(root) == 0
-            and slot_state.read_health(installed, max_age_seconds=60)['standby']['busy'] == ['root']
+            and legacy_slots.read_health(installed, max_age_seconds=60)['standby']['busy']
+            == ['root']
         )
     finally:
         run('dmsetup', 'remove', 'slot-fixture-holder')
@@ -324,7 +326,7 @@ def _check_initialization_deadline(
     (root / 'delay').write_text('0')
     check_fixture(
         check()[1]['standby']['available']
-        and slot_state.marker(marker)['schema'] == SLOT_MARKER_SCHEMA
+        and legacy_slots.marker(marker)['schema'] == SLOT_MARKER_SCHEMA
     )
     sys.stdout.write('Retry verified LUKS2, verity and the recovered initialization marker\n')
     sys.stdout.flush()
@@ -370,7 +372,7 @@ def exercise(root: Path, stack: ExitStack, *, tpm: bool) -> None:
             raise
         check_fixture((root / 'accepted').is_file())
         (root / 'accepted').unlink()
-        return round(time.monotonic() - start, 2), slot_state.read_health(
+        return round(time.monotonic() - start, 2), legacy_slots.read_health(
             installed, max_age_seconds=30
         )
 
@@ -378,7 +380,7 @@ def exercise(root: Path, stack: ExitStack, *, tpm: bool) -> None:
     check_fixture(report['standby']['available'] and not report['active_short'])
     marker = directory / 'slots-initialized'
     check_fixture(
-        slot_state.marker(marker)
+        legacy_slots.marker(marker)
         == {'schema': 2, 'disk_uuid': rows[7]['disk_uuid'], 'state_partuuid': rows[7]['uuid']}
     )
     sys.stdout.write(

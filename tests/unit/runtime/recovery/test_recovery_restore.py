@@ -33,7 +33,6 @@ class RestoreWorkflowTests(unittest.TestCase):
         def mock(obj: object, name: str, **kwargs: object) -> Mock:
             return self.stack.enter_context(patch.object(obj, name, **kwargs))
 
-        mock(restore.recovery_backup_preflight, 'policy', side_effect=lambda v: v)
         mock(
             restore.recovery_backup_preflight,
             'inspect_restore',
@@ -44,8 +43,8 @@ class RestoreWorkflowTests(unittest.TestCase):
             },
         )
         mock(restore.release, 'read', return_value=json.dumps({'image_id': 'lanrith'}).encode())
-        mock(restore.factory, 'verified_root', return_value=('/dev/recovery', None))
-        mock(restore.factory, 'secure_boot')
+        mock(restore.boot_device, 'verified_root', return_value=('/dev/recovery', None))
+        mock(restore.boot_device, 'secure_boot')
         mock(restore.recovery_inputs, 'canonical_disk', side_effect=lambda v: '/dev/' + v)
         mock(restore.recovery_inputs, 'disk_snapshot', side_effect=lambda _d: ({}, []))
         mock(

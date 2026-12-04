@@ -6,7 +6,6 @@ import hashlib
 import re
 from typing import TYPE_CHECKING
 
-from lanrith.compiler.credentials.units import image_gate
 from lanrith.contracts.credentials import extension_credential_values as values
 from lanrith.contracts.release.release import canonical, require
 
@@ -36,18 +35,15 @@ def render(
             'usr/share/lanrith/extension-credentials/' + extension + '.json': canonical(
                 selected
             ).decode(),
-            'usr/lib/systemd/system/' + stem + '-ready.service': image_gate(
-                '/usr/bin/lanrith-extension-credentials ' + extension + ' gate',
-                remain=core_required,
-            ),
         }
         for unit in selected['units']:
             result['etc/systemd/system/' + unit + '.d/50-lanrith-extension-credentials.conf'] = (
-                '[Unit]\nRequires='
-                + stem
-                + '-ready.service\nAfter='
-                + stem
-                + '-ready.service\n\n[Service]\n'
+                '[Service]\n'
+                + (
+                    ''
+                    if core_required
+                    else 'ExecCondition=/usr/bin/lanrith-runtime accepted-boot\n'
+                )
                 + ''.join(
                     'LoadCredential=' + item['reference'] + ':' + item['path'] + '\n'
                     for item in selected['credentials']

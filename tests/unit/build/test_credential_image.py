@@ -16,8 +16,9 @@ from lanrith.compiler import render as config
 from lanrith.compiler import runtime_plan
 from lanrith.compiler.credentials import credential_config
 from lanrith.compiler.network import service_plane
+from lanrith.compiler.routing.routing import resolve_passwords
 from lanrith.contracts.release.release import ReleaseError
-from lanrith.runtime.credentials import credential_operation, systemd_credential
+from tests.native.host_access.ssh_listeners_systemd import run as ssh_command
 from tests.support.credentials.catalog import declaration
 from tests.support.credentials.credential_image import fixture
 from tests.support.dns.authoritative import declaration as dns_declaration
@@ -27,6 +28,55 @@ from tests.support.routing.declarations import declaration as routing_declaratio
 
 class ImageCredentialsTests(unittest.TestCase):
     """Bind image credentials before creating the private build workspace."""
+
+    def test_supplied_ssh_identity_is_admitted_and_owned_by_the_slot(self) -> None:
+        """Install a specific key and reject encrypted keys or a mismatched pin."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            key = root / 'host'
+            ssh_command('/usr/bin/ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', key)
+            fingerprint = ssh_command(
+                '/usr/bin/ssh-keygen', '-lf', key.with_suffix('.pub')
+            ).stdout.split()[1]
+            owner = minimal()
+            owner['administration'].update(
+                host_key_credential='router_ssh',
+                host_key_pin={'generation': 'retain', 'fingerprint': fingerprint},
+            )
+            owner['credentials'] = {'router_ssh': {'file': str(key)}}
+            base = root / 'base'
+            base.touch()
+            build.assembly(owner, base, root / 'build', version='0.1.0', sequence=1)
+            tree = root / 'build/mkosi.extra'
+            installed = tree / 'etc/ssh/ssh_host_ed25519_key'
+            self.assertEqual(installed.read_bytes(), key.read_bytes())
+            self.assertEqual(stat.S_IMODE(installed.stat().st_mode), 0o600)
+            self.assertFalse((tree / 'usr/lib/lanrith/ensure-ssh-host-key').exists())
+            self.assertFalse(
+                (
+                    tree / 'usr/lib/lanrith/lanrith/runtime/host_access/ensure_ssh_host_key.py'
+                ).exists()
+            )
+
+            owner['administration']['host_key_pin']['fingerprint'] = 'SHA256:' + 'A' * 43
+            with self.assertRaisesRegex(ReleaseError, 'router_ssh'):
+                credential_image.resolve(config.normalize(owner), {})
+            ssh_command('/usr/bin/ssh-keygen', '-p', '-q', '-P', '', '-N', 'fixture', '-f', key)
+            with self.assertRaisesRegex(ReleaseError, 'router_ssh'):
+                credential_image.resolve(config.normalize(owner), {})
+
+    def test_headscale_password_must_match_one_marker_in_the_final_file(self) -> None:
+        """Accept the declared password once and fail closed on ambiguous templates."""
+        marker = '@HEADSCALE_BGP_PASSWORD@'
+        password = credential_image.validate_headscale_password({}, b'a' * 64 + b'\n')
+        self.assertEqual(resolve_passwords(marker, {}, {}, password), 'a' * 64)
+        for invalid in ('', marker * 2, marker + '@LANRITH_BGP_00@'):
+            with self.subTest(invalid=invalid), self.assertRaises(ReleaseError):
+                resolve_passwords(invalid, {}, {}, password)
+        with self.assertRaises(ReleaseError):
+            resolve_passwords(marker, {}, {}, None)
+        with self.assertRaises(ReleaseError):
+            credential_image.validate_headscale_password({}, b'bad')
 
     def test_missing_credentials_fail_before_any_build_workspace_is_created(self) -> None:
         """Missing credentials fail before any build workspace is created."""
@@ -69,10 +119,21 @@ class ImageCredentialsTests(unittest.TestCase):
                 ).is_symlink()
             )
 
-            gate = (tree / 'usr/lib/systemd/system/lanrith-credential-ready.service').read_text()
-
-            self.assertIn('TimeoutStartSec=30s', gate)
-            self.assertNotIn('setup', gate)
+            self.assertFalse(list(tree.rglob('lanrith-credential-*.service')))
+            frr = tree / 'etc/frr/frr.conf'
+            self.assertIn(selected['vpn_bgp'].strip(), frr.read_bytes())
+            self.assertNotIn(b'@LANRITH_BGP_', frr.read_bytes())
+            self.assertIn(
+                selected['radius_wired'].strip(),
+                (tree / 'etc/freeradius/3.0/proxy.conf').read_bytes(),
+            )
+            self.assertIn(
+                selected['first_tsig'].strip(), (tree / 'etc/bind/lanrith-keys.conf').read_bytes()
+            )
+            self.assertEqual(
+                selected['ingest'].removesuffix(b'\n'),
+                (tree / 'usr/lib/lanrith/credentials/native/alloy-password').read_bytes(),
+            )
             for path in tree.rglob('*'):
                 if path.is_file() and not path.is_symlink():
                     self.assertNotIn(
@@ -83,54 +144,29 @@ class ImageCredentialsTests(unittest.TestCase):
             self.assertNotIn('ReadWritePaths=/var/lib/snmp /usr/', snmp)
             self.assertIn('-c /usr/lib/lanrith/credentials/core/monitor_user/snmpd.conf', snmp)
 
-    def test_reader_gates_cover_the_actual_image_inputs_and_keep_the_v1_binding(self) -> None:
-        """Reader gates cover the actual image inputs and keep the v1 binding."""
+    def test_image_consumers_run_without_provisioning_and_keep_the_v1_binding(self) -> None:
+        """Keep the signed catalog stable when removing provisioning services."""
         with tempfile.TemporaryDirectory() as temporary:
             value = fixture(Path(temporary))
-
-            selected = credential_config.catalog(value)
-
             self.assertEqual(
                 hashlib.sha256(credential_config.encoded(value)).hexdigest(),
                 '551907efdc6416c0aa2de95ffd39ee01ed69fe8bf66ed81d93e7ab6780622bf6',
             )
-
             files = config.render(value)
-            helper_units = {
-                'bgp-token': 'lanrith-routing-credentials.service',
-                'tsig-base64': 'lanrith-dns-state.service',
-                'radius-secret': 'lanrith-radius-runtime.service',
-                'directory-password': 'lanrith-policy-reader-setup.service',
-                'log-password': 'alloy.service',
-                'snmp-user': 'snmpd.service',
-            }
-            for kind, unit in helper_units.items():
-                prefix = 'etc/systemd/system/' + unit + '.d/'
-                native = '\n'.join(
-                    text
-                    for path, text in files.items()
-                    if path == 'usr/lib/systemd/system/' + unit or path.startswith(prefix)
-                )
-                items = [row for row in selected['credentials'] if row['format'] == kind]
-                gate = 'lanrith-credential-' + kind + '.service'
-
-                self.assertIn('Requires=' + gate + '\nAfter=' + gate + '\n', native)
-                self.assertIn(
-                    'ExecStart=/usr/bin/lanrith-credentials gate ' + kind + '\n',
-                    files['usr/lib/systemd/system/' + gate],
-                )
-                loaded = {
-                    line.removeprefix('LoadCredential=')
-                    for line in native.splitlines()
-                    if line.startswith('LoadCredential=')
-                }
-                if kind == 'snmp-user':
-                    self.assertFalse(loaded)
-                    self.assertIn('-c ' + items[0]['path'], native)
-                else:
-                    self.assertEqual(
-                        loaded, {row['reference'] + ':' + row['path'] for row in items}
-                    )
+            units = ''.join(body for name, body in files.items() if 'systemd/system/' in name)
+            for retired in (
+                'lanrith-credentials',
+                'lanrith-credential-',
+                'lanrith-radius-runtime',
+                'lanrith-routing-credentials',
+                'lanrith-policy-reader-setup',
+                'snmp-runtime prepare',
+            ):
+                self.assertNotIn(retired, units)
+            self.assertIn(
+                'LoadCredential=password:/usr/lib/lanrith/credentials/native/alloy-password', units
+            )
+            self.assertIn('-config-directory /etc/router-policy-agent/reader', units)
 
     def test_missing_and_malformed_inputs_are_rejected(self) -> None:
         """Missing and malformed inputs are rejected."""
@@ -312,41 +348,19 @@ class ImageCredentialsTests(unittest.TestCase):
                 ),
             )
 
-            catalog = credential_config.catalog(value)
-            for supplied in (first, second, first):
+            for number, supplied in enumerate((first, second)):
+                tree = root / f'slot-{number}'
+                config.write(value, tree)
+                credential_image.install(tree, value, supplied, {})
 
-                def read(
-                    path: Path, _maximum: int, _uid: int, *, credentials: dict = supplied
-                ) -> bytes:
-                    item = next(i for i in catalog['credentials'] if i['path'] == str(path))
-                    return credentials[item['reference']]
+            def slot_password(number: int) -> bytes:
+                return (
+                    root / f'slot-{number}/usr/lib/lanrith/credentials/native/alloy-password'
+                ).read_bytes()
 
-                with (
-                    patch.object(credential_operation, 'catalog', return_value=catalog),
-                    patch.object(systemd_credential, 'read', side_effect=read),
-                    patch.object(credential_operation.credential_store, 'Store') as store,
-                    patch.object(credential_operation.time, 'sleep') as sleep,
-                ):
-                    self.assertTrue(
-                        credential_operation.wait_ready({'credential_delivery': 'image'})
-                    )
-                    store.assert_not_called()
-                    sleep.assert_not_called()
-            with (
-                patch.object(credential_operation, 'catalog', return_value=catalog),
-                patch.object(systemd_credential, 'read', side_effect=FileNotFoundError),
-                patch.object(credential_operation.time, 'sleep') as sleep,
-            ):
-                with self.assertRaises(FileNotFoundError):
-                    credential_operation.wait_ready({'credential_delivery': 'image'})
-                sleep.assert_not_called()
-
-    def test_no_credentials_needed_for_minimal_router_and_no_runtime_mutation(self) -> None:
-        """Build the minimal router without requesting credentials or changing device state."""
-        self.assertEqual(credential_image.resolve(config.normalize(minimal()), {}), {})
-        for action in ('status', 'stage', 'commit'):
-            with self.assertRaisesRegex(ReleaseError, 'new image'):
-                credential_operation.execute({'credential_delivery': 'image'}, {'action': action})
+            self.assertEqual(slot_password(0), first['ingest'].removesuffix(b'\n'))
+            self.assertEqual(slot_password(1), second['ingest'].removesuffix(b'\n'))
+            self.assertEqual(slot_password(0), first['ingest'].removesuffix(b'\n'))
 
     def test_basic_disabled_and_unused_integrations_build_without_secret_files_or_gate(
         self,

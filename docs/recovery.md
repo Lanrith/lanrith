@@ -5,9 +5,9 @@ candidate can return to the accepted image while keeping that state. Recovery
 does not offer a shell, package installation or configuration editing. Normal
 changes are delivered through an operator-triggered signed image update.
 
-This implementation targets fresh installations. Existing systems that lack
-the image state contract need a separate migration or a fresh installation.
-Legacy TPM token migration remains disabled.
+Moving from a v1 or v2 installation requires an external export of any data
+you need to keep, followed by a fresh installation. Between compatible v3
+releases the router retains its encrypted volume and both A/B update slots.
 
 ## Build inputs
 
@@ -21,11 +21,11 @@ profile needs verified device ownership or retained translation identities.
 They affect generated recovery artifacts and are not installed as runtime
 configuration.
 
-For TPM installations, the builder uses direct SHA-256 PCRs 7 and 15 and signed
-PCR 11. It unlocks state in the verified initrd, enrolls the offline recovery
-key during first installation, and extends PCR 15 before switching root. It
-then verifies that the enrolled TPM token cannot unseal again in that boot.
-The recovery key must be recorded outside the router during installation.
+For TPM installations, the external installer enrolls the physical TPM against
+direct PCRs 7 and 15 and signed PCR 11. It confirms the operator’s offline
+recovery key before handoff. The installed initrd opens the bound state volume
+with native cryptsetup, mounts it at `/sysroot/var` and extends PCR 15. A failed
+extension blocks switch-root. The second unseal attempt belongs to qualification.
 
 The stable PCR signing authority authorizes its signed images, including the
 compatible fallback. This policy does not implement TPM NV anti-rollback or
@@ -164,18 +164,13 @@ For a deliberate manual rollback, systemd-boot's `d` key sets the selected entry
 as the persistent default. An automatic fallback preserves the existing accepted
 default and needs no manual change.
 
-On a candidate failure, the initrd checks the bound fallback bytes, verified
-root metadata, state contract and TPM policy. It requests a reboot only while
-the failed candidate is running, the bound previous release is the persistent
-default and the loader has no pending one-shot. A conflicting choice stays in
-place for the operator.
-
-The failure service and emergency console share one automatic attempt per
-boot and signed initrd identity. The default verification budget is 900
-seconds. Set `hardware.boot.fallback_timeout_seconds` (1 to 86400 seconds)
-for the time measured with both slots on the deployment's storage. Measure
-the time to the prompt with a failed candidate. Uninterruptible device I/O
-requires a separately qualified hardware watchdog.
+On a candidate failure the initrd checks the loader’s counted entry, selected
+UKI, persistent default and ESP partition UUID. It mounts the bound ESP
+read-only and checks the predecessor UKI against its signed SHA-256 digest.
+A valid result permits a reboot to the existing default. A missing predecessor,
+an outstanding one-shot or a failed accepted slot leaves the router in recovery.
+The default timeout for the predecessor checks is 900 seconds. Set
+`hardware.boot.fallback_timeout_seconds` for the target storage.
 
 ## Serial recovery
 
@@ -185,12 +180,12 @@ authentication, the menu shows the commands available for the current boot.
 
 - `status` shows fallback eligibility or the one-shot selected this session.
 - `fallback` verifies the bound previous slot while it is still the persistent
-  default. Enter its exact deployment number to select it for one boot.
+  default. Enter its exact deployment number to confirm a return to that default.
 - `reboot` boots the fallback confirmed in this session.
 - `exit` closes the session.
 
 The menu has no arbitrary command, filesystem path or root-login action.
-The persistent default survives a serial one-shot. After acceptance the new
+The serial menu preserves the persistent default. After acceptance the new
 release is the default. The serial menu then offers `status` and `exit`.
 For manual recovery, use the firmware console to reach the bootloader or
 boot the independently signed recovery medium.

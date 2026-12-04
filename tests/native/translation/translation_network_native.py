@@ -15,7 +15,6 @@ import time
 from collections.abc import Callable
 from functools import partial
 from pathlib import Path
-from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 import tests.support.translation.translation_reference as ref
@@ -23,6 +22,7 @@ from lanrith.contracts.release.release import ReleaseError
 from lanrith.runtime.translation import translation_runtime as runtime
 from tests.native.translation.nat46_pmtu_native import nat46_pmtu
 from tests.support.checks import check_fixture
+from tests.support.translation import routes as qual_routes
 from tests.support.translation.translation_reference import FOUR, SERVERS, SIX, UPPER, WAN
 from tests.support.translation.tun_policy import prepare
 
@@ -64,45 +64,26 @@ def lifecycle(manifest: dict) -> None:
     expect_failure(start, 'Conflicting')
     command('ip', '-6', 'route', 'del', prefix, 'dev', 'p6')
     start()
-    runtime.status(manifest)
+    qual_routes.status(manifest)
     stop()
 
-    # Start with an owned, down TUN, original source setting, and a foreign
-    # address. Introduce an ordinary concurrent writer at the last insertion.
+    # Leave an unmarked TUN with a foreign address untouched. An interrupted
+    # exclusive creation can be resumed once the original empty link is available.
     index = runtime.create_link(manifest, uid)
     command('ip', 'address', 'add', '192.0.2.78/32', 'dev', name)
     command('ip', '-6', 'address', 'add', 'fdab::78/128', 'dev', name, 'nodad')
-    previously = runtime.address_state(name)['addr_info']
+    previously = runtime.address_state(name)
     setting = Path('/proc/sys/net/ipv4/conf', name, 'accept_local')
     old = setting.read_text()
-    original = runtime.run
-
-    def competing(*arguments: str, json_output: bool = False) -> str | list[dict]:
-        if arguments[:5] == ('ip', '-6', 'route', 'add', prefix):
-            command('ip', '-6', 'route', 'add', prefix, 'dev', 'p6')
-        return original(*arguments, json_output=json_output)
-
-    with patch.object(runtime, 'run', side_effect=competing):
-        expect_failure(start, 'Conflicting')
+    expect_failure(start, 'unmarked TUN')
     check_fixture(runtime.existing(manifest, uid) == index)
-    check_fixture(setting.read_text() == old)
-    state = runtime.address_state(name)
-    if not ('UP' not in state['flags'] and state['addr_info'] == previously):
-        raise AssertionError(state)
-    check_fixture(not runtime.routes(pool) and runtime.routes(prefix)[0]['dev'] == 'p6')
-    command('ip', '-6', 'route', 'del', prefix, 'dev', 'p6')
+    check_fixture(runtime.address_state(name) == previously and setting.read_text() == old)
+    check_fixture(not runtime.routes(pool) and not runtime.routes(prefix))
+
     command('ip', 'address', 'del', '192.0.2.78/32', 'dev', name)
-
     command('ip', '-6', 'address', 'del', 'fdab::78/128', 'dev', name)
-
-    def same_route(*arguments: str, json_output: bool = False) -> str | list[dict]:
-        if arguments[:5] == ('ip', '-6', 'route', 'add', prefix):
-            command(*arguments)
-        return original(*arguments, json_output=json_output)
-
-    with patch.object(runtime, 'run', side_effect=same_route):
-        start()
-    runtime.status(manifest)
+    start()
+    qual_routes.status(manifest)
     stop()
     command('ip', 'link', 'add', name, 'type', 'dummy')
     expect_failure(stop, 'unowned')
@@ -115,20 +96,20 @@ def test_health(components: dict) -> None:
     for name, target in (('nat46', '10.251.0.4'), ('nat64-internal', '10.250.0.200')):
         manifest = components[name]
         command('ip', 'route', 'add', target + '/32', 'dev', 'c4')
-        expect_failure(partial(runtime.status, manifest), target)
+        expect_failure(partial(qual_routes.status, manifest), target)
         check_fixture(runtime.owned_route(name, manifest['pool']))
         command('ip', 'route', 'del', target + '/32', 'dev', 'c4')
-        runtime.status(manifest)
+        qual_routes.status(manifest)
     manifest = components['nat64']
     target = str(ip.ip_network(manifest['prefix']).network_address + int(ip.ip_address(WAN)))
     command('ip', '-6', 'route', 'add', target + '/128', 'dev', 'p6', 'table', '123')
     command(
         'ip', '-6', 'rule', 'add', 'pref', '101', 'iif', 'c6', 'from', SIX + '2/128', 'table', '123'
     )
-    expect_failure(partial(runtime.status, manifest), f'{target} from {SIX}2 on c6')
+    expect_failure(partial(qual_routes.status, manifest), f'{target} from {SIX}2 on c6')
     command('ip', '-6', 'rule', 'del', 'pref', '101')
     command('ip', '-6', 'route', 'flush', 'table', '123')
-    runtime.status(manifest)
+    qual_routes.status(manifest)
 
 
 def install(
@@ -262,7 +243,7 @@ def run(root: Path, package: Path) -> None:
         ref.command('nft', '-f', str(root / 'identity-egress.nft'))
         unit('start', *(c['unit'] for c in components.values()))
         for manifest in components.values():
-            runtime.status(manifest)
+            qual_routes.status(manifest)
         test_health(components)
         mac = json.loads(command(*ref.inside('c4', 'ip', '-j', 'link', 'show', 'eth0')))[0][
             'address'
@@ -317,7 +298,7 @@ def run(root: Path, package: Path) -> None:
         for flow in flows:
             flow.check(allowed=True)
         for manifest in components.values():
-            runtime.status(manifest)
+            qual_routes.status(manifest)
         nat46_pmtu(components['nat46'])
         for flow in flows:
             flow.check(allowed=True)

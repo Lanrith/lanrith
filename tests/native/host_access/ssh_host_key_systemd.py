@@ -12,12 +12,12 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from tests.native.host_access.ssh_listeners_systemd import (
-    CHECK,
     PORT,
     ROOT,
     UNIT,
     V4,
     V6,
+    check_banner,
     config,
     run,
     stage,
@@ -65,10 +65,11 @@ def stage_guest() -> None:
         ROOT / 'mkosi/base/mkosi.extra/usr/lib/systemd/system' / SERVICE,
         Path('/run/systemd/system') / SERVICE,
     )
-    write(
-        '/run/systemd/system/nftables.service',
-        '[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=/bin/true\n',
-    )
+    for unit in ('nftables.service', 'lanrith-firewall-floor.service'):
+        write(
+            '/run/systemd/system/' + unit,
+            '[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=/bin/true\n',
+        )
     prepare_network()
 
 
@@ -104,11 +105,12 @@ def start(*, expected: str | bool | None = None) -> str | None:
                     run('journalctl', '-b', '-u', UNIT, '-u', SERVICE).stdout,
                 )
             )
-        check_fixture(f'{V4}:{PORT}' not in run('ss', '-nlt').stdout)
+        keys = run('ssh-keyscan', '-T', '2', '-p', str(PORT), V4, check=False)
+        check_fixture(not keys.stdout.strip())
         return None
     if result.returncode:
         raise AssertionError(run('journalctl', '-b', '-u', UNIT, '-u', SERVICE).stdout)
-    run(CHECK)
+    check_banner(V4)
     keys = run('ssh-keyscan', '-T', '5', '-p', str(PORT), '-t', 'ed25519', V4).stdout
     if not (
         len([line for line in keys.splitlines() if line and not line.startswith('#')]) == 1

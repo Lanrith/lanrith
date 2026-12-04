@@ -2,6 +2,7 @@
 
 import json
 import os
+import stat
 import tempfile
 import unittest
 from collections.abc import Callable, Sequence
@@ -11,8 +12,6 @@ from typing import ParamSpec, TypeVar
 from unittest.mock import ANY, patch
 
 from lanrith.contracts.release import release
-from lanrith.runtime.boot import early_failure, measured_boot, tpm_migration
-from lanrith.runtime.factory import factory
 from lanrith.runtime.update import (
     image_operation as operation,
 )
@@ -50,6 +49,15 @@ class PromotionTests(unittest.TestCase):
                 return os.stat_result(fields)
             return info
 
+        original_fstat = os.fstat
+
+        def owned_fstat(descriptor: int) -> os.stat_result:
+            info = original_fstat(descriptor)
+            if stat.S_ISDIR(info.st_mode):
+                return owned_stat(Path(f'/proc/self/fd/{descriptor}').readlink())
+            return info
+
+        stack.enter_context(patch.object(os, 'fstat', owned_fstat))
         stack.enter_context(patch.object(Path, 'stat', owned_stat))
         stack.enter_context(
             patch.object(Path, 'lstat', lambda path: owned_stat(path, follow_symlinks=False))
@@ -97,7 +105,7 @@ class PromotionTests(unittest.TestCase):
         )
         stack.enter_context(patch.object(runtime, 'installed', side_effect=lambda: self.running))
         stack.enter_context(
-            patch.object(runtime.health_observation, 'status', return_value={'result': 'passed'})
+            patch.object(runtime, 'health_status', return_value={'result': 'passed'})
         )
 
         def inspect_boot(args: Sequence[str | Path], **_: object) -> str | None:
@@ -167,6 +175,11 @@ class PromotionTests(unittest.TestCase):
         self.assertEqual(operation.visible_accepted(self.current), self.record['candidate'])
         self.assertTrue(runtime.publish()['accepted'])
         self.assertEqual(runtime.telemetry()['deployment_sequence'], 10)
+        self.assertEqual(self.observation.stat().st_mode & 0o777, 0o644)
+        receipt = self.observation.with_name('committed-boot.json')
+        self.assertEqual(receipt.stat().st_mode & 0o777, 0o644)
+        private = operation.state_path(self.current).with_name('accepted-image.json')
+        self.assertEqual(private.stat().st_mode & 0o777, 0o600)
 
     def test_target_retry_must_succeed_before_promotion(self) -> None:
         """Target retry must succeed before promotion."""
@@ -255,7 +268,7 @@ class PromotionTests(unittest.TestCase):
                     with self.assertRaises(release.ReleaseError):
                         runtime.telemetry()
                 self.health.reset_mock()
-                operation.fallback_boot(self.installed)
+                operation.fallback_boot(self.installed, fallback=steady_recovery.runtime_fallback)
 
                 self.assertTrue(self.health.called)
                 self.assertEqual(operation.visible_accepted(self.current), self.record['candidate'])
@@ -343,12 +356,13 @@ class PromotionTests(unittest.TestCase):
 
         with (
             patch.object(operation, 'save_accepted', side_effect=PowerCut),
+            patch.object(operation.state_contract, 'remember'),
             self.assertRaises(PowerCut),
         ):
             operation.promote_running(self.current)
         self.health.side_effect = release.ReleaseError('health refused')
         with patch.object(steady_recovery, 'runtime_fallback') as restore:
-            operation.fallback_boot(self.installed)
+            operation.fallback_boot(self.installed, fallback=steady_recovery.runtime_fallback)
         restore.assert_called_once_with(self.current, restore_promoted=True, restored=ANY)
 
         self.assertEqual(operation.load(self.current)['error'], 'readiness-failed')
@@ -381,7 +395,7 @@ class PromotionTests(unittest.TestCase):
                     'binding': binding,
                 }
             },
-            recovery_state={},
+            recovery_state={'fallback_contract': {}},
             tpm_policy={'test': True},
         )
         self.boot(self.current)
@@ -389,6 +403,7 @@ class PromotionTests(unittest.TestCase):
         # Simulate an interruption after the phase was recorded but before removing the intent.
         with (
             patch.object(operation, 'finish_promotion', side_effect=PowerCut),
+            patch.object(operation.state_contract, 'remember'),
             self.assertRaises(PowerCut),
         ):
             operation.promote_running(self.current)
@@ -421,37 +436,36 @@ class PromotionTests(unittest.TestCase):
 
         with ExitStack() as checks:
             for module, fn, replacement in (
-                (early_failure, 'failure_identity', None),
-                (factory, 'secure_boot', None),
-                (factory, 'state_metadata', (str(disk), 'state', {})),
-                (factory, 'verified_root', ('/', {15})),
+                (steady_recovery, 'validate_fallback_binding', None),
+                (steady_recovery.image_contract, 'compatible', None),
+                (update, 'root_disk', (str(disk), {15})),
                 (update, 'boot_esp', esp),
                 (update, 'geometry', rows),
-                (measured_boot, 'verify', {}),
-                (tpm_migration, 'bound_uki_roothash', 'f' * 64),
-                (tpm_migration, 'partition_digest', 'a' * 64),
+                (update, 'partition_digest', 'a' * 64),
             ):
                 checks.enter_context(patch.object(module, fn, return_value=replacement))
             inspect = checks.enter_context(
                 patch.object(
-                    tpm_migration,
-                    'inspect_fallback_state',
+                    steady_recovery.state_contract,
+                    'check_retained',
                     side_effect=release.ReleaseError('retained state refused'),
                 )
             )
             checks.enter_context(patch.object(update, 'command', side_effect=command))
 
             with self.assertRaisesRegex(release.ReleaseError, 'retained state refused'):
-                operation.fallback_boot(self.installed)
+                operation.fallback_boot(self.installed, fallback=steady_recovery.runtime_fallback)
             self.assertEqual(events, [])
             self.assertEqual(update.default_entry(), self.current['uki_name'])
             inspect.side_effect = lambda *_args: events.append('retained')
             with patch.object(update, 'command', return_value='') as refused:
                 with self.assertRaisesRegex(release.ReleaseError, 'default'):
-                    operation.fallback_boot(self.installed)
+                    operation.fallback_boot(
+                        self.installed, fallback=steady_recovery.runtime_fallback
+                    )
                 refused.assert_called_once_with(['bootctl', 'set-default', uki.name])
             events.clear()
-            operation.fallback_boot(self.installed)
+            operation.fallback_boot(self.installed, fallback=steady_recovery.runtime_fallback)
 
         self.assertEqual(events, ['retained', 'selector', 'reboot'])
         self.boot(self.previous)

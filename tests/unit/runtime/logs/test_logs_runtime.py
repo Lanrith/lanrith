@@ -3,7 +3,6 @@
 import json
 import os
 import signal
-import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -11,6 +10,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from lanrith.runtime.logs import logs_runtime as runtime
+from lanrith.runtime.observations import log_health
 
 
 def metrics(healthy: str | int = 9, evaluating: str = '0', **states: float) -> str:
@@ -44,42 +44,6 @@ def exporter_metrics() -> str:
 class LogSupervisorTests(unittest.TestCase):
     """Require the active exporter components and their protected credentials for boot."""
 
-    def test_copied_credential_requires_the_exporter_owner_and_private_single_file(self) -> None:
-        """Copied credential requires the exporter owner and private single file."""
-        owner = 2001 if os.geteuid() == 0 else os.geteuid()
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            path = root / 'ingest'
-            path.write_bytes(b'synthetic-credential\n')
-            if os.geteuid() == 0:
-                os.chown(path, owner, owner)
-            path.chmod(0o400)
-            with (
-                mock.patch.dict(os.environ, CREDENTIALS_DIRECTORY=str(root)),
-                mock.patch.object(
-                    runtime.pwd, 'getpwnam', return_value=SimpleNamespace(pw_uid=owner)
-                ),
-            ):
-                self.assertEqual(runtime.credential('ingest'), b'synthetic-credential')
-                path.chmod(0o440)
-
-                with self.assertRaises(ValueError):
-                    runtime.credential('ingest')
-                path.chmod(0o400)
-                os.link(path, root / 'alias')
-
-                with self.assertRaises(ValueError):
-                    runtime.credential('ingest')
-                (root / 'alias').unlink()
-
-                with (
-                    mock.patch.object(
-                        runtime.pwd, 'getpwnam', return_value=SimpleNamespace(pw_uid=owner + 1)
-                    ),
-                    self.assertRaises(ValueError),
-                ):
-                    runtime.credential('ingest')
-
     def test_complete_root_graph_is_required(self) -> None:
         """Complete root graph is required."""
         for value in (metrics(), metrics(12), metrics(exited=0, unknown=0)):
@@ -110,54 +74,16 @@ class LogSupervisorTests(unittest.TestCase):
         self.assertFalse(runtime.pipeline_healthy(metrics(7, exited=1), minimum_components=7))
         self.assertFalse(runtime.pipeline_healthy(metrics(7)))
 
-    def test_credential_free_staging_does_not_read_or_write_a_secret(self) -> None:
-        """Credential free staging does not read or write a secret."""
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            (root / 'password').write_bytes(b'obsolete-synthetic-password')
-            with (
-                mock.patch.object(runtime, 'load', return_value={'authentication': 'none'}),
-                mock.patch.object(runtime, 'RUNTIME', root),
-                mock.patch.object(runtime.os, 'getuid', return_value=0),
-                mock.patch.object(runtime.os, 'geteuid', return_value=0),
-                mock.patch.object(runtime.os, 'chown'),
-                mock.patch.object(
-                    runtime.pwd, 'getpwnam', return_value=SimpleNamespace(pw_uid=2001)
-                ),
-                mock.patch.object(
-                    runtime.grp, 'getgrnam', return_value=SimpleNamespace(gr_gid=2001)
-                ),
-                mock.patch.object(runtime, 'credential') as read,
-                mock.patch.object(runtime, 'write') as write,
-            ):
-                runtime.stage()
-                read.assert_not_called()
-                write.assert_not_called()
-
-                self.assertFalse((root / 'password').exists())
-
-    def test_exited_component_prevents_readiness_and_is_reaped(self) -> None:
-        """Exited component prevents readiness and is reaped."""
-        child = mock.Mock()
-        child.poll.return_value = None
+    def test_unhealthy_graph_exhausts_startup_deadline(self) -> None:
+        """Readiness remains withheld when the component graph never starts."""
         with (
-            mock.patch.object(runtime.subprocess, 'Popen', return_value=child) as launch,
             mock.patch.object(runtime, 'health', side_effect=runtime.LogsRuntimeError),
             mock.patch.object(runtime.time, 'monotonic', side_effect=[0, 2]),
             mock.patch.object(runtime, 'notify') as notify,
-            mock.patch.dict(
-                os.environ, NOTIFY_SOCKET='@fixture', WATCHDOG_PID='1', WATCHDOG_USEC='1'
-            ),
+            self.assertRaises(runtime.LogsRuntimeError),
         ):
-            with self.assertRaises(runtime.LogsRuntimeError):
-                runtime.supervise(startup_seconds=1)
-            notify.assert_not_called()
-            child.terminate.assert_called_once()
-            child.wait.assert_called_once_with(timeout=10)
-
-            self.assertEqual(launch.call_args.args[0], runtime.ALLOY)
-            for key in ('NOTIFY_SOCKET', 'WATCHDOG_PID', 'WATCHDOG_USEC'):
-                self.assertNotIn(key, launch.call_args.kwargs['env'])
+            runtime.observe(startup_seconds=1)
+        notify.assert_not_called()
 
     def test_transient_scrape_timeout_retries_without_bypassing_validation(self) -> None:
         """Transient scrape timeout retries without bypassing validation."""
@@ -219,38 +145,18 @@ class LogSupervisorTests(unittest.TestCase):
 
     def test_failed_component_after_readiness_exits_for_service_restart(self) -> None:
         """Exit after a previously ready component fails so the service can restart it."""
-        child = mock.Mock()
-        child.poll.return_value = None
         previous = {name: signal.getsignal(name) for name in (signal.SIGTERM, signal.SIGINT)}
         with (
-            mock.patch.object(runtime.subprocess, 'Popen', return_value=child),
             mock.patch.object(runtime, 'health', side_effect=[None, runtime.LogsRuntimeError]),
             mock.patch.object(runtime, 'publish_observation'),
             mock.patch.object(runtime.time, 'sleep'),
             mock.patch.object(runtime, 'notify') as notify,
         ):
             with self.assertRaises(runtime.LogsRuntimeError):
-                runtime.supervise()
+                runtime.observe()
             self.assertEqual(notify.call_args_list, [mock.call('READY=1'), mock.call('WATCHDOG=1')])
-            child.terminate.assert_called_once()
 
         self.assertEqual({name: signal.getsignal(name) for name in previous}, previous)
-
-    def test_unresponsive_child_is_killed_with_bounded_wait(self) -> None:
-        """Unresponsive child is killed with bounded wait."""
-        child = mock.Mock()
-        child.poll.return_value = None
-        child.wait.side_effect = [subprocess.TimeoutExpired('fixture', 10), 0]
-        with (
-            mock.patch.object(runtime.subprocess, 'Popen', return_value=child),
-            mock.patch.object(runtime, 'health', side_effect=runtime.LogsRuntimeError),
-            mock.patch.object(runtime.time, 'monotonic', side_effect=[0, 2]),
-            self.assertRaises(runtime.LogsRuntimeError),
-        ):
-            runtime.supervise(startup_seconds=1)
-        child.kill.assert_called_once()
-
-        self.assertEqual(child.wait.call_args_list, [mock.call(timeout=10), mock.call(timeout=2)])
 
     def test_exporter_observation_selects_only_its_log_series_and_bounds_values(self) -> None:
         """Exporter observation selects only its log series and bounds values."""
@@ -330,7 +236,7 @@ class LogSupervisorTests(unittest.TestCase):
             return json.dumps(value).encode()
 
         with (
-            mock.patch.object(runtime, 'read', side_effect=published),
+            mock.patch.object(log_health, 'read', side_effect=published),
             mock.patch.object(runtime.time, 'monotonic_ns', side_effect=lambda: clock[0]),
         ):
             self.assertEqual(runtime.read_observation(owner=os.getuid()), value)
@@ -377,9 +283,6 @@ class LogSupervisorTests(unittest.TestCase):
 
     def test_optional_local_health_write_failure_keeps_remote_watchdog(self) -> None:
         """Optional local health write failure keeps remote watchdog."""
-        child = mock.Mock()
-        child.poll.side_effect = [None, 0, 0]
-
         state = runtime.observation(exporter_metrics(), local=True)
 
         def publish(_value: dict, path: Path) -> None:
@@ -388,15 +291,14 @@ class LogSupervisorTests(unittest.TestCase):
                 raise PermissionError(msg)
 
         with (
-            mock.patch.object(runtime.subprocess, 'Popen', return_value=child),
             mock.patch.object(runtime, 'health', return_value=state) as health,
             mock.patch.object(runtime, 'publish_observation', side_effect=publish) as output,
-            mock.patch.object(runtime.time, 'sleep'),
+            mock.patch.object(runtime.time, 'sleep', side_effect=InterruptedError),
             mock.patch.object(runtime, 'notify') as notify,
             mock.patch.object(runtime.uuid, 'uuid4', return_value=SimpleNamespace(hex='a' * 32)),
         ):
-            with self.assertRaisesRegex(runtime.LogsRuntimeError, 'exporter exited'):
-                runtime.supervise(local=True)
+            with self.assertRaises(InterruptedError):
+                runtime.observe(local=True)
             health.assert_called_once_with(local=True, minimum_components=12)
 
             self.assertEqual(

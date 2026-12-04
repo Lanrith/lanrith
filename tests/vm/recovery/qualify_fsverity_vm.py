@@ -28,7 +28,7 @@ import os, sys, time
 from pathlib import Path
 
 sys.path.insert(0, '/usr/lib/lanrith')
-from lanrith.runtime.factory import factory
+from lanrith.runtime.boot import device
 from lanrith.runtime.recovery import recovery_backup_verity as verity
 from lanrith.contracts.release import release
 from lanrith.runtime.update import update
@@ -37,8 +37,8 @@ point = Path('/run/synthetic-fsverity')
 mounted = False
 fd = None
 try:
-    factory.secure_boot()
-    recovery_disk, _ = factory.verified_root('/sysroot')
+    device.secure_boot()
+    recovery_disk, _ = device.verified_root('/sysroot')
     target = Path('/dev/disk/by-id/virtio-lanrith-state-test').resolve(strict=True)
     release.require(
         str(target) == '/dev/vdb' and str(target) != recovery_disk,

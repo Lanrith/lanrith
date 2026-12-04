@@ -507,8 +507,8 @@ def qualify(result: Path, base: Path) -> None:
                 *generation.render(observer),
                 'etc/passwd',
                 'etc/group',
-                'usr/lib/lanrith/lanrith/runtime/dns/dns_metadata.py',
-                'usr/lib/lanrith/lanrith/runtime/dns/dns_observations_runtime.py',
+                'usr/lib/lanrith/lanrith/runtime/observations/dns_metadata.py',
+                'usr/lib/lanrith/lanrith/runtime/observations/dns_observations_runtime.py',
                 'usr/lib/lanrith/lanrith/runtime/observations/observation_spool.py',
             )
         }

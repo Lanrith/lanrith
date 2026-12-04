@@ -12,11 +12,9 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from lanrith.contracts.release.release import ReleaseError
-from lanrith.runtime.boot import early_unlock as unlock
-from lanrith.runtime.boot import tpm_migration
-from lanrith.runtime.factory import factory
-from lanrith.runtime.recovery import recovery_enrollment
-from lanrith.runtime.update import security_profile
+from tests.native.boot import security_profile
+from tests.support.legacy import early_unlock as unlock
+from tests.support.legacy import factory, recovery_enrollment, tpm_migration
 
 
 class EarlyUnlockTests(unittest.TestCase):
@@ -147,7 +145,7 @@ class EarlyUnlockTests(unittest.TestCase):
                 patch.object(unlock, 'in_initrd'),
                 patch.object(unlock, 'OBSERVATION', Path('/unused-synthetic-observation')),
                 patch.object(unlock, 'command', side_effect=['{}', 'synthetic']),
-                patch('lanrith.runtime.boot.tpm_migration.validate', side_effect=lambda obj: obj),
+                patch('tests.support.legacy.tpm_migration.validate', side_effect=lambda obj: obj),
                 patch.object(
                     factory, 'state_tokens', side_effect=ReleaseError('incomplete header')
                 ),
@@ -208,7 +206,7 @@ class EarlyUnlockTests(unittest.TestCase):
         """Token probe does not turn missing tools or other errors into denial proof."""
         for code, expected in ((0, True), (2, True), (-1, False)):
             result = subprocess.CompletedProcess([], 0, str(code).encode() + b'\n', b'')
-            with patch.object(unlock.subprocess, 'run', return_value=result) as run:
+            with patch.object(subprocess, 'run', return_value=result) as run:
                 self.assertIs(unlock.token_test('/dev/synthetic8', '2'), expected)
                 args = run.call_args.args[0]
 
@@ -219,7 +217,7 @@ class EarlyUnlockTests(unittest.TestCase):
             result = subprocess.CompletedProcess([], 0, str(code).encode() + b'\n', b'')
 
             with (
-                patch.object(unlock.subprocess, 'run', return_value=result),
+                patch.object(subprocess, 'run', return_value=result),
                 self.subTest(code=code),
                 self.assertRaises(ReleaseError),
             ):
@@ -252,7 +250,7 @@ class EarlyUnlockTests(unittest.TestCase):
         with (
             patch.object(unlock, 'SYSROOT', root),
             patch.object(unlock, 'OBSERVATION', root / 'observation'),
-            patch('lanrith.runtime.recovery.recovery_enrollment.verified', return_value=True),
+            patch('tests.support.legacy.recovery_enrollment.verified', return_value=True),
             patch.object(unlock, 'in_initrd'),
             patch.object(unlock, 'command', side_effect=command),
             patch.object(
@@ -337,7 +335,7 @@ class EarlyUnlockTests(unittest.TestCase):
             with (
                 patch.object(unlock, 'SYSROOT', root),
                 patch.object(unlock, 'OBSERVATION', root / 'observation'),
-                patch('lanrith.runtime.recovery.recovery_enrollment.verified', return_value=True),
+                patch('tests.support.legacy.recovery_enrollment.verified', return_value=True),
                 patch.object(unlock, 'in_initrd'),
                 patch.object(unlock, 'command', side_effect=command),
                 patch.object(

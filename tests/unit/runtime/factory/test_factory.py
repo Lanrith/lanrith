@@ -2,16 +2,17 @@
 
 import copy
 import json
+import tempfile
 import unittest
 from collections.abc import Iterable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from unittest.mock import MagicMock, Mock, patch
 
 from lanrith.contracts.release.release import ReleaseError
-from lanrith.runtime.factory import factory
-from lanrith.runtime.factory.factory import eligible
-from lanrith.runtime.update.update import GUIDS
+from lanrith.runtime.factory import installer
+from lanrith.runtime.factory.installer import eligible
+from tests.support.legacy import factory
 
 
 @contextmanager
@@ -44,9 +45,9 @@ def target_fixture(answers: Iterable[str] | None = None) -> Iterator[tuple]:
     console = Mock()
     console.input.side_effect = answers
     with (
-        patch.object(factory, 'Path', side_effect=path),
+        patch.object(installer, 'Path', side_effect=path),
         patch.object(
-            factory, 'command', return_value=json.dumps({'blockdevices': [disk]})
+            installer, 'command', return_value=json.dumps({'blockdevices': [disk]})
         ) as command,
     ):
         yield installed, identity, console, command, link, disk
@@ -70,7 +71,7 @@ class FactorySelectionTests(unittest.TestCase):
                 console.input.side_effect = [identity, wrong, 'ERASE-AND-INSTALL ' + identity]
 
                 self.assertEqual(
-                    factory.target(installed, '/dev/boot-disk', console), '/dev/synthetic-disk'
+                    installer.target(installed, '/dev/boot-disk', console), '/dev/synthetic-disk'
                 )
                 self.assertEqual(console.input.call_count, 3)
                 self.assertEqual(command.call_count, 2)
@@ -92,7 +93,7 @@ class FactorySelectionTests(unittest.TestCase):
                 console.input.side_effect = [identity, *answers]
 
                 with self.assertRaises(ReleaseError):
-                    factory.target(installed, '/dev/boot-disk', console)
+                    installer.target(installed, '/dev/boot-disk', console)
                 self.assertEqual(command.call_count, 1)
                 self.assertEqual(console.input.call_count, len(answers) + 1)
 
@@ -114,7 +115,7 @@ class FactorySelectionTests(unittest.TestCase):
                 message = 'identity changed' if change == 'identity' else 'became ineligible'
 
                 with self.assertRaisesRegex(ReleaseError, message):
-                    factory.target(installed, '/dev/boot-disk', console)
+                    installer.target(installed, '/dev/boot-disk', console)
                 self.assertEqual(console.input.call_count, 3)
                 self.assertTrue(all(call.args[0][0] == 'lsblk' for call in command.call_args_list))
 
@@ -145,11 +146,13 @@ class FactorySelectionTests(unittest.TestCase):
                     'ERASE-AND-INSTALL ' + identity
                 ]
                 if admitted:
-                    self.assertEqual(factory.target(installed, '/dev/boot', console), disk['name'])
-                    self.assertTrue(factory.profile_allows(installed, recheck))
+                    self.assertEqual(
+                        installer.target(installed, '/dev/boot', console), disk['name']
+                    )
+                    self.assertTrue(installer.profile_allows(installed, recheck))
                 else:
                     with self.assertRaises(ReleaseError):
-                        factory.target(installed, '/dev/boot', console)
+                        installer.target(installed, '/dev/boot', console)
                     if not changed:
                         console.input.assert_not_called()
                 self.assertTrue(
@@ -213,61 +216,62 @@ class FactorySelectionTests(unittest.TestCase):
             with self.subTest(change=change):
                 self.assertFalse(eligible(value, '/dev/boot-disk', 80 * 1024**3))
 
-    def fixture(self) -> tuple:
-        """Prepare the installed slot metadata and partition layout for first boot."""
+    def test_provisioning_checks_offline_copy_before_retiring_bootstrap_password(self) -> None:
+        """Exercise the private keyfile and refuse retirement on failed confirmation."""
         installed = {
-            'storage': {'esp_mib': 1024, 'root_mib': 4096, 'state_mib': 65536},
-            'active_labels': {role: 'l_9_' + role.replace('-', '_') for role in GUIDS},
+            'boot': {},
+            'machine_id': 'a' * 32,
+            'state_partuuid': 'state-uuid',
+            'state_directory': '/var/lib/lanrith',
         }
-        rows = [{'type': 'c12a7328-f81f-11d2-ba4b-00a0c93ec93b', 'number': 1}] + [
-            {'type': guid, 'number': index, 'label': installed['active_labels'][role]}
-            for index, (role, guid) in enumerate(GUIDS.items(), 2)
-        ]
-        return installed, rows
-
-    def test_first_boot_refuses_foreign_layout_or_unverified_active_slot(self) -> None:
-        """Reject a foreign layout or an unverified active slot on first boot."""
-        installed, rows = self.fixture()
-        for observed, active in (([*rows, {'type': 'foreign'}], {2, 3}), (rows, {4, 5})):
-            with (
-                self.subTest(active=active),
-                patch.object(factory, 'geometry', return_value=observed),
-                patch.object(factory, 'command') as command,
-                patch.object(factory, 'repartition') as repartition,
-            ):
-                with self.assertRaises(ReleaseError):
-                    factory.prepare_state(installed, '/dev/synthetic', active)
-                command.assert_not_called()
-                repartition.assert_not_called()
-
-    def test_state_creation_uses_only_the_verified_disk_and_preserves_existing_state(self) -> None:
-        """State creation uses only the verified disk and preserves existing state."""
-        installed, rows = self.fixture()
-        state = {
-            'type': factory.VAR_GUID,
-            'number': 8,
+        row = {
+            'type': installer.VAR_GUID,
             'device': '/dev/synthetic8',
             'label': 'var',
-            'size': 64 * 1024**3,
+            'uuid': 'state-uuid',
         }
+        commands = []
+        for accepted in (False, True):
+            commands.clear()
 
-        capacity = json.dumps(
-            {'blockdevices': [{'ro': False, 'log-sec': 512, 'size': 128 * 1024**3}]}
-        )
-        with (
-            patch.object(factory, 'geometry', side_effect=[rows, [*rows, state]]),
-            patch.object(factory, 'command', side_effect=[capacity, '']) as command,
-            patch.object(factory, 'repartition') as repartition,
-        ):
-            factory.prepare_state(installed, '/dev/synthetic', {2, 3})
-            repartition.assert_called_once_with(installed, '/dev/synthetic', installed_root=True)
+            def execute(arguments: list[str], **kwargs: object) -> str:
+                commands.append(arguments)
+                if arguments[0] == 'systemd-repart':
+                    keyfile = Path(
+                        next(
+                            arg.split('=', 1)[1]
+                            for arg in arguments
+                            if arg.startswith('--key-file=')
+                        )
+                    )
+                    self.assertEqual(keyfile.stat().st_mode & 0o777, 0o600)
+                    self.assertEqual(arguments[-1], '/dev/synthetic')
+                if '--recovery-key' in arguments:
+                    self.assertTrue(kwargs['terminal'])
+                return json.dumps(
+                    {'tokens': {'1': {'type': 'systemd-recovery', 'keyslots': ['2']}}}
+                )
 
-            self.assertEqual(command.call_args.args[0], ['cryptsetup', 'isLuks', '/dev/synthetic8'])
-        with (
-            patch.object(factory, 'geometry', return_value=[*rows, state]),
-            patch.object(factory, 'command', return_value='') as command,
-            patch.object(factory, 'repartition') as repartition,
-        ):
-            factory.prepare_state(installed, '/dev/synthetic', {2, 3})
-            repartition.assert_not_called()
-            command.assert_called_once_with(['cryptsetup', 'isLuks', '/dev/synthetic8'])
+            with (
+                self.subTest(accepted=accepted),
+                tempfile.TemporaryDirectory() as temporary,
+                patch.object(
+                    installer.tempfile, 'TemporaryDirectory', return_value=nullcontext(temporary)
+                ),
+                patch.object(installer, 'SYSROOT', Path(temporary)),
+                patch.object(installer, 'require_physical_input'),
+                patch.object(installer, 'command', side_effect=execute),
+                patch.object(installer, 'geometry', return_value=[row]),
+                patch.object(installer.getpass, 'getpass', return_value='recorded copy'),
+                patch.object(installer, 'matches', return_value=accepted) as confirm,
+            ):
+                if accepted:
+                    installer.provision_state(installed, '/dev/synthetic')
+                else:
+                    with self.assertRaisesRegex(ReleaseError, 'offline recovery copy'):
+                        installer.provision_state(installed, '/dev/synthetic')
+                self.assertEqual(
+                    (Path(temporary) / 'var/lib/lanrith/provisioned-v3').is_file(), accepted
+                )
+                confirm.assert_called_once_with('/dev/synthetic8', '2', bytearray(b'recorded copy'))
+            self.assertEqual(any('--wipe-slot=password' in cmd for cmd in commands), accepted)

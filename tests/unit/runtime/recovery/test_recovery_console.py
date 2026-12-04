@@ -4,6 +4,7 @@ import hashlib
 import io
 import json
 import stat
+import termios
 import unittest
 from collections.abc import Callable
 from pathlib import Path
@@ -11,6 +12,7 @@ from types import SimpleNamespace
 from typing import Never
 from unittest.mock import patch
 
+from lanrith.build.recovery import media_policy
 from lanrith.contracts.release import release
 from lanrith.runtime.recovery import recovery_console as console
 
@@ -37,9 +39,9 @@ class ConsoleTests(unittest.TestCase):
 
     def test_policy_rejects_arbitrary_paths_unknown_fields_and_non_serial_ttys(self) -> None:
         """Policy rejects arbitrary paths unknown fields and non serial ttys."""
-        self.assertEqual(console.policy(self.policy()), self.policy())
+        self.assertEqual(media_policy.policy(self.policy()), self.policy())
         for tty in ('ttyUSB0', 'ttyAMA1', 'hvc0'):
-            self.assertEqual(console.policy({**self.policy(), 'tty': tty})['tty'], tty)
+            self.assertEqual(media_policy.policy({**self.policy(), 'tty': tty})['tty'], tty)
         for change in (
             {'tty': 'tty0'},
             {'tty': '../../ttyS0'},
@@ -51,11 +53,12 @@ class ConsoleTests(unittest.TestCase):
             {'state_uuid': '../wrong'},
         ):
             with self.subTest(change=change), self.assertRaises(release.ReleaseError):
-                console.policy({**self.policy(), **change})
+                media_policy.policy({**self.policy(), **change})
         state_uuid = '12345678-1234-1234-1234-123456789abc'
 
         self.assertEqual(
-            console.policy({**self.policy(), 'state_uuid': state_uuid})['state_uuid'], state_uuid
+            media_policy.policy({**self.policy(), 'state_uuid': state_uuid})['state_uuid'],
+            state_uuid,
         )
 
     def test_offline_inputs_require_bounded_distinct_disk_and_partition_bindings(self) -> None:
@@ -67,7 +70,7 @@ class ConsoleTests(unittest.TestCase):
         }
         value = {**self.policy(), 'offline_inputs': inputs}
 
-        self.assertEqual(console.policy(value), value)
+        self.assertEqual(media_policy.policy(value), value)
         for change in (
             {'release_disk_by_id': self.policy()['disk_by_id']},
             {'release_disk_by_id': '/dev/disk/by-id/synthetic-part1'},
@@ -77,9 +80,9 @@ class ConsoleTests(unittest.TestCase):
             {'extra': 'unexpected'},
         ):
             with self.subTest(change=change), self.assertRaises(release.ReleaseError):
-                console.policy({**value, 'offline_inputs': {**inputs, **change}})
+                media_policy.policy({**value, 'offline_inputs': {**inputs, **change}})
         with self.assertRaises(release.ReleaseError):
-            console.policy({**self.policy(), 'disk_by_id': '/dev/disk/by-id/synthetic-part2'})
+            media_policy.policy({**self.policy(), 'disk_by_id': '/dev/disk/by-id/synthetic-part2'})
 
     def test_secret_verification_is_bounded_and_wrong_input_fails(self) -> None:
         """Secret verification is bounded and wrong input fails."""
@@ -144,14 +147,14 @@ class ConsoleTests(unittest.TestCase):
         }
         value = {**self.policy(), 'state_uuid': uuid, 'offline_backup': binding}
 
-        self.assertEqual(console.policy(value), value)
+        self.assertEqual(media_policy.policy(value), value)
         for changed in (
             {'target_disk_by_id': '/dev/disk/by-id/other'},
             {'state_uuid': '42345678-1234-1234-1234-123456789abc'},
             {'backup_disk_by_id': self.policy()['disk_by_id']},
         ):
             with self.assertRaises(release.ReleaseError):
-                console.policy({**value, 'offline_backup': {**binding, **changed}})
+                media_policy.policy({**value, 'offline_backup': {**binding, **changed}})
 
     def test_restore_is_not_offered_without_qualified_callback(self) -> None:
         """Restore is not offered without qualified callback."""
@@ -327,9 +330,9 @@ class ConsoleTests(unittest.TestCase):
         value = self.policy()
         with (
             patch.object(Path, 'resolve', return_value=Path('/dev/synthetic')),
-            patch.object(console.factory, 'secure_boot'),
+            patch.object(console.boot_device, 'secure_boot'),
             patch.object(
-                console.factory, 'verified_root', return_value=('/dev/recovery', [])
+                console.boot_device, 'verified_root', return_value=('/dev/recovery', [])
             ) as verified,
             patch.object(
                 console.repair, 'inspect_slot', return_value={'authorized_to_boot': False}
@@ -341,8 +344,8 @@ class ConsoleTests(unittest.TestCase):
 
         with (
             patch.object(Path, 'resolve', return_value=Path('/dev/synthetic')),
-            patch.object(console.factory, 'secure_boot'),
-            patch.object(console.factory, 'verified_root', return_value=('/dev/synthetic', [])),
+            patch.object(console.boot_device, 'secure_boot'),
+            patch.object(console.boot_device, 'verified_root', return_value=('/dev/synthetic', [])),
             patch.object(console.repair, 'inspect_slot') as inspect,
             self.assertRaises(release.ReleaseError),
         ):
@@ -351,9 +354,9 @@ class ConsoleTests(unittest.TestCase):
 
         with (
             patch.object(Path, 'resolve', return_value=Path('/dev/synthetic')),
-            patch.object(console.factory, 'secure_boot'),
+            patch.object(console.boot_device, 'secure_boot'),
             patch.object(
-                console.factory, 'verified_root', side_effect=release.ReleaseError('unverified')
+                console.boot_device, 'verified_root', side_effect=release.ReleaseError('unverified')
             ),
             patch.object(console.repair, 'inspect_slot') as inspect,
             self.assertRaises(release.ReleaseError),
@@ -364,7 +367,7 @@ class ConsoleTests(unittest.TestCase):
         with (
             patch.object(Path, 'resolve', return_value=Path('/dev/synthetic')),
             patch.object(
-                console.factory, 'secure_boot', side_effect=release.ReleaseError('insecure')
+                console.boot_device, 'secure_boot', side_effect=release.ReleaseError('insecure')
             ),
             patch.object(console.repair, 'inspect_slot') as inspect,
             self.assertRaises(release.ReleaseError),
@@ -384,8 +387,10 @@ class ConsoleTests(unittest.TestCase):
         }
         with (
             patch.object(Path, 'resolve', return_value=Path('/dev/synthetic')),
-            patch.object(console.factory, 'secure_boot') as secure,
-            patch.object(console.factory, 'verified_root', return_value=('/dev/recovery', set())),
+            patch.object(console.boot_device, 'secure_boot') as secure,
+            patch.object(
+                console.boot_device, 'verified_root', return_value=('/dev/recovery', set())
+            ),
             patch(
                 'lanrith.runtime.recovery.recovery_inputs.inspect',
                 return_value={'authorized_to_boot': False},
@@ -410,13 +415,13 @@ class ConsoleTests(unittest.TestCase):
         output = io.StringIO()
 
         with (
-            patch.object(console.termios, 'tcgetattr', return_value=saved),
-            patch.object(console.termios, 'tcsetattr') as change,
+            patch.object(termios, 'tcgetattr', return_value=saved),
+            patch.object(termios, 'tcsetattr') as change,
             self.assertRaises(OSError),
         ):
             console.secret_from_tty(stream, output)
         self.assertEqual(change.call_count, 2)
-        self.assertFalse(change.call_args_list[0].args[2][3] & console.termios.ECHO)
+        self.assertFalse(change.call_args_list[0].args[2][3] & termios.ECHO)
         self.assertEqual(change.call_args_list[1].args[2], saved)
 
     def test_state_inspection_requires_a_binding_and_wipes_the_offline_key(self) -> None:
@@ -480,7 +485,7 @@ class ConsoleTests(unittest.TestCase):
         with (
             patch.object(Path, 'resolve', return_value=Path('/dev/synthetic')),
             patch.object(
-                console.factory, 'secure_boot', side_effect=release.ReleaseError('insecure')
+                console.boot_device, 'secure_boot', side_effect=release.ReleaseError('insecure')
             ),
             patch('lanrith.runtime.recovery.recovery_state.open_readonly') as open_state,
             self.assertRaises(release.ReleaseError),
@@ -524,8 +529,8 @@ class ConsoleTests(unittest.TestCase):
         stream = SimpleNamespace(fileno=lambda: 9, readline=lambda _: b'synthetic\n')
         saved = [1, 2, 3, 15, 5, 6, []]
         with (
-            patch.object(console.termios, 'tcgetattr', return_value=saved),
-            patch.object(console.termios, 'tcsetattr') as change,
+            patch.object(termios, 'tcgetattr', return_value=saved),
+            patch.object(termios, 'tcsetattr') as change,
         ):
 
             class Output(io.StringIO):
@@ -535,7 +540,7 @@ class ConsoleTests(unittest.TestCase):
                     return super().write(value)
 
                 def assert_echo_disabled(self) -> None:
-                    if change.call_count != 1 or change.call_args.args[2][3] & console.termios.ECHO:
+                    if change.call_count != 1 or change.call_args.args[2][3] & termios.ECHO:
                         msg = 'Prompt appeared before terminal echo was disabled.'
                         raise AssertionError(msg)
 
@@ -571,8 +576,8 @@ class ConsoleTests(unittest.TestCase):
         with (
             patch.object(console.os, 'geteuid', return_value=0),
             patch.object(Path, 'is_file', return_value=True),
-            patch.object(console.factory, 'secure_boot'),
-            patch.object(console.factory, 'verified_root'),
+            patch.object(console.boot_device, 'secure_boot'),
+            patch.object(console.boot_device, 'verified_root'),
             patch.object(Path, 'stat', return_value=terminal),
             patch.object(console.os, 'fstat', return_value=terminal),
             patch.object(console, 'protected_file', side_effect=protected),
@@ -626,8 +631,8 @@ class ConsoleTests(unittest.TestCase):
         with (
             patch.object(console.os, 'geteuid', return_value=0),
             patch.object(Path, 'is_file', return_value=True),
-            patch.object(console.factory, 'secure_boot'),
-            patch.object(console.factory, 'verified_root'),
+            patch.object(console.boot_device, 'secure_boot'),
+            patch.object(console.boot_device, 'verified_root'),
             patch.object(Path, 'stat', return_value=terminal),
             patch.object(console.os, 'fstat', return_value=terminal),
             patch.object(console, 'protected_file', side_effect=protected),
@@ -654,8 +659,8 @@ class ConsoleTests(unittest.TestCase):
                 self.subTest(failing=failing),
                 patch.object(console.os, 'geteuid', return_value=0),
                 patch.object(Path, 'is_file', return_value=True),
-                patch.object(console.factory, 'secure_boot') as secure_boot,
-                patch.object(console.factory, 'verified_root') as verified_root,
+                patch.object(console.boot_device, 'secure_boot') as secure_boot,
+                patch.object(console.boot_device, 'verified_root') as verified_root,
                 patch.object(console, 'secret_from_tty') as prompt,
             ):
                 (
@@ -682,8 +687,8 @@ class ConsoleTests(unittest.TestCase):
         with (
             patch.object(console.os, 'geteuid', return_value=0),
             patch.object(Path, 'is_file', return_value=True),
-            patch.object(console.factory, 'secure_boot'),
-            patch.object(console.factory, 'verified_root'),
+            patch.object(console.boot_device, 'secure_boot'),
+            patch.object(console.boot_device, 'verified_root'),
             patch.object(Path, 'stat', return_value=terminal),
             patch.object(console.os, 'fstat', return_value=wrong_terminal),
             patch.object(

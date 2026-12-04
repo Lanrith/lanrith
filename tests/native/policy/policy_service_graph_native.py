@@ -27,7 +27,7 @@ import tests.native.policy.policy_observer_component_native as base
 from lanrith.contracts.release.release import canonical, require
 from lanrith.runtime.metrics import router_metrics_runtime
 from lanrith.runtime.policy import policy_runtime
-from tests.native.policy.policy_enrollment_native import interrupt_after
+from tests.native.policy.policy_enrollment_native import fixture_provision
 from tests.support.radius.declarations import provider_export
 
 BER_LONG_FORM = 128
@@ -439,7 +439,6 @@ class ServiceGraph:
         credential = self.credential = credentials / contract['directory']['credential_name']
         credential.write_text('synthetic-wire-only\n')
         credential.chmod(0o600)
-        policy_runtime.ENROLLMENT.parent.mkdir(mode=0o700, parents=True)
         for name in (
             BOOTSTRAP,
             READER,
@@ -459,19 +458,7 @@ class ServiceGraph:
             (units / name).write_text(
                 '[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=/usr/bin/true\n'
             )
-        # Crash after the installed helper's empty history has reached /var.
-        # The generated unit must resume this exact state when systemd starts.
-        interrupt_after(
-            contract,
-            policy_runtime,
-            'install_record',
-            lambda _directory, name, _value: name == 'state.json',
-        )
-        state = Path(contract['state_directory'])
-        require(
-            (state / 'state.json').exists() and not (state / 'ownership-epoch.json').exists(),
-            'Unexpected first-install interruption point.',
-        )
+        fixture_provision(contract)
         self.server = subprocess.Popen(
             [
                 '/usr/bin/nsenter',
@@ -675,8 +662,8 @@ class ServiceGraph:
             'generated-reader-setup-loads-systemd-credential-and-real-starttls-reader-without-controller-rules'
         )
         require(
-            policy_runtime.ENROLLMENT.is_file(),
-            'Generated bootstrap did not enroll persistent state.',
+            Path('/var/lib/lanrith/policy-agent/state.json').is_file(),
+            'Provisioned policy state is unavailable.',
         )
         info = Path('/proc') / str(self.paused) / 'status'
         status = info.read_text()

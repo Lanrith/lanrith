@@ -277,16 +277,14 @@ def main() -> None:
             'ro' in (metrics.OUTPUT.parent / 'root-options').read_text().strip().split(',')
         )
         check_fixture(
-            'lanrith_router_mount_read_only 0\n' in text
-            and 'lanrith_router_var_mounted_rw 1\n' in text
+            'lanrith_router_mount_read_only' not in text
+            and 'lanrith_router_var_mounted_rw' not in text
         )
         check_fixture('lanrith_router_firewall_startup_barrier_closed 1\n' in text)
         check_fixture('lanrith_router_policy_directory_age_seconds 1.0\n' in text)
         check_fixture('lanrith_router_policy_reader_latest_attempt{outcome="applied"} 1\n' in text)
         check_fixture('lanrith_router_policy_reader_attempt_timestamp_seconds ' in text)
-        check_fixture(
-            'lanrith_router_directory_trust_certificate_not_after_seconds{sha256="' in text
-        )
+        check_fixture('lanrith_router_directory_trust_certificate_not_after_seconds' not in text)
         check_fixture('lanrith_router_policy_status_query_timestamp_seconds ' in text)
         hooks = [
             line

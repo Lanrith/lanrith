@@ -14,9 +14,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from lanrith.contracts.credentials import credential_values, extension_credential_values
 from lanrith.contracts.release import release
 from lanrith.contracts.release.release import canonical, read, require, unique
-from lanrith.runtime.extensions.extension_credential_operation import index
 from lanrith.runtime.update import image_operation
 
+MAX_SELECTED_CREDENTIALS = 64
 MAX_PEERS = 1024
 MAX_RESPONSE_BYTES = 4096
 
@@ -28,6 +28,26 @@ PHASES = {
     'retired-fallback': 'fallback',
     'retired-candidate': 'candidate',
 }
+
+
+def index(value: dict) -> dict:
+    """Read the catalog index for the installed extensions."""
+    selected = value.get('extension_credential_catalogs', {})
+    require(
+        isinstance(selected, dict) and len(selected) <= MAX_SELECTED_CREDENTIALS,
+        'Extension credential index differs.',
+    )
+    for extension, row in selected.items():
+        extension_credential_values.namespace(extension)
+        require(
+            isinstance(row, dict)
+            and set(row) == {'sha256', 'core_required'}
+            and isinstance(row['sha256'], str)
+            and re.fullmatch(r'[0-9a-f]{64}', row['sha256'])
+            and type(row['core_required']) is bool,
+            'Extension credential index binding differs.',
+        )
+    return selected
 
 
 def bound(path: Path, digest: str) -> dict:
@@ -51,7 +71,21 @@ def inventory(root: Path) -> dict:
         selected = credential_values.validate_catalog(bound(path, digest))
         for item in selected['credentials']:
             units = credential_values.STARTUP_UNITS[item['format']]
-            if item['format'] == 'directory-password':
+            if (
+                item['path'].startswith('/usr/lib/lanrith/credentials/')
+                and not (root / 'usr/lib/systemd/system/lanrith-credential-ready.service').exists()
+            ):
+                units = {
+                    {
+                        'bgp-token': 'frr.service',
+                        'tsig-base64': 'named.service',
+                        'radius-secret': 'freeradius.service',
+                        'directory-password': 'lanrith-policy-reader.service',
+                        'log-password': 'alloy.service',
+                        'snmp-user': 'snmpd.service',
+                    }[item['format']]
+                }
+            elif item['format'] == 'directory-password':
                 # The v1 catalog spells both layouts identically. Read the
                 # booted slot's helper declaration to identify its real reader.
                 helpers = [

@@ -38,7 +38,12 @@ class MediaWriterTests(unittest.TestCase):
                 factory.mkdir()
                 (factory / 'factory.raw').write_bytes(b'x' * size)
                 target = Path('/dev/disk/by-id/usb-synthetic-media')
-                manifest = {'artifacts': [{'role': 'disk', 'name': 'factory.raw', 'size': size}]}
+                manifest = {
+                    'artifacts': [
+                        {'role': 'disk', 'name': 'installed.raw', 'size': 1},
+                        {'role': 'provisioner', 'name': 'factory.raw', 'size': size},
+                    ]
+                }
                 executed = []
 
                 def run(*args: str | Path) -> CompletedProcess:

@@ -156,11 +156,11 @@ fd.close()
 
 
 def command(
-    *argv: str | bytes | Path, data: str | None = None, check: bool = True
+    *argv: str | bytes | Path, data: str | None = None, check: bool = True, timeout: int = 2
 ) -> subprocess.CompletedProcess:
     """Run a reference translator command with a short timeout and optional input."""
     result = subprocess.run(
-        argv, check=False, input=data, text=True, capture_output=True, timeout=2
+        argv, check=False, input=data, text=True, capture_output=True, timeout=timeout
     )
     if check and result.returncode:
         msg = f'{Path(argv[0]).name}: {result.stderr[-1200:]}'

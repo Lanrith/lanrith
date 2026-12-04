@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from lanrith.contracts.release import image_contract, release
-from lanrith.runtime.factory import factory
+from lanrith.runtime.boot import device as boot_device
 from lanrith.runtime.update import repair, update
 
 PRIVATE_FILE_MODE = 0o600
@@ -117,7 +117,7 @@ def verify_mount(path: Path, mapping: str) -> None:
 
 
 def _state_partition(disk: str) -> dict:
-    boot_disk, _ = factory.verified_root('/sysroot')
+    boot_disk, _ = boot_device.verified_root('/sysroot')
     release.require(disk != boot_disk, 'Recovery state cannot be on the recovery boot disk.')
     layout = repair.disk_layout(disk)
     rows = update.geometry(disk)
@@ -130,7 +130,7 @@ def _state_partition(disk: str) -> dict:
         'Recovery state geometry differs from GPT.',
     )
     matches = [
-        row for row in rows if row.get('type') == factory.VAR_GUID and row.get('label') == 'var'
+        row for row in rows if row.get('type') == boot_device.VAR_GUID and row.get('label') == 'var'
     ]
     release.require(
         len(matches) == 1

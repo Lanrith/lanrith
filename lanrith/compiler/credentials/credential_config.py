@@ -8,7 +8,6 @@ from lanrith.compiler.dns import authoritative
 from lanrith.contracts.credentials.credential_values import (
     FORMAT_UNITS,
     FORMATS,
-    STARTUP_UNITS,
     UNITS,
     consumer_units,
     validate_catalog,
@@ -90,22 +89,7 @@ def render(value: dict) -> dict:
     if not result['credentials']:
         return {}
     if 'credentials' in value:
-        files = {
-            'usr/share/lanrith/credentials.json': canonical(result).decode(),
-            'usr/lib/systemd/system/lanrith-credential-ready.service': image_gate(
-                '/usr/bin/lanrith-credentials gate'
-            ),
-        }
-        for kind in sorted({item['format'] for item in result['credentials']}):
-            gate = 'lanrith-credential-' + kind + '.service'
-            files['usr/lib/systemd/system/' + gate] = image_gate(
-                '/usr/bin/lanrith-credentials gate ' + kind
-            )
-            for unit in STARTUP_UNITS[kind]:
-                files['etc/systemd/system/' + unit + '.d/50-lanrith-credentials.conf'] = (
-                    '[Unit]\nRequires=' + gate + '\nAfter=' + gate + '\n'
-                )
-        return files
+        return {'usr/share/lanrith/credentials.json': canonical(result).decode()}
     control = '/var/lib/lanrith/credential-provisioning'
     directories = sorted({str(PurePosixPath(i['path']).parent) for i in result['credentials']})
     hardening = (
