@@ -32,7 +32,7 @@ jobs:
           path: tools
           persist-credentials: false
       - id: plan
-        run: python3 tools/scripts/retry-runner-capacity.py plan --output "$RUNNER_TEMP/capacity-record.json"
+        run: python3 tools/scripts/maintenance/retry_runner_capacity.py plan --output "$RUNNER_TEMP/capacity-record.json"
       - id: upload
         if: steps.plan.outputs.archive == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -81,7 +81,7 @@ jobs:
           merge-multiple: true
       - name: Verify archived intent and unchanged source before one bounded retry
         run: |
-          python3 tools/scripts/retry-runner-capacity.py execute --plan intent/capacity-record.json \
+          python3 tools/scripts/maintenance/retry_runner_capacity.py execute --plan intent/capacity-record.json \
             --audit-tag "$AUDIT_TAG" --output "$RUNNER_TEMP/capacity-record.json"
       - id: upload
         if: always()

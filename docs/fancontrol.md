@@ -105,7 +105,7 @@ metrics listener or depend on monitoring, DNS, directory policy or translation.
 
 ## Verification
 
-`tests/test_fancontrol.py` uses synthetic hwmon devices to exercise CPU/NIC
+`tests/unit/runtime/fancontrol/test_fancontrol.py` uses synthetic hwmon devices to exercise CPU/NIC
 selection, maximum demand, hysteresis, missing/faulted sensors, stalls, startup
 and shutdown fallback, stable selectors, ambiguity, path rejection and ordinary
 user denial. Assembly tests cover both administration modes, required service

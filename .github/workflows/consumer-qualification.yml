@@ -31,13 +31,13 @@ jobs:
           persist-credentials: false
       - name: Prepare the isolated build runner
         run: |
-          python3 tools/scripts/prepare-runner.py --profile isolated-consumer
+          python3 tools/scripts/maintenance/prepare_runner.py --profile isolated-consumer
           sudo apt-get update -qq
           sudo apt-get install --yes python3-yaml openssl
       - name: Assemble and verify the canary with disposable credentials
         env:
           LANRITH_WORKFLOW_COMMIT: ${{ job.workflow_sha }}
-        run: python3 tools/scripts/qualify-consumer.py --owner owner --output "$RUNNER_TEMP/consumer-qualification.json"
+        run: python3 tools/scripts/qualify/qualify_consumer.py --owner owner --output "$RUNNER_TEMP/consumer-qualification.json"
       - id: report
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -68,4 +68,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           LANRITH_WORKFLOW_COMMIT: ${{ job.workflow_sha }}
-        run: python3 tools/scripts/archive-consumer-qualification.py --report evidence/consumer-qualification.json
+        run: python3 tools/scripts/qualify/archive_consumer_qualification.py --report evidence/consumer-qualification.json

@@ -119,7 +119,7 @@ isolated consumer canary. The template itself still skips update execution.
 From a checkout of this change, run:
 
 ```sh
-python3 scripts/setup-maintenance.py \
+python3 scripts/maintenance/setup_maintenance.py \
   --reviewer-id REVIEWER_APP_ID \
   --reviewer-key /path/to/reviewer.pem \
   --updater-key /path/to/updater.pem \
@@ -360,5 +360,5 @@ profile supplies those settings. Local accounts can still query link status.
 
 When Debian ships a trixie fix, qualify it with ordinary link status queries,
 a networkd restart, and the unprivileged configuration checks in
-`tests/networkd_native.py`. Other systemd components in the advisory require
+`tests/native/network/networkd_native.py`. Other systemd components in the advisory require
 their own package review.

@@ -3,7 +3,7 @@
 `schema: 1` accepts only documented fields. Duplicate fields, YAML aliases,
 unknown options, overlapping subnets, conflicting DHCP pools, invalid hardware
 selectors and undeclared management networks fail validation. See the
-[examples](../examples) and [compiler](../lanrith/config.py).
+[examples](../examples) and [compiler](../lanrith/compiler/render.py).
 
 | Field | Purpose |
 | --- | --- |
@@ -1011,7 +1011,7 @@ following JSON illustrates the export fields. Substitute the active revision.
 
 `endpoint` is the canonical IP of the RADIUS provider. The directory name,
 URL and DNs use the strings in the release. Hash the **provider export**
-using `hashlib.sha256(lanrith.release.canonical(export)).hexdigest()`. This
+using `hashlib.sha256(lanrith.contracts.release.release.canonical(export)).hexdigest()`. This
 encoding sorts JSON keys, uses ASCII escapes and compact separators, and ends
 with one newline. Pin the digest through the release owner's trusted channel.
 Requalify the active provider revision and its member and nonmember decisions

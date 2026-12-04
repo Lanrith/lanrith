@@ -81,8 +81,9 @@ fallback, serial recovery and independent recovery media.
 
 ## Development
 
-Run `python3 -m unittest discover -s tests -v` on Debian with PyYAML and OpenSSL.
-`tests/native.py` additionally needs nftables, Unbound, Kea and an isolated
+Run `make test-python` on Debian with PyYAML and OpenSSL. For Python tooling
+and the DNS test commands, see the [contributor guide](CONTRIBUTING.md).
+`tests/native/platform/native.py` additionally needs nftables, Unbound, Kea and an isolated
 network namespace. CI runs both. Full image and firmware qualification are
 separate gates; see [the qualification matrix](docs/qualification.md).
 

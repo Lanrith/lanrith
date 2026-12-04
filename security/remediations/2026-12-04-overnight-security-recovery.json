@@ -1,0 +1,52 @@
+{
+  "schema": 1,
+  "kind": "automation-remediation",
+  "date": "2026-12-04",
+  "repository": "Lanrith/lanrith",
+  "base_sha": "8495310a36f4da9b0433fe0489fa1aca17a13c24",
+  "pull_request": "https://github.com/Lanrith/lanrith/pull/135",
+  "incidents": [
+    {
+      "run": "https://github.com/Lanrith/lanrith/actions/runs/47201779823",
+      "problem": "The post-merge release failed Debian admission: FreeRADIUS 3.2.7+dfsg-1+deb13u2 is older than the deb13u3 fixes for CVE-2026-127029 and CVE-2026-127030. The same finding blocked repair qualification and later refactor qualification.",
+      "related_runs": [47170838732, 47205104937],
+      "automatic_remediation": "https://github.com/Lanrith/lanrith/pull/136"
+    },
+    {
+      "run": "https://github.com/Lanrith/lanrith/actions/runs/47208865813",
+      "problem": "Alloy's exact pinned go get failed. Its captured diagnostics were absent from the job log, and temporary diagnostic artifacts were subsequently cleaned up. The underlying error class cannot be established from the retained log."
+    },
+    {
+      "run": "https://github.com/Lanrith/lanrith/actions/runs/47295235701",
+      "problem": "Recovery still rejects the two component-notification proposal drafts covered by the pending repair. The repair also became incompatible with the subsequently merged Python layout.",
+      "archives": ["audit-proposal-47103586727-1", "audit-proposal-47103603063-1"]
+    },
+    {
+      "run": "https://github.com/Lanrith/lanrith/actions/runs/47295145557",
+      "problem": "The watchdog selects a deliberately skipped release-triggered security scan instead of the last actual assessment. This misreports the failure and can incorrectly reset the assessment freshness age."
+    },
+    {
+      "runs": [
+        "https://github.com/Lanrith/router-policy-agent/actions/runs/47294956484",
+        "https://github.com/Lanrith/discovery-bridge/actions/runs/47294680344"
+      ],
+      "problem": "Controller adoption correctly rejects the failed retained-security assessment. It requires a patched platform release and a healthy assessment; its admission policy is not changed by this repair."
+    }
+  ],
+  "changes": [
+    "Integrate current protected main and port the existing incomplete-response and component-notification recovery fixes and regressions into the new Python layout.",
+    "Select frozen Debian snapshots at 20261204T080000Z, matching the automatic security proposal's build-inputs.lock exactly. Independently retrieve the frozen Release metadata and regenerate build-inputs.json using the current refactored builder files. This brings the FreeRADIUS and OpenSSL security fixes into the repair's qualification build.",
+    "Route exact pinned Go dependency resolution through the existing three-attempt transport retry mechanism and expose failure diagnostics in the job log. Ignore only recognized download progress lines when classifying errors. Checksum, unknown-version, toolchain and mixed failures still stop immediately; compiler, tests and security scanner calls are not retried.",
+    "Ignore only conditional workflow_run skips when selecting the actual retained-security scan. Preserve failures, the 18-hour freshness threshold, and errors for unexpectedly skipped scheduled or manual scans."
+  ],
+  "validation": {
+    "focused": "69 API, archive, watchdog, Go-download and embedded-pin tests passed. Watchdog regression tests reproduced skipped scans masking missing and stale assessments before the fix.",
+    "required_checks": "make check-python passed: pinned Ruff formatting and lint, Python import boundaries, and 1715 unit tests with 100 skips. Source boundary, workflow trust boundary and git diff checks passed.",
+    "debian_lock": "The independently refreshed lockfile is byte-identical to PR136 head 00cac0880dca16cadb3426cd2aa77841c7f54d53. The build still authenticates Debian archive signatures and checks the resulting inventory against current advisories.",
+    "prior_automatic_cycle": "PR133 received reviewer App approval for head 1ee0fff53ebccb33b234280c5212d4d9b3442f5d and merged through the updater App at 2026-12-03T20:59:15Z. Its later release was blocked by fresh security findings.",
+    "prior_repair_release": "v0.1.44 is immutable; its update-record.json attestation independently verified against source and signer c173c2d41f0a81a1efc3cb9d8dff8b9d54904934, refs/heads/main and the build-base.yml workflow.",
+    "hosted": "Current-head source and native qualification must pass after this update is submitted. No approval or completed publication is claimed by this record."
+  },
+  "approval": "Changes to trusted automation require independent human approval after every current-head check passes. Preserve the original signed evidence, exact-head review and immutable release requirements.",
+  "remaining": "A successful patched release and fresh retained assessment must precede controller adoption. The two blocked drafts require deployment of this approved repair. Missing historical signed evidence cannot be reconstructed."
+}
