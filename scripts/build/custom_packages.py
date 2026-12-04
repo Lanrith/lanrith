@@ -233,7 +233,8 @@ def _build_pam(work: Path, output: Path, inputs: dict) -> dict:
     queries = advisories.cargo_queries(locked)
     diagnostic = work / 'pam-rssh-osv.json'
     feed_digest = advisories.assess(queries, diagnostic=diagnostic)
-    shutil.copyfile(ROOT / 'scripts/build/alloy/collect_notices.py', pam / 'collect_notices.py')
+    notices = pam / 'collect_notices.py'
+    shutil.copyfile(ROOT / 'scripts/build/alloy/collect_notices.py', notices)
     shutil.copyfile(ROOT / 'builders/pam/.dockerignore', pam / '.dockerignore')
     apt_identity = apt_security.stage(ROOT, pam, 'bookworm')
     pam_inputs = {
@@ -253,7 +254,7 @@ def _build_pam(work: Path, output: Path, inputs: dict) -> dict:
                 'containerfile': file_record(ROOT / 'builders/pam/Containerfile')['sha256'],
                 'context_filter': file_record(ROOT / 'builders/pam/.dockerignore')['sha256'],
                 'apt_security': apt_identity,
-                'notices': file_record(work / 'collect_notices.py')['sha256'],
+                'notices': file_record(notices)['sha256'],
             }
         )
     ).hexdigest()
