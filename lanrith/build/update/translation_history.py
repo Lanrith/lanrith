@@ -7,7 +7,9 @@ import os
 import tempfile
 from pathlib import Path
 
-from lanrith.compiler import intent
+import yaml
+
+from lanrith.compiler import intent, loader
 from lanrith.compiler.translation import translation
 from lanrith.contracts.release import release
 
@@ -111,6 +113,80 @@ def promote(root: Path, destination: Path, *, initialize: bool = False) -> None:
         os.close(directory)
 
 
+def _entry(mapping: yaml.MappingNode, name: str) -> yaml.Node | None:
+    for key, item in mapping.value:
+        if key.value == name:
+            return item
+    return None
+
+
+def _last_byte(node: yaml.Node) -> int:
+    """Locate the end of the value while preserving following comments and indentation."""
+    if isinstance(node, yaml.MappingNode) and not node.flow_style:
+        return _last_byte(node.value[-1][1])
+    if isinstance(node, yaml.SequenceNode) and not node.flow_style:
+        return _last_byte(node.value[-1])
+    return node.end_mark.index
+
+
+def promote_inline(root: Path, path: Path, *, initialize: bool = False) -> None:
+    """Advance the YAML reservation record using the accepted image and original file lock."""
+    release.require(path.resolve() == path.absolute(), 'Expected a canonical owner config path.')
+    directory = os.open(path.parent, os.O_DIRECTORY | os.O_RDONLY)
+    try:
+        fcntl.flock(directory, fcntl.LOCK_EX)
+        original = release.read(path, 1024 * 1024).decode()
+        config = loader.load(path)
+        declaration = config.get('translation', {}).get('nat64')
+        release.require(
+            isinstance(declaration, dict) and declaration.get('enabled'),
+            'Owner config requires an enabled NAT64 declaration.',
+        )
+        installed = read_object(root / 'usr/share/lanrith/installed.json')
+        release.require(
+            installed.get('machine_id') == config['hardware']['machine_id']
+            and installed.get('image_id') == config.get('release', {}).get('image_id', 'lanrith'),
+            'Accepted image identity differs from owner config.',
+        )
+        document = yaml.compose(original, Loader=yaml.SafeLoader)
+        section = _entry(_entry(document, 'translation'), 'nat64')
+        prior = _entry(section, 'retained_allocations')
+        with tempfile.TemporaryDirectory(dir=path.parent) as temporary:
+            record = Path(temporary) / 'history'
+            if prior is not None:
+                record.write_bytes(release.canonical(declaration['retained_allocations']))
+            promote(root, record, initialize=initialize)
+            updated = read_object(record)
+            release.require(
+                updated['pool'] == declaration.get('private_pool', '10.255.208.0/20'),
+                'Accepted reservation pool differs from owner config.',
+            )
+            if declaration.get('retained_allocations') == updated:
+                return
+            literal = json.dumps(updated, sort_keys=True)
+            if prior is not None:
+                text = original[: prior.start_mark.index] + literal + original[_last_byte(prior) :]
+            elif section.flow_style:
+                index = section.end_mark.index - 1
+                text = original[:index] + ', retained_allocations: ' + literal + original[index:]
+            else:
+                index = original.find('\n', _last_byte(section))
+                index = len(original) if index < 0 else index
+                insert = '\n' + ' ' * section.start_mark.column + 'retained_allocations: ' + literal
+                text = original[:index] + insert + original[index:]
+            stage = Path(temporary) / 'config.yaml'
+            stage.write_text(text)
+            stage.chmod(path.stat().st_mode & 0o777)
+            declaration['retained_allocations'] = updated
+            release.require(
+                loader.load(stage) == config and path.read_text() == original,
+                'Owner config changed during allocation handover.',
+            )
+            stage.replace(path)
+    finally:
+        os.close(directory)
+
+
 def main() -> None:
     """Promote reservation history from a verified release into the private build directory."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -120,9 +196,12 @@ def main() -> None:
         type=Path,
         help='Read-only root of the independently verified accepted release',
     )
-    parser.add_argument(
+    destination = parser.add_mutually_exclusive_group(required=True)
+    destination.add_argument(
+        '--owner-config', type=Path, help='Update inline NAT64 reservation history'
+    )
+    destination.add_argument(
         '--history',
-        required=True,
         type=Path,
         help='Current reviewed translation-allocations.json in a private build directory',
     )
@@ -133,7 +212,10 @@ def main() -> None:
     )
     args = parser.parse_args()
     try:
-        promote(args.accepted_root, args.history, initialize=args.initialize)
+        if args.owner_config:
+            promote_inline(args.accepted_root, args.owner_config, initialize=args.initialize)
+        else:
+            promote(args.accepted_root, args.history, initialize=args.initialize)
     except (ValueError, OSError) as error:
         parser.exit(1, f'{error}\n')
 

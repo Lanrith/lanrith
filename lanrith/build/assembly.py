@@ -252,6 +252,11 @@ class _Workspace:
         )
 
         self.value = config.normalize(self.value)
+        inline = config.inline_inputs(self.value)
+        if self.target_facts is None:
+            self.target_facts = inline.get('target_facts')
+        if self.retained_allocations is None:
+            self.retained_allocations = inline.get('retained_allocations')
         if isinstance(self.retained_allocations, dict) and 'schema' in self.retained_allocations:
             history_sequence = self.retained_allocations.get('deployment_sequence')
             require(

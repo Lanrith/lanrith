@@ -988,9 +988,18 @@ Extension references use `EXTENSION/NAME`:
 
 ```yaml
 credentials:
-  directory_bind: {file: /run/private-build/directory-password}
+  directory_bind: "${LANRITH_SERVICE_DIRECTORY_BIND}"
   example-addon/bootstrap: {file: /run/private-build/addon-bootstrap.json}
 ```
+
+An environment source is a complete `${LANRITH_SERVICE_NAME}` token. The validator
+records the name without reading a value. The builder reads only active references
+and checks their native formats. `LANRITH_SERVICE_CREDENTIALS` is reserved for
+existing bundle-based hosted builds. The `file:` form remains available locally.
+
+Place reviewed hardware observations under `hardware.facts` and existing NAT64
+reservations under `translation.nat64.retained_allocations`. Older owners can
+supply the corresponding JSON files. Select one source per setting.
 
 An enabled HTTPS log exporter can omit both `username` and `credential` for
 collectors without client authentication, or set `authentication: none`

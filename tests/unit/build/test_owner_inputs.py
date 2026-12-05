@@ -71,6 +71,26 @@ def write_inputs(owner: Path, options: dict[str, Path]) -> None:
 class OwnerInputTests(unittest.TestCase):
     """Snapshot the reviewed bytes and modes of owner inputs into a private workspace."""
 
+    def test_inline_owner_bindings_use_the_same_compilers(self) -> None:
+        """Inline hardware and reservations preserve the compiled network and ownership files."""
+        owner = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        value, options = declaration()
+        old = config.render(value, **options)
+        value['hardware']['facts'] = options['target_facts']
+        value['translation']['nat64']['retained_allocations'] = options['retained_allocations']
+
+        selected, files = owner_inputs.load(owner, value)
+        compiled = config.render(value)
+
+        self.assertEqual(selected, options)
+        self.assertEqual(files, {})
+        for name in old:
+            if name != 'usr/share/lanrith/configuration.sha256':
+                self.assertEqual(compiled[name], old[name], name)
+        write_inputs(owner, options)
+        with self.assertRaisesRegex(release.ReleaseError, 'duplicates an inline'):
+            owner_inputs.load(owner, value)
+
     def snapshot_fixture(self, root: Path) -> tuple:
         """Create an owner snapshot with a nested file of known mode and digest."""
         owner = root / 'owner'
