@@ -10,6 +10,7 @@ from pathlib import Path, PurePosixPath
 from typing import NamedTuple, Never
 
 from lanrith.build import credential_image, extensions, owner_workflow
+from lanrith.build.boot import boot_policy
 from lanrith.build.release import trust
 from lanrith.compiler import render as config
 from lanrith.contracts.release import release
@@ -200,8 +201,11 @@ def admit_owner(owner: Path) -> OwnerAdmission:
     release.require(keys[0] != keys[1], 'Boot and evidence signing authorities must be separate.')
     pins = integration_pins(owner, value)
     _, records = load(owner, value)
-    if value['hardware']['boot']['tpm'] == 'required':
-        release.public_key(owner / 'trust/pcr.crt')
+    if value['hardware']['boot'].get('tpm', 'required') == 'required':
+        pcr_certificate = owner / 'trust/pcr.crt'
+        boot_policy.certificate_key(
+            pcr_certificate if pcr_certificate.exists() else owner / 'trust/boot.crt'
+        )
     release.require(
         value['hostname'] != 'example-router'
         and not any(
