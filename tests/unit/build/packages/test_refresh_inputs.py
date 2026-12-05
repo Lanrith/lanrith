@@ -92,9 +92,9 @@ class SnapshotSelectionTests(unittest.TestCase):
         for dependency, minimum in (
             ('@vitest/mocker', (4, 1, 12)),
             ('undici', (7, 30, 1)),
-            ('minimatch', (11, 0, 8)),
+            ('minimatch', (11, 0, 10)),
             ('vite', (7, 3, 7)),
-            ('cross-spawn', (7, 1, 0)),
+            ('cross-spawn', (7, 1, 1)),
             ('react-router', (7, 18, 5)),
         ):
             with self.subTest(dependency=dependency):
