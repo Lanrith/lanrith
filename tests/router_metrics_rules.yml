@@ -20,6 +20,10 @@ tests:
     values: 1x18
   - series: lanrith_router_directory_tls_verified{job="router",instance="b"}
     values: 1x18
+  - series: lanrith_router_directory_tls_endpoints_verified{job="router",instance="b"}
+    values: 1x18
+  - series: lanrith_router_directory_tls_endpoints_total{job="router",instance="b"}
+    values: 1x18
   - series: lanrith_router_directory_tls_observation_timestamp_seconds{job="router",instance="b"}
     values: 1+15x18
   - series: lanrith_router_chrony_observation_timestamp_seconds{job="router",instance="b"}
@@ -44,6 +48,10 @@ tests:
     values: 1x18
   - series: lanrith_router_directory_tls_verified{job="router",instance="a"}
     values: 1x9 0 1x7
+  - series: lanrith_router_directory_tls_endpoints_verified{job="router",instance="a"}
+    values: 1x9 0 1x7
+  - series: lanrith_router_directory_tls_endpoints_total{job="router",instance="a"}
+    values: 1x18
   - series: lanrith_router_directory_tls_observation_timestamp_seconds{job="router",instance="a"}
     values: 1+15x18
   - series: lanrith_router_chrony_observation_timestamp_seconds{job="router",instance="a"}
@@ -299,6 +307,7 @@ tests:
   - {series: 'lanrith_router_metrics_query_success{job="router",instance="dir",collector="directory"}', values: '1x6 0 1x4'}
   - {series: 'lanrith_router_directory_tls_observation_timestamp_seconds{job="router",instance="dir"}', values: '0x6 stale 120+15x4'}
   - {series: 'lanrith_router_directory_tls_verified{job="router",instance="dir"}', values: '1x6 stale 0 1x3'}
+  - {series: 'lanrith_router_directory_tls_endpoints_verified{job="router",instance="dir"}', values: '1x6 stale 0 1x2 2'}
   - {series: 'lanrith_router_directory_tls_certificate_not_after_seconds{job="router",instance="dir"}', values: '200000x6 stale 0 200000x3'}
   - {series: 'lanrith_router_directory_tls_endpoints_total{job="router",instance="dir"}', values: '1x11 2'}
   - {series: 'lanrith_directory_issued_leaf_not_after_seconds{job="router",instance="dir"}', values: '200000x8 220000x3'}
@@ -679,3 +688,52 @@ tests:
     eval_time: 105s
     exp_samples:
     - {labels: 'lanrith:chrony_accuracy_state{job="rack",instance="limits"}', value: -1}
+- interval: 15s
+  input_series:
+  - {series: 'up{job="router",instance="native"}', values: '1x4'}
+  - {series: 'node_boot_time_seconds{job="router",instance="native"}', values: '0x4'}
+  - {series: 'lanrith_expected_router{job="router",instance="native",ntp="enabled"}', values: '1x4'}
+  - {series: 'lanrith_router_metrics_collection_timestamp_seconds{job="router",instance="native"}', values: '0+15x4'}
+  - {series: 'lanrith_router_metrics_collection_success{job="router",instance="native"}', values: '1x4'}
+  - {series: 'chrony_up{job="router",instance="native"}', values: '1 1 1 0 stale'}
+  - {series: 'chrony_tracking_leap_status{job="router",instance="native",leap_status="normal"}', values: '1 1 0 stale'}
+  - {series: 'chrony_tracking_leap_status{job="router",instance="native",leap_status="not synchronised"}', values: '0 0 1 stale'}
+  - {series: 'chrony_tracking_stratum{job="router",instance="native"}', values: '3 3 3 stale'}
+  - {series: 'chrony_tracking_info{job="router",instance="native",tracking_refid="0A000001",tracking_name="source",tracking_address="10.0.0.1"}', values: '1 1 1 stale'}
+  - {series: 'chrony_tracking_root_delay_seconds{job="router",instance="native"}', values: '0.25x2 stale'}
+  - {series: 'chrony_tracking_system_time_seconds{job="router",instance="native"}', values: '-0.25x2 stale'}
+  - {series: 'chrony_tracking_root_dispersion_seconds{job="router",instance="native"}', values: '0.125x2 stale'}
+  - {series: 'node_scrape_collector_success{job="router",instance="native",collector="filesystem"}', values: '1x4'}
+  - {series: 'node_filesystem_readonly{job="router",instance="native",mountpoint="/",device="root",fstype="erofs",device_error=""}', values: '1x4'}
+  - {series: 'node_filesystem_readonly{job="router",instance="native",mountpoint="/",device="duplicate",fstype="erofs",device_error=""}', values: '_ _ 1 1 stale'}
+  - {series: 'lanrith_router_expected_interface{job="router",instance="native",interface="lan"}', values: '1x4'}
+  - {series: 'lanrith_router_interface_present{job="router",instance="native",interface="lan"}', values: '0x4'}
+  - {series: 'node_scrape_collector_success{job="router",instance="native",collector="netclass"}', values: '1 1 1 0 1'}
+  promql_expr_test:
+  - expr: lanrith:chrony_state
+    eval_time: 15s
+    exp_samples: [{labels: 'lanrith:chrony_state{job="router",instance="native"}', value: 1}]
+  - expr: lanrith_router_chrony_clock_error_bound_seconds
+    eval_time: 15s
+    exp_samples: [{labels: 'lanrith_router_chrony_clock_error_bound_seconds{job="router",instance="native"}', value: 0.5}]
+  - expr: lanrith:chrony_state
+    eval_time: 30s
+    exp_samples: [{labels: 'lanrith:chrony_state{job="router",instance="native"}', value: 0}]
+  - expr: lanrith_router_chrony_clock_error_bound_seconds
+    eval_time: 30s
+    exp_samples: []
+  - expr: lanrith:chrony_state
+    eval_time: 45s
+    exp_samples: [{labels: 'lanrith:chrony_state{job="router",instance="native"}', value: -1}]
+  - expr: lanrith_router_mount_read_only
+    eval_time: 15s
+    exp_samples: [{labels: 'lanrith_router_mount_read_only{job="router",instance="native"}', value: 1}]
+  - expr: lanrith_router_mount_read_only
+    eval_time: 30s
+    exp_samples: []
+  - expr: lanrith_router_interface_carrier_up
+    eval_time: 15s
+    exp_samples: [{labels: 'lanrith_router_interface_carrier_up{job="router",instance="native",interface="lan"}', value: 0}]
+  - expr: lanrith_router_interface_carrier_up
+    eval_time: 45s
+    exp_samples: []

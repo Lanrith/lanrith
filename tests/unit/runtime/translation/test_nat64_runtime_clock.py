@@ -46,7 +46,7 @@ class Nat64RuntimeClockTests(unittest.TestCase):
 
         with ExitStack() as stack:
             for target, attribute, options in (
-                (runtime.translation_runtime, 'status', {}),
+                (runtime.routes, 'status', {}),
                 (runtime.allocations, 'secure_state_directory', {}),
                 (runtime.allocations, 'load', {'return_value': {}}),
                 (runtime.allocations, 'configuration', {'return_value': configuration}),

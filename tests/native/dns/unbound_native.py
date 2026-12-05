@@ -16,6 +16,7 @@ from lanrith.compiler import render as config
 from lanrith.runtime.network import service_runtime
 from tests.support.checks import check_fixture
 from tests.support.dns.authoritative import declaration
+from tests.support.network.service_plane import stage_network_commands
 
 DIG_NO_REPLY = 9
 
@@ -388,6 +389,7 @@ def qualify(platform: Path) -> None:
     network('wan', '198.51.100.1', '198.51.100.20')
     run('sysctl', '-qw', 'net.ipv4.ip_forward=1')
     run('nft', '-f', '/etc/nftables.conf')
+    stage_network_commands(plane)
     service_runtime.start(plane)
     certificate(work)
     ca = Path('/etc/ssl/certs/ca-certificates.crt')

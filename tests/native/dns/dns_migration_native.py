@@ -16,10 +16,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-from lanrith.build.runtime_files import install_commands, install_modules
 from lanrith.compiler import intent
 from lanrith.compiler import render as config
 from lanrith.compiler.dns import authoritative
+from scripts.maintenance import dns_migration
 from tests.support.checks import check_fixture
 from tests.support.dns.authoritative import declaration
 
@@ -34,6 +34,32 @@ PROJECT = Path(__file__).resolve().parents[3]
 ZONE = 'example.test'
 STATE = Path('/var/cache/bind/db.' + ZONE)
 JOURNAL = STATE.with_name(STATE.name + '.jnl')
+MIGRATION_UNIT = """[Unit]
+Description=Apply declared authoritative DNS RRset transitions
+RequiresMountsFor=/var/cache/bind
+Conflicts=named.service
+Before=named.service
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+User=bind
+Group=bind
+UMask=0077
+RuntimeDirectory=lanrith-dns-migrate
+RuntimeDirectoryMode=0700
+BindPaths=/run/lanrith-dns-migrate:/var/lib/bind
+WorkingDirectory=/var/lib/bind
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_NETLINK
+ProtectSystem=strict
+ReadWritePaths=/var/cache/bind
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+TimeoutStartSec=180
+ExecStart=/usr/bin/python3 /usr/lib/lanrith/lanrith/dns_migration.py --reconcile
+"""
 MIGRATE = 'lanrith-dns-migrate.service'
 KEY = Path('/run/dns-fixture.key')
 
@@ -45,28 +71,20 @@ def run(
     return subprocess.run(args, text=True, capture_output=True, check=check, timeout=35, **kwargs)
 
 
-def install_dns_commands(library: Path, *, migration: bool = False) -> None:
-    """Stage the DNS modules and the command paths used by the generated units."""
-    selected = ('runtime/dns/dns_runtime.py',)
-    if migration:
-        selected += ('runtime/dns/dns_migration.py',)
-
-    install_modules(library, selected)
-    install_commands(library, selected)
-
-
 def install(files: dict) -> None:
     """Install the rendered DNS migration files under the guest root."""
     for name, content in files.items():
         path = Path('/') / name
         path.parent.mkdir(exist_ok=True, parents=True)
+        if name == 'etc/bind/lanrith-keys.conf' and path.is_file() and not content:
+            continue
         path.write_text(content)
 
 
 def _systemctl(*args: str | Path) -> None:
     result = run('systemctl', *args, check=False)
     if result.returncode:
-        for unit in ('lanrith-dns-state', MIGRATE, 'named'):
+        for unit in (MIGRATE, 'named'):
             sys.stdout.write(
                 str(run('journalctl', '-u', unit, '-b', '--no-pager', '-n', '15').stdout) + '\n'
             )
@@ -144,7 +162,15 @@ def _install_migration_fixture(
     os.chown(STATE.parent, bind.pw_uid, bind.pw_gid)
     check_fixture(not (os.path.lexists(STATE) or os.path.lexists(JOURNAL)))
     install(authoritative.render(old))
-    install_dns_commands(Path('/usr/lib/lanrith/lanrith'), migration=True)
+    # This unit runs only inside the disposable maintenance fixture.
+    source = Path(dns_migration.__file__)
+    install(
+        {
+            'usr/lib/systemd/system/' + MIGRATE: MIGRATION_UNIT,
+            'usr/lib/lanrith/lanrith/dns_migration.py': source.read_text(),
+        }
+    )
+    run('systemd-tmpfiles', '--create', '/usr/share/lanrith/provisioning/dns-zones.conf')
     # Supply the generated named dependency edges with the isolated loopback
     # namespace and a no-op firewall fixture. Packet admission is tested elsewhere.
     for name in ('lanrith-services', 'nftables'):
@@ -155,24 +181,20 @@ def _install_migration_fixture(
                 )
             }
         )
+    secrets = {}
     for name, key in (
         ('first', 'synthetic first publisher'),
         ('second', 'synthetic second publisher'),
     ):
         secret = base64.b64encode(key.encode()).decode()
-        unit = Path('/usr/lib/systemd/system/lanrith-dns-state.service')
-        credential = next(
-            line
-            for line in unit.read_text().splitlines()
-            if line.startswith('LoadCredential=' + name + '_tsig:')
-        )
-        source = Path(credential.split(':', 1)[1])
-        source.parent.mkdir(parents=True, exist_ok=True)
-        source.write_text(secret)
-        source.chmod(0o600)
+        secrets[name + '_tsig'] = secret.encode()
         if name == 'first':
             KEY.write_text(f'key "first-key" {{ algorithm hmac-sha256; secret "{secret}"; }};')
             KEY.chmod(0o600)
+    keys = Path('/etc/bind/lanrith-keys.conf')
+    keys.write_text(authoritative.key_configuration(old, secrets))
+    os.chown(keys, 0, bind.pw_gid)
+    keys.chmod(0o640)
     run('systemctl', 'daemon-reload')
     return ns, bind
 
@@ -195,7 +217,7 @@ def _check_named_permissions(clients: list, ns: list, server: str, bind: pwd.str
     for path, expected in (
         ('/run/named', 'rw'),
         (str(STATE), 'rw'),
-        ('/run/lanrith-dns/keys.conf', 'ro'),
+        ('/etc/bind/lanrith-keys.conf', 'ro'),
         ('/usr/share/lanrith/zones', 'ro'),
     ):
         options = run(
@@ -299,20 +321,16 @@ def _check_incomplete_restore(bind: pwd.struct_passwd) -> None:
     # journal. Stop the restarting package service before restoring the pair.
     pair = {path: path.read_bytes() for path in (JOURNAL, STATE)}
     check_fixture(b'publisher' not in pair[STATE])
-    _systemctl('stop', 'named', MIGRATE, 'lanrith-dns-state')
+    _systemctl('stop', 'named', MIGRATE)
     for path, data in pair.items():
         path.write_bytes(data)
         os.chown(path, bind.pw_uid, bind.pw_gid)
         path.chmod(0o640)
     STATE.unlink()
-    failed = run('systemctl', 'start', 'named', check=False)
-    check_fixture(
-        failed.returncode and not STATE.exists() and JOURNAL.read_bytes() == pair[JOURNAL]
-    )
-    check_fixture(
-        'Incomplete DNS restore for example.test'
-        in run('journalctl', '-u', 'lanrith-dns-state').stdout
-    )
+    # BIND can reject the incomplete zone. Starting it must never reseed the volume.
+    run('systemctl', 'start', 'named', check=False)
+    check_fixture(not STATE.exists() and JOURNAL.read_bytes() == pair[JOURNAL])
+    _systemctl('stop', 'named')
     STATE.write_bytes(pair[STATE])
     os.chown(STATE, bind.pw_uid, bind.pw_gid)
     STATE.chmod(0o640)
@@ -324,13 +342,13 @@ def _check_delegation_conflict(zone: dict, value: dict, old: dict, update: Calla
     zone['fixed_records'] = ['host.oldpath']
     install(authoritative.render(config.normalize(value)))
     _systemctl('daemon-reload')
-    check_fixture(run('systemctl', 'start', 'named', check=False).returncode)
+    check_fixture(run('systemctl', 'start', MIGRATE, check=False).returncode)
     check_fixture('for oldpath.example.test. NS.' in run('journalctl', '-b', '-u', MIGRATE).stdout)
     install(authoritative.render(old))
     _systemctl('daemon-reload')
     _systemctl('start', 'named')
     update(['update delete oldpath.example.test. NS'])
-    _systemctl('stop', 'named', MIGRATE, 'lanrith-dns-state')
+    _systemctl('stop', 'named', MIGRATE)
 
 
 def _check_migration_prerequisites(zone: dict, value: dict) -> None:
@@ -339,7 +357,7 @@ def _check_migration_prerequisites(zone: dict, value: dict) -> None:
     zone['records']['seeded'] = {'A': '192.0.2.22'}
     install(authoritative.render(config.normalize(value)))
     _systemctl('daemon-reload')
-    check_fixture(run('systemctl', 'start', 'named', check=False).returncode)
+    check_fixture(run('systemctl', 'start', MIGRATE, check=False).returncode)
     check_fixture(
         'Fixed DNS addresses or delegation conflict'
         in run('journalctl', '-b', '-u', MIGRATE).stdout
@@ -375,7 +393,7 @@ def _check_migration_prerequisites(zone: dict, value: dict) -> None:
     if checked.returncode != 0:
         raise AssertionError((checked.stdout, checked.stderr))
     run('systemctl', 'daemon-reload')
-    failed = run('systemctl', 'start', 'named', check=False)
+    failed = run('systemctl', 'start', MIGRATE, check=False)
     check_fixture(
         failed.returncode and run('systemctl', 'is-active', 'named', check=False).returncode
     )
@@ -408,7 +426,7 @@ def _interrupt_acknowledged_update(bind: pwd.struct_passwd) -> None:
     dropin.parent.mkdir()
     dropin.write_text(f'[Service]\nBindReadOnlyPaths={wrapper}:/usr/bin/nsupdate\n')
     _systemctl('daemon-reload')
-    _systemctl('start', '--no-block', 'named')
+    _systemctl('start', '--no-block', MIGRATE)
     marker = Path('/run/lanrith-dns-migrate/acknowledged')
     limit = time.monotonic() + 25
     while not marker.is_file():
@@ -443,6 +461,7 @@ def _interrupt_acknowledged_update(bind: pwd.struct_passwd) -> None:
     dropin.unlink()
     _systemctl('daemon-reload')
     run('named-checkzone', '-j', ZONE, str(STATE))
+    _systemctl('start', MIGRATE)
     _systemctl('start', 'named')
     check_fixture(not Path('/run/lanrith-dns-migrate/migration.key').exists())
 
@@ -489,7 +508,7 @@ def _check_retained_journal(dns: _DnsClient, update: Callable) -> None:
     serial = dns.query('', 'SOA').split()[2]
     # Abrupt stop after successful changes exercises real BIND journal replay.
     _systemctl('kill', '--signal=SIGKILL', '--kill-whom=main', 'named')
-    _systemctl('stop', 'named', MIGRATE, 'lanrith-dns-state')
+    _systemctl('stop', 'named', MIGRATE)
     _systemctl('start', 'named')
     check_fixture(dns.query('', 'SOA').split()[2] == serial)
     check_fixture(
@@ -497,7 +516,7 @@ def _check_retained_journal(dns: _DnsClient, update: Callable) -> None:
         and dns.query('alias', 'CNAME') == 'publisher.example.test.'
     )
     check_fixture(dns.query('seeded', 'A') == '192.0.2.22')
-    _systemctl('stop', 'named', MIGRATE, 'lanrith-dns-state')
+    _systemctl('stop', 'named', MIGRATE)
 
 
 def _check_apex_adoption(zone: dict, value: dict, dns: _DnsClient, update: Callable) -> None:
@@ -505,6 +524,7 @@ def _check_apex_adoption(zone: dict, value: dict, dns: _DnsClient, update: Calla
     zone['fixed_records'].append('@')
     zone['managed_rrsets']['@'] = {'A': {'previous': ['192.0.2.40']}}
     install(authoritative.render(config.normalize(value)))
+    _systemctl('start', MIGRATE)
     _systemctl('start', 'named')
     check_fixture(dns.query('', 'A') == '192.0.2.41' and dns.query('', 'NS') == 'ns1.home.arpa.')
     update(['update add example.test. 60 A 192.0.2.42'], allowed=False)

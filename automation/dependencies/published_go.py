@@ -80,14 +80,15 @@ def findings(raw: bytes) -> list:
 def covered(binary: str, observed: list[tuple[str, str, str]], root: Path, previous: dict) -> list:
     """Identify published findings lacking a corresponding source remediation."""
     alloy = document((root / 'builders/alloy/source.json').read_bytes())
-    node = document((root / 'builders/node-exporter/source.json').read_bytes())
     selection = document((root / 'build-inputs.json').read_bytes())
     proposed = {}
     if binary in ('alloy', 'alloy-beyla'):
         proposed = {n: p['version'] for n, p in alloy['security_modules'].items()}
         proposed['stdlib'] = alloy['go_version'].removeprefix('go')
-    elif binary == 'prometheus-node-exporter':
-        proposed['stdlib'] = node['go_version'].removeprefix('go')
+    elif binary in ('prometheus-node-exporter', 'prometheus-chrony-exporter'):
+        component = binary.removeprefix('prometheus-')
+        exporter = document((root / 'builders' / component / 'source.json').read_bytes())
+        proposed['stdlib'] = exporter['go_version'].removeprefix('go')
     else:
         component = 'discovery-bridge' if binary == 'discovery-bridge' else 'router-policy-agent'
         if selection['component_releases'][component] != previous['component_releases'][component]:

@@ -23,7 +23,7 @@ from tests.support.checks import check_fixture
 from tests.support.translation.translation_reference import FOUR, SERVERS, SIX, WAN
 
 sys.path.insert(0, '/usr/lib/lanrith')
-from lanrith.runtime.translation.translation_runtime import status
+from tests.support.translation.routes import status
 
 
 def unit(*arguments: str) -> str:

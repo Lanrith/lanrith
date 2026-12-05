@@ -15,6 +15,7 @@ from unittest.mock import Mock, patch
 
 from lanrith.build import assembly as build
 from lanrith.build import extensions
+from lanrith.build.finalize_image import verify_compiled_files
 from lanrith.build.firewall.install import account_declarations
 from lanrith.compiler import render as config
 from lanrith.compiler.dns import observations as dns_observations
@@ -22,10 +23,10 @@ from lanrith.compiler.extensions import extension_network, extension_observation
 from lanrith.compiler.firewall import firewall
 from lanrith.compiler.firewall import observations as generation
 from lanrith.contracts.release.release import ReleaseError
-from lanrith.runtime.firewall import (
+from lanrith.runtime.observations import (
     firewall_metadata as wire,
 )
-from lanrith.runtime.firewall import (
+from lanrith.runtime.observations import (
     firewall_observations_runtime as runtime,
 )
 from tests.support.extensions.extension_network import IDENTITIES, manifest
@@ -173,6 +174,10 @@ class FirewallObservationAdmissionTests(unittest.TestCase):
                 integrations={'example-observer': (extension, pin)},
             )
             tree = root / 'assembly/mkosi.extra'
+            finalizer = (root / 'assembly/mkosi.finalize').read_text()
+            for name in (generation.CONFIG, generation.RULESET):
+                digest = hashlib.sha256((tree / name).read_bytes()).hexdigest()
+                self.assertIn(f'{name!r}: {digest!r}', finalizer)
             accounts = {
                 row[0]: row
                 for line in (tree / 'etc/passwd').read_text().splitlines()
@@ -187,8 +192,8 @@ class FirewallObservationAdmissionTests(unittest.TestCase):
             )
             for name in (
                 'runtime/observations/observation_spool.py',
-                'runtime/firewall/firewall_metadata.py',
-                'runtime/firewall/firewall_observations_runtime.py',
+                'runtime/observations/firewall_metadata.py',
+                'runtime/observations/firewall_observations_runtime.py',
             ):
                 self.assertTrue((tree / 'usr/lib/lanrith/lanrith' / name).is_file())
             self.assertFalse((tree / 'usr/lib/lanrith/lanrith/observation_accounts.py').exists())
@@ -199,37 +204,44 @@ class FirewallObservationAdmissionTests(unittest.TestCase):
 class FirewallObservationRuntimeTests(unittest.TestCase):
     """Reject firewall observation manifests that diverge from their native ruleset."""
 
-    def test_native_manifest_rejects_identity_ruleset_version_or_prefix_drift(self) -> None:
-        """Native manifest rejects identity ruleset version or prefix drift."""
+    def test_final_image_binds_observations_to_the_generated_ruleset(self) -> None:
+        """Check the finished image against the contract and rules emitted by the compiler."""
         generated = generation.render(OBSERVER, config.render(settings())[generation.RULESET])
+        value = json.loads(generated[generation.CONFIG])
+        expected = {
+            generation.CONFIG: hashlib.sha256(generated[generation.CONFIG].encode()).hexdigest(),
+            generation.RULESET: value['firewall_sha256'],
+        }
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            path, nft = root / 'contract', root / 'ruleset'
-            nft.write_text(generated[generation.RULESET])
-            value = json.loads(generated[generation.CONFIG])
-            with patch.object(
-                runtime.pwd, 'getpwnam', return_value=SimpleNamespace(pw_uid=1801, pw_gid=1801)
-            ):
-                path.write_text(json.dumps(value))
+            for name in expected:
+                path = root / name
+                path.parent.mkdir(parents=True)
+                path.write_text(generated[name])
 
-                self.assertEqual(runtime.load(path, ruleset=nft, owner=os.getuid()), value)
-                for change in (
-                    {'schema': True},
-                    {'record_schema': 2},
-                    {'group': True},
-                    {'prefixes': {}},
-                    {'firewall_sha256': 'f' * 64},
-                    {'path': '/arbitrary'},
-                ):
-                    path.write_text(json.dumps({**value, **change}))
+            verify_compiled_files(root, expected, owner=os.getuid())
+            for name in expected:
+                with self.subTest(name=name):
+                    path = root / name
+                    path.write_text(generated[name] + '\n')
+                    with self.assertRaisesRegex(ValueError, 'changed'):
+                        verify_compiled_files(root, expected, owner=os.getuid())
+                    path.write_text(generated[name])
 
-                    with self.subTest(change=change), self.assertRaises(ValueError):
-                        runtime.load(path, ruleset=nft, owner=os.getuid())
-                path.write_text(json.dumps(value))
-                nft.write_text(nft.read_text() + '\n# unexpected replacement\n')
-
-                with self.assertRaises(ValueError):
-                    runtime.load(path, ruleset=nft, owner=os.getuid())
+    def test_worker_uses_the_compiled_contract_for_the_current_reader(self) -> None:
+        """Read the signed manifest and require the expected account at startup."""
+        generated = generation.render(OBSERVER, config.render(settings())[generation.RULESET])
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / 'observer.json'
+            path.write_text(generated[generation.CONFIG])
+            with patch.object(runtime.pwd, 'getpwnam') as account:
+                account.return_value = SimpleNamespace(pw_uid=1801, pw_gid=1801)
+                self.assertEqual(
+                    runtime.load(path, owner=os.getuid()), json.loads(path.read_text())
+                )
+                account.return_value = SimpleNamespace(pw_uid=1801, pw_gid=1802)
+                with self.assertRaisesRegex(ValueError, 'identity drift'):
+                    runtime.load(path, owner=os.getuid())
 
     def test_stream_keeps_original_time_counts_loss_and_ignores_untrusted_or_duplicate_messages(
         self,

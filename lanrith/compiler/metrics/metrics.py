@@ -1,6 +1,7 @@
 """Expose host metrics through a bounded proxy on the isolated service link."""
 
 import ipaddress as ip
+import json
 import re
 
 from lanrith.compiler import intent, runtime_plan
@@ -13,6 +14,10 @@ from lanrith.compiler.translation import tun_policy
 from lanrith.compiler.validation import service_fields
 from lanrith.contracts.metrics.ports import BACKEND_PORT
 from lanrith.contracts.release.release import canonical, require
+
+MAX_LISTENERS = 3
+IPV4 = 4
+IPV6 = 6
 
 COLLECTORS = (
     'arp',
@@ -130,17 +135,76 @@ def sources(value: dict, component: str = 'metrics') -> list:
     ]
 
 
+def validate_proxy_manifest(settings: dict) -> dict:
+    """Check listener addresses and the metrics proxy configuration."""
+    if (
+        not isinstance(settings, dict)
+        or set(settings) - {'chrony'} != {'schema', 'listeners', 'backend', 'source'}
+        or type(settings.get('chrony', False)) is not bool
+        or type(settings['schema']) is not int
+        or settings['schema'] != 1
+    ):
+        msg = 'Invalid metrics manifest.'
+        raise ValueError(msg)
+    if (
+        not isinstance(settings['listeners'], list)
+        or not 1 <= len(settings['listeners']) <= MAX_LISTENERS
+    ):
+        msg = 'Invalid metrics listeners.'
+        raise ValueError(msg)
+    addresses = settings['listeners'] + [settings['backend'], settings['source']]
+    if any(not isinstance(a, str) for a in addresses):
+        msg = 'Invalid metrics address.'
+        raise ValueError(msg)
+    addresses = [ip.ip_address(a) for a in addresses]
+    if any(
+        str(address) != raw or (address.version == IPV6 and address.scope_id)
+        for address, raw in zip(
+            addresses,
+            settings['listeners'] + [settings['backend'], settings['source']],
+            strict=True,
+        )
+    ):
+        msg = 'Metrics addresses must be canonical and unscoped.'
+        raise ValueError(msg)
+    if any(
+        (not a.is_global and not a.is_private)
+        or a.is_reserved
+        or a.is_multicast
+        or a.is_loopback
+        or a.is_link_local
+        or a.is_unspecified
+        or (a.version == IPV6 and a.ipv4_mapped)
+        for a in addresses
+    ):
+        msg = 'Invalid metrics address scope.'
+        raise ValueError(msg)
+    if (
+        len(set(settings['listeners'])) != len(settings['listeners'])
+        or settings['source'] not in settings['listeners']
+        or addresses[-1].version != IPV4
+        or addresses[-2].version != IPV4
+        or settings['backend'] == settings['source']
+    ):
+        msg = 'Invalid metrics backend source.'
+        raise ValueError(msg)
+    return settings
+
+
 def manifest(value: dict) -> dict:
     """Describe the public metrics listeners and their backend."""
     plane = service_plane.topology(value)
     # Exporter reads the host's proc/sys data. Only the small HTTP proxy joins
     # the service namespace, with a fixed backend and an assigned source.
-    return {
-        'schema': 1,
-        'listeners': intent.service_addresses(value, 'metrics'),
-        'backend': str(ip.ip_interface(plane['host_addresses'][0]).ip),
-        'source': intent.service_addresses(value, 'metrics')[0],
-    }
+    return validate_proxy_manifest(
+        {
+            'schema': 1,
+            'listeners': intent.service_addresses(value, 'metrics'),
+            'backend': str(ip.ip_interface(plane['host_addresses'][0]).ip),
+            'source': intent.service_addresses(value, 'metrics')[0],
+            **({'chrony': True} if value['services']['ntp']['enabled'] else {}),
+        }
+    )
 
 
 def hook_inventory(*scripts: str) -> list:
@@ -176,6 +240,111 @@ def hook_inventory(*scripts: str) -> list:
     return hooks
 
 
+MAX_POOLS_PER_SUBNET = 64
+MAX_UNITS = 256
+MAX_INTERFACES = 256
+MAX_CLIENTS = 64
+MAX_DHCP_SUBNETS = 64
+MAX_HOOKS = 256
+INTERFACE = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.:-]{0,14}\Z')
+UNIT = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.@:-]{0,127}\.(?:service|timer)\Z')
+
+
+def validate_router_manifest(value: dict) -> dict:
+    """Validate the final unit, client, pool and firewall list before image publication."""
+    require(
+        isinstance(value, dict)
+        and value.get('state_directory', '/var/lib/lanrith') == '/var/lib/lanrith'
+        and set(value) - {'state_directory'}
+        in (
+            {'schema', 'units', 'interfaces', 'clients', 'ntp', 'logs', 'directory'},
+            {
+                'schema',
+                'units',
+                'interfaces',
+                'clients',
+                'ntp',
+                'logs',
+                'directory',
+                'hooks',
+                'dhcp4',
+                'startup_set',
+            },
+        )
+        and value['schema'] == 1
+        and type(value['ntp']) is bool
+        and type(value['logs']) is bool
+        and type(value['directory']) is bool
+        and isinstance(value['units'], list)
+        and 1 <= len(value['units']) <= MAX_UNITS
+        and all(isinstance(name, str) and UNIT.fullmatch(name) for name in value['units'])
+        and len(set(value['units'])) == len(value['units'])
+        and isinstance(value['interfaces'], list)
+        and 1 <= len(value['interfaces']) <= MAX_INTERFACES
+        and all(isinstance(name, str) and INTERFACE.fullmatch(name) for name in value['interfaces'])
+        and len(set(value['interfaces'])) == len(value['interfaces'])
+        and isinstance(value['clients'], list)
+        and len(value['clients']) <= MAX_CLIENTS,
+        'Invalid router metrics contract.',
+    )
+    names = set()
+    for item in value['clients']:
+        require(
+            isinstance(item, dict)
+            and set(item) == {'network', 'interface'}
+            and isinstance(item['network'], str)
+            and re.fullmatch(r'[a-z][a-z0-9-]{0,11}', item['network'])
+            and item['interface'] in value['interfaces']
+            and item['interface'] not in names,
+            'Invalid client observation attachment.',
+        )
+        names.add(item['interface'])
+    if 'hooks' in value:
+        require(
+            type(value['startup_set']) is bool
+            and isinstance(value['dhcp4'], dict)
+            and len(value['dhcp4']) <= MAX_DHCP_SUBNETS
+            and all(
+                re.fullmatch(r'[1-9][0-9]{0,9}', k)
+                and int(k) < 2**32
+                and isinstance(v, list)
+                and len(v) <= MAX_POOLS_PER_SUBNET
+                and all(type(p) is int and 1 <= p < 2**32 for p in v)
+                and len(v) == len(set(v))
+                for k, v in value['dhcp4'].items()
+            ),
+            'Invalid DHCP metrics contract.',
+        )
+        require(
+            isinstance(value['hooks'], dict) and set(value['hooks']) == {'host', 'services'},
+            'Invalid hook inventory.',
+        )
+        for hooks in value['hooks'].values():
+            require(isinstance(hooks, list) and 1 <= len(hooks) <= MAX_HOOKS, 'Invalid hook count.')
+            names = set()
+            for hook in hooks:
+                fields = {'family', 'table', 'name', 'type', 'hook', 'prio', 'policy'}
+                require(
+                    isinstance(hook, dict)
+                    and set(hook) in (fields, fields | {'dev'})
+                    and all(
+                        isinstance(hook[k], str)
+                        and re.fullmatch(r'[a-zA-Z_][a-zA-Z0-9_]{0,63}', hook[k])
+                        for k in fields - {'prio'}
+                    )
+                    and type(hook['prio']) is int
+                    and (
+                        'dev' not in hook
+                        or (isinstance(hook['dev'], str) and INTERFACE.fullmatch(hook['dev']))
+                    ),
+                    'Invalid firewall hook.',
+                )
+                name = hook['family'], hook['table'], hook['name']
+                require(name not in names, 'Duplicate firewall hook.')
+                names.add(name)
+    return value
+
+
 def router_manifest(
     value: dict, *, rules: tuple[str, str] | None = None, access_backend: str = 'tun'
 ) -> dict:
@@ -190,31 +359,36 @@ def router_manifest(
         str(scope['id']): [pool['pool-id'] for pool in scope['pools']]
         for scope in dhcp4.scopes(value)
     }
-    return {
-        'schema': 1,
-        'units': sorted(
-            set(runtime_plan.required_units(value)) | set(runtime_plan.advisory_timers(value))
-        ),
-        'interfaces': sorted(
-            {
-                item['name']
-                for item in value['hardware']['interfaces'].values()
-                if item.get('owner') != 'vpp'
-            }
-            | {item['name'] for item in value['networks'].values() if 'namespace' not in item}
-        ),
-        'clients': [
-            {'network': name, 'interface': item['name']}
-            for name, item in value['networks'].items()
-            if item.get('forwarding', True) and 'namespace' not in item
-        ],
-        'hooks': {'host': hook_inventory(rules[0], guards), 'services': hook_inventory(rules[1])},
-        'dhcp4': dhcp,
-        'startup_set': bool(guards and 'tp_started' in rules[0]),
-        'ntp': value['services']['ntp']['enabled'],
-        'logs': value.get('observability', {}).get('logs', {}).get('enabled', False),
-        'directory': value.get('identity', {}).get('policy', {}).get('enabled', False),
-    }
+    return validate_router_manifest(
+        {
+            'schema': 1,
+            'units': sorted(
+                set(runtime_plan.required_units(value)) | set(runtime_plan.advisory_timers(value))
+            ),
+            'interfaces': sorted(
+                {
+                    item['name']
+                    for item in value['hardware']['interfaces'].values()
+                    if item.get('owner') != 'vpp'
+                }
+                | {item['name'] for item in value['networks'].values() if 'namespace' not in item}
+            ),
+            'clients': [
+                {'network': name, 'interface': item['name']}
+                for name, item in value['networks'].items()
+                if item.get('forwarding', True) and 'namespace' not in item
+            ],
+            'hooks': {
+                'host': hook_inventory(rules[0], guards),
+                'services': hook_inventory(rules[1]),
+            },
+            'dhcp4': dhcp,
+            'startup_set': bool(guards and 'tp_started' in rules[0]),
+            'ntp': value['services']['ntp']['enabled'],
+            'logs': value.get('observability', {}).get('logs', {}).get('enabled', False),
+            'directory': value.get('identity', {}).get('policy', {}).get('enabled', False),
+        }
+    )
 
 
 def observer_socket(kind: str, identity: str, dependency: str, *, namespace: bool = False) -> dict:
@@ -270,8 +444,6 @@ def render(
         groups.append('alloy')
     if value.get('identity', {}).get('policy', {}).get('enabled'):
         groups.append('lanrith-directory-health')
-    if value['services']['ntp']['enabled']:
-        groups.append('_chrony')
     policy = router_manifest(value, rules=rules, access_backend=access_backend)
     observers = observer_socket(
         'service-hooks', 'lr-firewall-metrics', 'lanrith-services.service', namespace=True
@@ -310,7 +482,6 @@ def render(
             'ProtectSystem=strict\nProtectHome=yes\nPrivateTmp=yes\nPrivateDevices=yes\n'
             'ProtectKernelTunables=yes\nProtectKernelModules=yes\nProtectKernelLogs=yes\n'
             'ProtectControlGroups=yes\n'
-            'OpenFile=/proc/1/mountinfo:host-mountinfo:read-only,graceful\n'
             'InaccessiblePaths=-/run/kea -/run/lanrith-kea-leases -/run/router-policy-ipc\n'
             'ReadWritePaths=/var/lib/node_exporter/textfile_collector\n'
             'RestrictAddressFamilies=AF_UNIX AF_NETLINK\nRestrictNamespaces=yes\n'
@@ -360,36 +531,46 @@ def render(
 
 
 def ntp_observer() -> dict:
-    """Generate the local Chrony health observation units."""
+    """Expose tracking statistics to the existing service-namespace scrape proxy."""
     return {
-        'usr/lib/systemd/system/lanrith-ntp-health.service': (
-            '[Unit]\nDescription=Observe Chrony without exposing its control socket\n'
-            'Requires=lanrith-services.service\nBindsTo=lanrith-services.service\n'
-            'After=lanrith-services.service chrony.service\n'
-            '[Service]\nType=oneshot\nUser=_chrony\nGroup=_chrony\n'
+        'usr/lib/systemd/system/lanrith-chrony-exporter.service': (
+            '[Unit]\nDescription=Export Chrony tracking from the service namespace\n'
+            'After=lanrith-services.service chrony.service\nBindsTo=lanrith-services.service\n'
+            'PartOf=lanrith-metrics.service\n'
+            '[Service]\nType=exec\nUser=_chrony\nGroup=_chrony\nUMask=0077\n'
             'NetworkNamespacePath=/run/netns/lanrith-services\n'
-            'ExecStart=/usr/lib/lanrith/ntp-health\n'
-            'RuntimeDirectory=lanrith-ntp-health\nRuntimeDirectoryMode=0750\n'
-            'RuntimeDirectoryPreserve=yes\nUMask=0027\nTimeoutStartSec=15s\nTimeoutStopSec=5s\n'
+            'ExecStart=/usr/bin/prometheus-chrony-exporter --web.listen-address=127.0.0.1:9123 '
+            '--chrony.address=unix:///run/chrony/chronyd.sock --chrony.timeout=1s '
+            '--no-collector.sources --no-collector.sourcestats --no-collector.dns-lookups\n'
             'NoNewPrivileges=yes\nCapabilityBoundingSet=\nProtectSystem=strict\nProtectHome=yes\n'
-            'PrivateTmp=yes\nPrivateDevices=yes\nProtectKernelTunables=yes\n'
-            'ProtectKernelModules=yes\n'
-            'ProtectKernelLogs=yes\nProtectControlGroups=yes\n'
-            # chronyc creates its reply socket beside the daemon socket. Only
-            # the existing service identity may write this private directory.
-            'ReadWritePaths=/run/lanrith-ntp-health -/run/chrony\n'
-            'InaccessiblePaths=-/run/router-policy-reader -/run/router-policy-ipc '
-            '-/var/lib/lanrith\n'
-            'RestrictAddressFamilies=AF_UNIX\nRestrictNamespaces=yes\n'
-            'RestrictRealtime=yes\nRestrictSUIDSGID=yes\nLockPersonality=yes\n'
-            'MemoryMax=64M\nMemorySwapMax=0\nTasksMax=8\nLimitNOFILE=64\n'
+            'PrivateDevices=yes\nPrivateTmp=yes\nReadWritePaths=-/run/chrony\n'
+            'RestrictAddressFamilies=AF_UNIX AF_INET\nIPAddressDeny=any\nIPAddressAllow=localhost\n'
+            'Restart=on-failure\nRestartSec=2s\n'
         ),
-        'usr/lib/systemd/system/lanrith-ntp-health.timer': (
-            '[Unit]\nDescription=Refresh isolated NTP observations\n'
-            '[Timer]\nOnBootSec=10s\nOnUnitActiveSec=30s\nRandomizedDelaySec=5s\nAccuracySec=1s\n'
-            'Unit=lanrith-ntp-health.service\n[Install]\nWantedBy=timers.target\n'
+        'etc/systemd/system/lanrith-metrics.service.d/60-chrony.conf': (
+            '[Unit]\nWants=lanrith-chrony-exporter.service\n'
         ),
     }
+
+
+def image_info(installed: dict) -> str:
+    """Render the series that identifies this signed slot for node_exporter."""
+    labels = {
+        'image': installed['image_id'],
+        'sequence': str(installed['deployment_sequence']),
+        'version': installed['platform_version'],
+    }
+    series = ','.join(key + '=' + json.dumps(value) for key, value in labels.items())
+    return '# TYPE lanrith_router_image_info gauge\nlanrith_router_image_info{' + series + '} 1\n'
+
+
+def selected_series(policy: dict) -> str:
+    """Publish the signed unit and link sets used to scope exporter recording rules."""
+    return ''.join(
+        f'lanrith_router_expected_{kind}{{{kind}={json.dumps(item)}}} 1\n'
+        for kind, names in (('unit', policy['units']), ('interface', policy['interfaces']))
+        for item in names
+    )
 
 
 def exporter_arguments(value: dict) -> list:
@@ -408,8 +589,9 @@ def exporter_arguments(value: dict) -> list:
         '--collector.disable-defaults',
         *('--collector.' + name for name in COLLECTORS),
         '--collector.netstat.fields=' + fields,
-        '--collector.systemd.unit-include=^.+[.](service|socket)$',
+        '--collector.systemd.unit-include=^.+[.](service|socket|timer)$',
         '--collector.textfile.directory=/var/lib/node_exporter/textfile_collector',
+        '--collector.textfile.directory=/usr/share/lanrith/metrics',
     ]
 
 

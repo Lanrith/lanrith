@@ -22,7 +22,7 @@ MAX_VERSION_LENGTH = 64
 MAX_DEPLOYMENT_SEQUENCE = 999_999_999
 
 SCHEMA = 'lanrith-release-v1'
-OPERATION_SCHEMA = 'lanrith-release-v2'
+IMAGE_SCHEMA = 'lanrith-release-v3'
 FIELDS = {
     'schema',
     'purpose',
@@ -36,7 +36,7 @@ FIELDS = {
 ARTIFACT_FIELDS = {'role', 'name', 'size', 'sha256'}
 ROLES = {
     'update': {'uki', 'root', 'verity', 'verity-sig'},
-    'factory': {'uki', 'root', 'verity', 'verity-sig', 'disk', 'initrd'},
+    'factory': {'uki', 'root', 'verity', 'verity-sig', 'disk', 'initrd', 'provisioner'},
     'recovery': {'uki', 'root', 'verity', 'verity-sig', 'disk', 'initrd'},
     'base': {'filesystem', 'initrd-filesystem', 'inventory', 'sbom', 'security', 'inputs', 'tools'},
 }
@@ -88,15 +88,16 @@ def document(data: bytes) -> dict:
         msg = 'Invalid release manifest.'
         raise ReleaseError(msg) from error
     require(
-        isinstance(value, dict) and value.get('schema') in (SCHEMA, OPERATION_SCHEMA),
+        isinstance(value, dict)
+        and value.get('schema') == (SCHEMA if value.get('purpose') == 'base' else IMAGE_SCHEMA),
         'Unsupported release schema.',
     )
     require(
-        set(value)
-        == FIELDS | ({'image_contract'} if value['schema'] == OPERATION_SCHEMA else set()),
+        set(value) in (FIELDS, FIELDS | {'image_contract'}),
         'Release manifest fields differ.',
     )
-    if value['schema'] == OPERATION_SCHEMA:
+    if 'image_contract' in value:
+        require(value['purpose'] in ('update', 'factory'), 'Unexpected image contract.')
         from lanrith.contracts.release.image_contract import validate
 
         validate(value['image_contract'])
@@ -242,7 +243,7 @@ def unsigned_manifest(
         require(isinstance(name, str) and NAME.fullmatch(name), 'Unsafe artifact name.')
         artifacts.append({'role': role, **file_record(root / name)})
     value = {
-        'schema': SCHEMA,
+        'schema': SCHEMA if identity.purpose == 'base' else IMAGE_SCHEMA,
         'purpose': identity.purpose,
         'image_id': identity.image_id,
         'platform_version': identity.version,
@@ -256,7 +257,7 @@ def unsigned_manifest(
             identity.purpose in ('update', 'factory'),
             'Only installed images declare an image contract.',
         )
-        value.update(schema=OPERATION_SCHEMA, image_contract=image_contract)
+        value['image_contract'] = image_contract
     return document(canonical(value))
 
 

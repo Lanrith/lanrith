@@ -10,11 +10,16 @@ from types import TracebackType
 from unittest.mock import patch
 
 sys.path.insert(0, '/fixture')
+from lanrith.contracts.boot import pcr
 from lanrith.contracts.release import release
-from lanrith.runtime.boot import early_unlock
-from lanrith.runtime.factory import factory
-from lanrith.runtime.recovery import firmware_recovery, recovery_authority, recovery_state
-from lanrith.runtime.recovery import recovery_enrollment as enrollment
+from lanrith.runtime.boot import device
+from lanrith.runtime.recovery import (
+    firmware_recovery,
+    recovery_authority,
+    recovery_key,
+    recovery_state,
+    token_inspection,
+)
 from lanrith.runtime.update import update
 
 TRANSITION_TPM_TOKENS = 2
@@ -24,6 +29,21 @@ TRANSITION_KEYSLOTS = 3
 def run(*args: str | bytes | Path) -> None:
     """Run a firmware transition command inside the qualification guest."""
     subprocess.run(args, check=True)
+
+
+def private_cryptsetup(args: list[str], secret: bytes | bytearray) -> bool:
+    """Supply disposable fixture input to cryptsetup on stdin."""
+    return (
+        subprocess.run(
+            ['/usr/sbin/cryptsetup', *args],
+            input=secret,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+            timeout=120,
+        ).returncode
+        == 0
+    )
 
 
 def _interrupt_before_barrier(profile: dict, target: str, secret: bytearray) -> None:
@@ -43,10 +63,10 @@ def _interrupt_before_barrier(profile: dict, target: str, secret: bytearray) -> 
         else:
             msg = 'Expected fixture interruption.'
             raise AssertionError(msg)
-    pending = enrollment.header(target)
+    pending = token_inspection.header(target)
     if not (
-        len(early_unlock.tpm_tokens(pending)) == TRANSITION_TPM_TOKENS
-        and enrollment.matches(target, '0', secret)
+        len(token_inspection.tpm_tokens(pending)) == TRANSITION_TPM_TOKENS
+        and recovery_key.matches(target, '0', secret)
     ):
         raise AssertionError
 
@@ -55,15 +75,9 @@ def _interrupt_recovery(
     profile: dict, target: str, secret: bytearray, before: dict, old: str
 ) -> dict:
     _interrupt_before_barrier(profile, target, secret)
-    native_private = enrollment.run_private
-
-    def interrupt_retirement(args: Sequence[str], credential: bytearray) -> bool:
-        if args[0] == 'luksKillSlot':
-            msg = 'fixture power loss between predecessor token and keyslot writes'
-            raise InterruptedError(msg)
-        return native_private(args, credential)
-
-    with patch.object(enrollment, 'run_private', side_effect=interrupt_retirement):
+    with patch.object(
+        firmware_recovery, 'remove_slot', side_effect=InterruptedError('fixture power loss')
+    ):
         try:
             firmware_recovery.reenroll(profile, secret)
         except InterruptedError:
@@ -71,13 +85,13 @@ def _interrupt_recovery(
         else:
             msg = 'Expected retirement interruption.'
             raise AssertionError(msg)
-    pending = enrollment.header(target)
+    pending = token_inspection.header(target)
     if not (old not in pending['tokens'] and len(pending['keyslots']) == TRANSITION_KEYSLOTS):
         raise AssertionError
-    if early_unlock.pcr15() != early_unlock.CLOSED:
+    if token_inspection.pcr15() != token_inspection.CLOSED:
         raise AssertionError
     if not (
-        enrollment.matches(target, '0', secret)
+        recovery_key.matches(target, '0', secret)
         and before['keyslots']['0'] == pending['keyslots']['0']
     ):
         raise AssertionError
@@ -92,7 +106,7 @@ def _check_wrong_recovery_key(target: str, profile: dict, before: dict) -> None:
     else:
         msg = 'Wrong recovery key was accepted.'
         raise AssertionError(msg)
-    if before != enrollment.header(target):
+    if before != token_inspection.header(target):
         raise AssertionError
 
 
@@ -100,7 +114,7 @@ def _recover(target: str, secret: bytearray, pcr7: str) -> dict:
     profile = json.loads(Path('/usr/share/lanrith/recovery-console.json').read_bytes())
     if not recovery_authority.permits('reenroll-tpm', profile):
         raise AssertionError
-    before = enrollment.header(target)
+    before = token_inspection.header(target)
     if pcr7 != profile['firmware_transition']['pcr7_sha256']:
         try:
             firmware_recovery.reenroll(profile, secret)
@@ -110,7 +124,7 @@ def _recover(target: str, secret: bytearray, pcr7: str) -> dict:
         else:
             msg = 'Unapproved destination was accepted.'
             raise AssertionError(msg)
-        if before != enrollment.header(target):
+        if before != token_inspection.header(target):
             raise AssertionError
         return {'result': 'destination-refused'}
     _check_wrong_recovery_key(target, profile, before)
@@ -118,10 +132,10 @@ def _recover(target: str, secret: bytearray, pcr7: str) -> dict:
     if old in before['tokens']:
         return _interrupt_recovery(profile, target, secret, before, old)
     firmware_recovery.reenroll(profile, secret)
-    after = enrollment.header(target)
+    after = token_inspection.header(target)
     if not (
         before['keyslots']['0'] == after['keyslots']['0']
-        and enrollment.matches(target, '0', secret)
+        and recovery_key.matches(target, '0', secret)
     ):
         raise AssertionError
     if update.command(['blockdev', '--getro', '/dev/vdb']).strip() != '1':
@@ -133,7 +147,7 @@ def _initialize_state(cfg: dict, target: str, secret: bytearray, public: Path) -
     if cfg['mode'] != 'installed':
         raise AssertionError
     if not (
-        enrollment.run_private(
+        private_cryptsetup(
             [
                 'luksFormat',
                 '--batch-mode',
@@ -150,9 +164,9 @@ def _initialize_state(cfg: dict, target: str, secret: bytearray, public: Path) -
     ):
         raise AssertionError
     if not (
-        enrollment.run_private(
+        private_cryptsetup(
             ['token', 'import', '--token-id', '0', '--json-file=-', target],
-            release.canonical(enrollment.recovery_token('0')),
+            release.canonical({'type': 'systemd-recovery', 'keyslots': ['0']}),
         )
     ):
         raise AssertionError
@@ -160,7 +174,7 @@ def _initialize_state(cfg: dict, target: str, secret: bytearray, public: Path) -
         'systemd-cryptenroll',
         '--unlock-key-file=/proc/self/fd/0',
         '--tpm2-device=/dev/tpmrm0',
-        '--tpm2-pcrs=7:sha256+15:sha256=' + early_unlock.ZERO,
+        '--tpm2-pcrs=7:sha256+15:sha256=' + token_inspection.ZERO,
         '--tpm2-pcrlock=',
         '--tpm2-public-key=' + str(public),
         '--tpm2-public-key-pcrs=11',
@@ -168,7 +182,7 @@ def _initialize_state(cfg: dict, target: str, secret: bytearray, public: Path) -
         target,
     ]
     subprocess.run(args, input=secret, check=True)
-    if not enrollment.run_private(['open', '--key-file=-', target, 'fixture-state'], secret):
+    if not private_cryptsetup(['open', '--key-file=-', target, 'fixture-state'], secret):
         raise AssertionError
     run('dmsetup', 'mknodes', 'fixture-state')
     run('mkfs.ext4', '-q', '/dev/mapper/fixture-state')
@@ -182,7 +196,7 @@ def _mount_verified_root() -> str:
     cmdline = Path('/proc/cmdline').read_text().split()
     if 'rdinit=/firmware-test-init' not in cmdline:
         raise AssertionError
-    factory.secure_boot()
+    device.secure_boot()
     for node in ('vda', 'vdb'):
         if (Path('/sys/block') / node / 'serial').read_text().strip() != 'transition-' + node:
             raise AssertionError
@@ -197,7 +211,7 @@ def _mount_verified_root() -> str:
     run('veritysetup', 'open', '/dev/vda2', 'fixture-root', '/dev/vda3', roothash)
     run('dmsetup', 'mknodes', 'fixture-root')
     run('mount', '-t', 'ext4', '-o', 'ro,noload', '/dev/mapper/fixture-root', '/sysroot')
-    if factory.verified_root('/sysroot')[0] != '/dev/vda':
+    if device.verified_root('/sysroot')[0] != '/dev/vda':
         raise AssertionError
     return target
 
@@ -207,22 +221,22 @@ def main() -> dict:
     cfg = json.loads(Path('/test-config.json').read_bytes())
     target = _mount_verified_root()
     public = firmware_recovery.PUBLIC
-    policy = early_unlock.policy(public.read_bytes())
+    policy = pcr.policy(public.read_bytes())
     shutil.copyfile('/.extra/tpm2-pcr-signature.json', firmware_recovery.SIGNATURE)
     run('/usr/lib/systemd/systemd-pcrextend', '--bank=sha256', '--pcr=11', 'enter-initrd')
-    early_unlock.in_initrd()
-    pcr7 = early_unlock.kernel_text(Path('/sys/class/tpm/tpm0/pcr-sha256/7'), 256).lower()
+    token_inspection.in_initrd()
+    pcr7 = token_inspection.kernel_text(Path('/sys/class/tpm/tpm0/pcr-sha256/7'), 256).lower()
     secret = bytearray(b'-'.join([b'vvvvvvvv'] * 8))
     if cfg['mode'] == 'recover':
         return _recover(target, secret, pcr7)
     if subprocess.run(['/usr/sbin/cryptsetup', 'isLuks', target], check=False).returncode:
         _initialize_state(cfg, target, secret, public)
-    luks = enrollment.header(target)
-    factory.enrollment_tokens(luks, tpm_required=True, policy=policy)
-    ids = early_unlock.tpm_tokens(luks)
+    luks = token_inspection.header(target)
+    token_inspection.enrollment_tokens(luks, tpm_required=True, policy=policy)
+    ids = token_inspection.tpm_tokens(luks)
     if len(ids) != 1:
         raise AssertionError
-    if not early_unlock.token_test(target, ids[0]):
+    if not token_inspection.token_test(target, ids[0]):
         # Read the bound state using the offline key, through the production read-only recovery
         # path.
         with recovery_state.open_readonly('/dev/vdb', cfg['uuid'], secret) as point:
@@ -245,15 +259,16 @@ def main() -> dict:
         raise AssertionError
     run('umount', '/mnt')
     run('cryptsetup', 'close', 'var')
-    run('/usr/lib/systemd/systemd-pcrextend', '--bank=sha256', '--pcr=15', early_unlock.BARRIER)
+    run('/usr/lib/systemd/systemd-pcrextend', '--bank=sha256', '--pcr=15', token_inspection.BARRIER)
     if not (
-        early_unlock.pcr15() == early_unlock.CLOSED and not early_unlock.token_test(target, ids[0])
+        token_inspection.pcr15() == token_inspection.CLOSED
+        and not token_inspection.token_test(target, ids[0])
     ):
         raise AssertionError
     return {
         'result': 'unlocked-then-denied',
         'pcr7': pcr7,
-        'inventory': enrollment.inventory(luks),
+        'inventory': token_inspection.inventory(luks),
         'old_token': ids[0],
         'old_slot': luks['tokens'][ids[0]]['keyslots'][0],
     }

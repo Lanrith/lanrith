@@ -44,6 +44,7 @@ from lanrith.compiler.translation import tun_policy
 from lanrith.contracts.release.release import canonical, require
 from lanrith.runtime.policy import policy_runtime
 from tests.native.dhcp.kea_control_systemd_native import stage as stage_kea
+from tests.support.policy import profile_fixture
 from tests.support.radius.declarations import declaration
 
 _Result = TypeVar('_Result')
@@ -193,8 +194,7 @@ def _install_binding_collector(
         name: sha(ROOT / name)
         for name in (
             *base.SOURCE_FILES,
-            'lanrith/runtime/dhcp/kea_runtime.py',
-            'lanrith/runtime/dhcp/kea_listeners.py',
+            'tests/native/dhcp/kea_listeners.py',
             'lanrith/runtime/dhcp/kea_observer.py',
             'tests/native/policy/policy_bindings_component_native.py',
             'tests/unit/compiler/radius/test_radius.py',
@@ -286,7 +286,12 @@ def _configure_binding_network(
 def _prepare_binding_contract(
     library: Path, files: dict, profile: BindingProfile, value: dict
 ) -> tuple[dict, str]:
-    for name in ('__init__.py', 'contracts/release/release.py', 'runtime/policy/policy_runtime.py'):
+    for name in (
+        '__init__.py',
+        'contracts/release/release.py',
+        'runtime/records.py',
+        'runtime/policy/policy_runtime.py',
+    ):
         (library / name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / 'lanrith' / name, library / name)
     wrapper = library.parent / 'policy-runtime'
@@ -675,7 +680,7 @@ def _prepare_binding_runtime(
         profile.after_profile(
             copy.deepcopy(value), dict(files), copy.deepcopy(contract), dict(metadata)
         )
-    policy_runtime.publish_runtime(contract, metadata, 'c' * 64)
+    profile_fixture.publish_runtime(contract, metadata, 'c' * 64)
     policy_runtime.empty_bindings()
 
 

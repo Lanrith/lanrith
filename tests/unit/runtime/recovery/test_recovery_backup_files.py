@@ -12,6 +12,7 @@ from unittest.mock import patch
 from lanrith.contracts.release.release import ReleaseError, canonical
 from lanrith.runtime.recovery import recovery_backup_files as backup
 from lanrith.runtime.recovery import recovery_backup_verity
+from tests.support.recovery.backup import create as create_fixture
 
 
 class BackupFileFixtureTests(unittest.TestCase):
@@ -34,7 +35,7 @@ class BackupFileFixtureTests(unittest.TestCase):
 
     def create(self) -> str:
         """Create an authenticated backup using the fixture inputs."""
-        return backup.create(self.directory, self.source, self.secret, **self.binding)
+        return create_fixture(self.directory, self.source, self.secret, **self.binding)
 
     def inspect(self, name: str, secret: bytearray | None = None, **binding: str) -> dict:
         """Inspect the backup against the fixture identity and measurement."""
@@ -283,7 +284,7 @@ class BackupFileFixtureTests(unittest.TestCase):
         link.symlink_to(self.source)
 
         with self.assertRaises(ReleaseError):
-            backup.create(self.directory, link, self.secret, **self.binding)
+            create_fixture(self.directory, link, self.secret, **self.binding)
 
         name = self.create()
         (self.directory / name / 'extra').write_bytes(b'extra')
@@ -315,7 +316,7 @@ class BackupFileFixtureTests(unittest.TestCase):
         link.symlink_to(self.directory, target_is_directory=True)
 
         with self.assertRaises(ReleaseError):
-            backup.create(link, self.source, self.secret, **self.binding)
+            create_fixture(link, self.source, self.secret, **self.binding)
         self.directory.chmod(0o755)
 
         with self.assertRaises(ReleaseError):
@@ -327,7 +328,7 @@ class BackupFileFixtureTests(unittest.TestCase):
         os.mkfifo(fifo)
 
         with self.assertRaises(ReleaseError):
-            backup.create(self.directory, fifo, self.secret, **self.binding)
+            create_fixture(self.directory, fifo, self.secret, **self.binding)
         self.assertEqual(list(self.directory.iterdir()), [])
         for name in ('../escape', '/outside/other', 'backup-' + ('a' * 31), 'backup-' + ('A' * 32)):
             with self.subTest(name=name), self.assertRaises(ReleaseError):

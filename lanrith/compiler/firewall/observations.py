@@ -2,6 +2,7 @@
 
 import hashlib
 
+from lanrith.compiler.extensions.extension_observations import validate_observer
 from lanrith.compiler.firewall import instrumentation
 from lanrith.contracts.release.release import canonical
 
@@ -14,6 +15,7 @@ RULESET = 'etc/nftables.conf'
 
 def render(observer: dict, native_firewall: str) -> dict:
     """Instrument the ruleset and bind the observer to its rendered digest."""
+    validate_observer(observer)
     observed, contract = instrumentation.instrument(native_firewall)
     contract.update(
         record_schema=1,
@@ -23,6 +25,23 @@ def render(observer: dict, native_firewall: str) -> dict:
     return {
         RULESET: observed,
         CONFIG: canonical(contract).decode(),
+        'usr/share/lanrith/alloy/firewall.alloy': """declare "firewall_tuple" {
+  argument "forward_to" {}
+  loki.process "tuple" {
+    forward_to = argument.forward_to.value
+    stage.json {
+      drop_malformed = true
+      expressions = {
+        tuple = "to_string({source_ip: source_ip, destination_ip: destination_ip, " +
+                "protocol: protocol, source_port: source_port, " +
+                "destination_port: destination_port})",
+      }
+    }
+    stage.output { source = "tuple" }
+  }
+  export "receiver" { value = loki.process.tuple.receiver }
+}
+""",
         'etc/modules-load.d/65-lanrith-firewall-observations.conf': 'nfnetlink_log\n',
         'etc/systemd/system/nftables.service.d/62-lanrith-observations.conf': '[Unit]\nWants='
         + SERVICE
@@ -56,7 +75,7 @@ def render(observer: dict, native_firewall: str) -> dict:
         ),
         'usr/lib/lanrith/firewall-observations-runtime': (
             '#!/usr/bin/python3 -I\nimport sys\nsys.path.insert(0, "/usr/lib/lanrith")\n'
-            'from lanrith.runtime.firewall.firewall_observations_runtime import main\n'
+            'from lanrith.runtime.observations.firewall_observations_runtime import main\n'
             'sys.exit(main())\n'
         ),
     }

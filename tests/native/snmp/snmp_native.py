@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Qualify SNMP host data, scoped polling and credential recovery offline."""
 
+from __future__ import annotations
+
 import argparse
 import ipaddress as ip
 import json
@@ -11,23 +13,20 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
 from pathlib import Path
 from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from lanrith.build import credential_image
 from lanrith.compiler import render as config
 from lanrith.compiler.snmp import snmp
 from lanrith.contracts.snmp import credentials as snmp_credentials
-from lanrith.runtime.credentials.activation import Activation
 from lanrith.runtime.network import service_runtime
-from lanrith.runtime.snmp import service as snmp_service
 from tests.native.platform.phase_b_native import ns, run
 from tests.support.checks import check_fixture
 from tests.support.network.intent import minimal
-
-SERVICE_UNAVAILABLE = 69
+from tests.support.network.service_plane import stage_network_commands
+from tests.support.snmp.firewall import load_slot_firewall
 
 
 def _engine() -> tuple[str, int]:
@@ -164,7 +163,6 @@ def _snmp_guest_configuration(
     }
     if args.legacy_custody:
         value['runtime'] = {
-            'credentials': {'monitor_user': '/var/lib/example-router/snmp/snmpd.conf'},
             'credential_headers': {
                 'monitor_user': '# Managed by a previous example router runtime.\n'
             },
@@ -172,12 +170,13 @@ def _snmp_guest_configuration(
     value['access'] = {
         'rules': [{'action': 'allow', 'from': 'any', 'to': 'any', 'authorization': 'owner'}]
     }
+    value['credentials'] = {}
     value = config.normalize(value)
     files = config.render(value)
     disabled = json.loads(json.dumps(value))
     disabled['observability']['snmp']['enabled'] = False
     disabled_files = config.render(disabled)
-    policy = snmp_service.policy_value(snmp.manifest(value))
+    policy = snmp.manifest(value)
     credential = {
         'username': policy['username'],
         'auth_protocol': 'SHA-256',
@@ -291,38 +290,15 @@ def _prepare_snmp_routes(plane: dict) -> Path:
         'nodad',
     )
     run('ip', '-6', 'route', 'add', 'fd42:1234:5678:ffff::/64', 'dev', 'lan')
-    run('nft', '-f', '/etc/nftables.conf')
+    load_slot_firewall(Path('/etc/nftables.conf'))
+    stage_network_commands(plane)
     service_runtime.start(plane)
     work = Path('/run/lanrith-snmp')
     work.mkdir(mode=0o700, exist_ok=True)
     return work
 
 
-def _open_agent_state(
-    args: argparse.Namespace, credential: dict, policy: dict, work: Path
-) -> tuple[snmp_service.State, Path]:
-    if args.legacy_custody:
-        old_root = Path(policy['state_directory'])
-        old_root.mkdir(mode=0o750, parents=True)
-        account = pwd.getpwnam('Debian-snmp')
-        os.chown(old_root, 0, account.pw_gid)
-        old_file = old_root / 'snmpd.conf'
-        original = snmp_credentials.configuration(credential, policy['credential_header'])
-        old_file.write_bytes(original)
-        old_file.chmod(0o600)
-        os.chown(old_file, 0, account.pw_gid)
-    state = snmp_service.private_state(
-        Path(policy['state_directory']), header=policy['credential_header']
-    )
-    if args.legacy_custody:
-        check_fixture(old_file.read_bytes() == original)
-        check_fixture(old_file.stat().st_uid == old_file.stat().st_gid == 0)
-        check_fixture(state.root.stat().st_uid == state.root.stat().st_gid == 0)
-    log = work / 'daemon.log'
-    return state, log
-
-
-def _check_agent_identity(service: snmp_service.Service, policy: dict, checks: list) -> None:
+def _check_agent_identity(service: _FixtureService, policy: dict, checks: list) -> None:
     status = Path('/proc', str(service.process.pid), 'status').read_text()
     account = pwd.getpwnam('Debian-snmp')
     check_fixture(
@@ -337,7 +313,11 @@ def _check_agent_identity(service: snmp_service.Service, policy: dict, checks: l
             re.search(r'^' + field + r':\s+0+$', status, re.MULTILINE),
             'Steady SNMP daemon retained capabilities.',
         )
-    snmp_credentials.listeners(*service.socket_inventory(), policy['server'])
+    sockets = [
+        run('ss', '-H', '-lun' + family, 'sport = :161').stdout.encode('ascii')
+        for family in ('6', '4')
+    ]
+    snmp_credentials.listeners(*sockets, policy['server'])
     checks.append('nonroot host agent has no effective capabilities and one IPv6 listener')
 
 
@@ -383,7 +363,7 @@ def _check_collector_rules(
     restricted = json.loads(json.dumps(value))
     restricted['observability']['snmp']['clients'] = [{'addresses': 'fd42:1234:5678:ffff::56/128'}]
     Path('/run/withdrawn-snmp.nft').write_text(config.render(restricted)['etc/nftables.conf'])
-    run('nft', '-f', '/run/withdrawn-snmp.nft')
+    load_slot_firewall(Path('/run/withdrawn-snmp.nft'))
     Path('/run/observed-snmp.nft').write_text(
         'table inet snmp_observation {\n counter old_tuple {}\n'
         'chain seen {\n type filter hook input priority -1;policy accept;\n'
@@ -405,7 +385,7 @@ def _check_collector_rules(
         next(item['counter']['packets'] for item in seen['nftables'] if 'counter' in item) > 0,
         'Revocation did not exercise the confirmed original UDP tuple.',
     )
-    run('nft', '-f', '/etc/nftables.conf')
+    load_slot_firewall(Path('/etc/nftables.conf'))
     _poll_agent(work, policy, 'lan-test', credential, scenario=_PollScenario(source=pinned))
     checks.append(
         'collector withdrawal rejects the confirmed UDP tuple before generic stateful admission'
@@ -462,49 +442,23 @@ def _check_security_levels(credential: dict, policy: dict, work: Path, checks: l
     checks.append('unauthenticated unencrypted and write requests denied')
 
 
-def _check_device_restart(
-    service: snmp_service.Service, policy: dict, rotated: dict, work: Path, checks: list
-) -> None:
-    for path in Path('/work/examples').glob('*.yaml'):
-        path.unlink()
-    Path('/work/lanrith/compiler/render.py').unlink()
-    Path('/work/lanrith/__pycache__/config.cpython-313.pyc').unlink(missing_ok=True)
-    service.start()
-    _poll_agent(
-        work, policy, 'lan-test', rotated, scenario=_PollScenario(source='fd42:1234:5678:10::2')
-    )
-    checks.append('restart needs no owner YAML or compiler')
-    service.stop()
-
-
 def _check_disabled_snmp(plane: dict, disabled_files: dict, checks: list) -> None:
     service_runtime.stop(plane)
     check_fixture(not any('snmp' in name for name in disabled_files))
     Path('/etc/nftables.conf').write_text(disabled_files['etc/nftables.conf'])
-    run('nft', '-f', '/etc/nftables.conf')
+    load_slot_firewall(Path('/etc/nftables.conf'))
     check_fixture('161' not in run('ss', '-H', '-lun').stdout)
     check_fixture(not Path('/sys/class/net/lr-services').exists())
     checks.append('disabled component removes listener service attachment and collector rules')
 
 
-class _FixtureService(snmp_service.Service):
-    """Substitute PID-1 control only; acceptance uses real sockets and USM."""
+class _FixtureService:
+    """Start the packaged daemon with the read-only configuration from the selected slot."""
 
-    def __init__(self, policy: dict, log: Path, initial_configuration: bytes) -> None:
-        super().__init__(policy)
+    def __init__(self, policy: dict, log: Path) -> None:
+        self.policy = policy
         self.log = log
-        self.initial_configuration = initial_configuration
         self.process = None
-        self.fail_acceptance_once = False
-
-    def status(self) -> dict:
-        live = self.process is not None and self.process.poll() is None
-        return {
-            'ActiveState': 'active' if live else 'inactive',
-            'SubState': 'running' if live else 'dead',
-            'MainPID': str(self.process.pid) if live else '0',
-            'ControlGroup': '',
-        }
 
     def stop(self) -> None:
         if self.process is not None:
@@ -514,16 +468,6 @@ class _FixtureService(snmp_service.Service):
 
     def start(self) -> None:
         check_fixture(self.process is None)
-        prepared = subprocess.run(
-            ['/usr/lib/lanrith/snmp-runtime', 'prepare'],
-            check=False,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            timeout=10,
-        )
-        check_fixture(prepared.returncode in (0, 1), 'Installed SNMP runtime preparation failed.')
-        if prepared.returncode == 1:
-            return
         with self.log.open('ab') as output:
             self.process = subprocess.Popen(
                 [
@@ -551,13 +495,6 @@ class _FixtureService(snmp_service.Service):
         msg = 'SNMP listener did not become ready.'
         raise AssertionError(msg)
 
-    def verify(self, values: dict) -> bool:
-        verified = super().verify(values)
-        if self.fail_acceptance_once and values['snmpd.conf'] == self.initial_configuration:
-            self.fail_acceptance_once = False
-            return False
-        return verified
-
 
 def _snmp_guest_arguments() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
@@ -573,36 +510,17 @@ def _snmp_guest_arguments() -> argparse.Namespace:
     return args
 
 
-def _restart_agent_for_rotation(
-    service: _FixtureService, credential: dict, policy: dict, work: Path
-) -> tuple[str, int]:
-    service.stop()
-    original_id, original_boots = _engine()
-    service.start()
+def _check_image_user(work: Path, policy: dict, active: dict, inactive: dict) -> None:
     _poll_agent(
-        work,
-        policy,
-        'lan-test',
-        credential,
-        scenario=_PollScenario(source='fd42:1234:5678:10::2'),
-    )
-    return original_id, original_boots
-
-
-def _check_rotated_user(
-    work: Path, policy: dict, rotated: dict, credential: dict, checks: list
-) -> None:
-    _poll_agent(
-        work, policy, 'lan-test', rotated, scenario=_PollScenario(source='fd42:1234:5678:10::2')
+        work, policy, 'lan-test', active, scenario=_PollScenario(source='fd42:1234:5678:10::2')
     )
     _poll_agent(
         work,
         policy,
         'lan-test',
-        credential,
+        inactive,
         scenario=_PollScenario(source='fd42:1234:5678:10::2', allowed=False),
     )
-    checks.append('credential rotation replaces old localized users without resetting the engine')
 
 
 def _report_agent_failure(log: Path) -> None:
@@ -618,24 +536,15 @@ def _report_agent_failure(log: Path) -> None:
     sys.stdout.flush()
 
 
-def _check_activation_rollback(
-    activation: Activation,
-    credential: dict,
-    encoded: Callable,
-    rotated: dict,
-    state: snmp_service.State,
-) -> None:
-    try:
-        activation.apply({'snmpd.conf': encoded(credential)})
-    except snmp_credentials.SNMPError as error:
-        if error.code != SERVICE_UNAVAILABLE:
-            msg = 'Credential rollback did not finish authenticated verification.'
-            raise AssertionError(msg) from error
-    else:
-        msg = 'Injected post-start acceptance failure did not roll back.'
-        raise AssertionError(msg)
-    check_fixture(state.values(['snmpd.conf'])['snmpd.conf'] == encoded(rotated))
-    check_fixture((state.root / 'snmpd.conf').read_bytes() == encoded(rotated))
+def _image_user(value: dict, policy: dict, work: Path, user: dict) -> Path:
+    raw = snmp_credentials.configuration(user, policy['credential_header'])
+    work.mkdir(mode=0o700)
+    source = work / 'owner-input'
+    source.touch(mode=0o600)
+    source.write_bytes(raw)
+    owner = {**value, 'credentials': {'monitor_user': {'file': str(source)}}}
+    credential_image.install(work, owner, credential_image.resolve(owner, {}), {})
+    return work / policy['state_directory'].lstrip('/') / 'snmpd.conf'
 
 
 def main() -> None:
@@ -647,86 +556,65 @@ def main() -> None:
     _install_snmp_files(files)
     index = _create_snmp_network(args, files)
     work = _prepare_snmp_routes(plane)
-    state, log = _open_agent_state(args, credential, policy, work)
-
-    def encoded(current: dict) -> bytes:
-        return snmp_credentials.configuration(current, policy['credential_header'])
-
-    service = _FixtureService(policy, log, encoded(credential))
-    activation = Activation(state, service, service.preflight)
-
+    run('systemd-tmpfiles', '--create', '/usr/lib/tmpfiles.d/80-lanrith-snmp.conf')
+    rotated = {
+        **credential,
+        'auth_password': 'Synthetic-Authentication-Only-2',
+        'priv_password': 'Synthetic-Encryption-Only-2',
+    }
+    sources = [
+        _image_user(value, policy, work / slot, profile)
+        for slot, profile in (('A', credential), ('B', rotated))
+    ]
+    destination = Path(policy['state_directory']) / 'snmpd.conf'
+    destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    destination.touch(mode=0o600)
+    log = work / 'daemon.log'
+    service = _FixtureService(policy, log)
+    previous = None
     checks = []
-    if args.legacy_custody:
-        checks.append('retained private credential bytes survive validated metadata adoption')
-
-    @contextmanager
-    def running_snmp_agent() -> Iterator[None]:
+    for iteration, slot in enumerate((0, 1, 0)):
+        run('mount', '--bind', sources[slot], destination)
         try:
-            yield
+            run('mount', '-o', 'remount,bind,ro', destination)
+            service.start()
+            active, inactive = (rotated, credential) if slot else (credential, rotated)
+            _check_image_user(work, policy, active, inactive)
+            if iteration == 0:
+                _check_agent_identity(service, policy, checks)
+                _check_host_interface(work, policy, active, index, checks)
+                _check_collector_rules(work, policy, active, value, checks)
+                _check_unconfigured_collectors(active, policy, work, args, checks)
+                _check_security_levels(active, policy, work, checks)
         except BaseException:
             _report_agent_failure(log)
             raise
         finally:
             service.stop()
-
-    with running_snmp_agent():
-        result = activation.apply({'snmpd.conf': encoded(credential)})
-        check_fixture(result['changed'] and service.verify({'snmpd.conf': encoded(credential)}))
-        checks.append('real SNMPv3 authentication and encryption with generated configuration')
-        _check_agent_identity(service, policy, checks)
-        _check_host_interface(work, policy, credential, index, checks)
-        _check_collector_rules(work, policy, credential, value, checks)
-        _check_unconfigured_collectors(credential, policy, work, args, checks)
-        _check_security_levels(credential, policy, work, checks)
-        original_id, original_boots = _restart_agent_for_rotation(service, credential, policy, work)
-        rotated = {
-            **credential,
-            'auth_password': 'Synthetic-Authentication-Only-2',
-            'priv_password': 'Synthetic-Encryption-Only-2',
-        }
-        activation.apply({'snmpd.conf': encoded(rotated)})
-        _check_rotated_user(work, policy, rotated, credential, checks)
-        service.fail_acceptance_once = True
-        _check_activation_rollback(activation, credential, encoded, rotated, state)
-        _poll_agent(
-            work, policy, 'lan-test', rotated, scenario=_PollScenario(source='fd42:1234:5678:10::2')
+            run('umount', destination)
+        current = _engine()
+        if previous is not None:
+            check_fixture(previous[0] == current[0] and previous[1] < current[1])
+        previous = current
+    checks.append('active image user can poll and inactive credentials are denied')
+    checks.append('read-only A/B/A profiles retain engine identity and increase engine boots')
+    _check_disabled_snmp(plane, disabled_files, checks)
+    sys.stdout.write(
+        json.dumps(
+            {
+                'result': 'pass',
+                'checks': checks,
+                'pid1_service_control_substituted': True,
+                'provider_gua': args.gua,
+                'dns_ntp_configured': args.with_core_services,
+                'retained_credential_format': args.legacy_custody,
+                'image_boot_qualified': False,
+                'private_image_qualified': False,
+            }
         )
-        _poll_agent(
-            work,
-            policy,
-            'lan-test',
-            credential,
-            scenario=_PollScenario(source='fd42:1234:5678:10::2', allowed=False),
-        )
-        service.stop()
-        current_id, current_boots = _engine()
-        check_fixture(current_id == original_id and current_boots > original_boots)
-        checks.append(
-            'failed activation restores verified credentials and engine boot count increases'
-        )
-        run('nft', '-f', '/etc/nftables.conf')
-        # Daemon startup consumes only its generated files and narrow runtime
-        # policy after source configuration and compiler files are removed.
-        _check_device_restart(service, policy, rotated, work, checks)
-        _check_disabled_snmp(plane, disabled_files, checks)
-        sys.stdout.write(
-            (
-                json.dumps(
-                    {
-                        'result': 'pass',
-                        'checks': checks,
-                        'pid1_service_control_substituted': True,
-                        'provider_gua': args.gua,
-                        'dns_ntp_configured': args.with_core_services,
-                        'retained_credential_format': args.legacy_custody,
-                        'image_boot_qualified': False,
-                        'private_image_qualified': False,
-                    }
-                )
-            )
-            + '\n'
-        )
-        sys.stdout.flush()
+        + '\n'
+    )
+    sys.stdout.flush()
 
 
 if __name__ == '__main__':

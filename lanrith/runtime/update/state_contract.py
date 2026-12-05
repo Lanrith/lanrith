@@ -47,7 +47,7 @@ def admission(installed: dict, candidate: dict) -> None:
 
 def remember(installed: dict) -> None:
     """Record the current image contract for subsequent state compatibility checks."""
-    current = validate(installed['image_contract'])
+    current = installed['image_contract']
     directory = Path(installed['state_directory'])
     with locked_directory(directory):
         previous = retained(installed)
@@ -75,10 +75,8 @@ def remember(installed: dict) -> None:
 
 def admit_update(installed: dict, manifest: dict) -> None:
     """Never accept a new state contract without a compatible installed one."""
-    if 'image_contract' not in installed and 'image_contract' not in manifest:
-        return
     require(
         'image_contract' in installed and 'image_contract' in manifest,
-        'State contract transitions require a separately qualified bridge.',
+        'Update and installed image must both carry a v3 state contract.',
     )
     admission(installed, manifest['image_contract'])

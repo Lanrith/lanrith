@@ -11,17 +11,16 @@ import tempfile
 import unittest
 from collections.abc import Sequence
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import patch
 
 from lanrith.build import assembly as build
+from lanrith.build import runtime_files
 from lanrith.build.finalize_image import remove_obsolete_helpers, remove_vpp_hugepage_default
 from lanrith.compiler import render as config
 from lanrith.compiler import runtime_plan
 from lanrith.contracts.release.release import ReleaseError
-from lanrith.runtime.boot import boot_health
-from lanrith.runtime.credentials import credential_operation
 from lanrith.runtime.policy import policy_runtime
+from tests.native.boot import boot_health
 from tests.native.translation.nat64_native import declaration as nat64_declaration
 from tests.support.network.intent import minimal
 from tests.support.policy.policy_agent import declaration
@@ -31,6 +30,19 @@ ROOT = Path(__file__).resolve().parents[3]
 
 class CompiledRuntimeTests(unittest.TestCase):
     """Exercise the generated runtime and the checks applied to the final device tree."""
+
+    def test_namespace_worker_follows_the_compiled_service(self) -> None:
+        """Install the namespace worker and its entry point together with their caller."""
+        worker = {'service_runtime.py', 'runtime/network/service_runtime.py'}
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.assertTrue(worker.isdisjoint(runtime_files.steady_files(root)))
+
+            unit = root / 'usr/lib/systemd/system/lanrith-services.service'
+            unit.parent.mkdir(parents=True)
+            unit.touch()
+
+            self.assertTrue(worker <= runtime_files.steady_files(root))
 
     def test_finalizer_removes_only_vpp_page_allocation(self) -> None:
         """Finalizer removes only VPP page allocation."""
@@ -43,6 +55,26 @@ class CompiledRuntimeTests(unittest.TestCase):
             remove_vpp_hugepage_default(root)
 
             self.assertEqual(conf.read_text(), keep)
+
+    def test_inherited_translator_commands_follow_the_generated_units(self) -> None:
+        """Keep the selected translator unit and drop retired helpers and inactive units."""
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            units = root / 'usr/lib/systemd/system'
+            units.mkdir(parents=True)
+            library = root / 'usr/lib/lanrith'
+            library.mkdir()
+            for name in ('nat46', 'nat64', 'nat64-internal'):
+                (units / f'lanrith-{name}.service').touch()
+                (library / f'configure-{name}').touch()
+            metadata = root / 'usr/share/lanrith'
+            metadata.mkdir(parents=True)
+            (metadata / 'nat46.json').touch()
+
+            remove_obsolete_helpers(root)
+
+            self.assertEqual([p.name for p in units.glob('*.service')], ['lanrith-nat46.service'])
+            self.assertFalse(list(library.glob('configure-nat*')))
 
     def test_obsolete_helpers_are_removed_without_following_links_or_removing_credential_state(
         self,
@@ -90,28 +122,20 @@ class CompiledRuntimeTests(unittest.TestCase):
         catalog = json.loads(files['usr/share/lanrith/credentials.json'])
 
         self.assertIn(bootstrap, catalog['units'])  # v1 cross-slot journal spelling
-        with patch.object(credential_operation, 'control') as control:
-            credential_operation.activate(SimpleNamespace(catalog=catalog))
-        for call in control.call_args_list:
-            self.assertIn('lanrith-policy-reader-setup.service', call.args[1])
-            self.assertNotIn(bootstrap, call.args[1])
         self.assertNotIn('LoadCredential=', files['usr/lib/systemd/system/' + bootstrap])
         self.assertNotIn('StateDirectory=', files['usr/lib/systemd/system/' + bootstrap])
+        self.assertNotIn('usr/lib/tmpfiles.d/76-router-policy-enrollment.conf', files)
         self.assertIn(
-            '/var/lib/lanrith/policy-agent :0700 :root :root',
-            files['usr/lib/tmpfiles.d/76-router-policy-enrollment.conf'],
+            'ExecStart=/usr/bin/router-policy-recover ',
+            files['usr/lib/systemd/system/' + bootstrap],
         )
         self.assertNotIn(
             'etc/systemd/system/' + bootstrap + '.d/50-lanrith-credentials.conf', files
         )
-        self.assertIn(
-            'lanrith-policy-reader-setup.service',
-            files['usr/lib/systemd/system/lanrith-policy-reader.service'],
-        )
-        unit = files['usr/lib/systemd/system/lanrith-policy-reader-setup.service']
-
-        self.assertIn('LoadCredential=directory_bind:' + selected, unit)
-        self.assertNotIn('Password=', unit)
+        unit = files['usr/lib/systemd/system/lanrith-policy-reader.service']
+        self.assertIn('-config-directory /etc/router-policy-agent/reader', unit)
+        self.assertNotIn('usr/lib/systemd/system/lanrith-policy-reader-setup.service', files)
+        self.assertNotIn('LoadCredential=', unit)
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / 'runtime.json'
             path.write_text(raw)
@@ -158,10 +182,13 @@ class CompiledRuntimeTests(unittest.TestCase):
             base.write_bytes(b'synthetic-test-input')
             workspace = root / 'work'
             build.assembly(value, base, workspace, version='0.1.0', sequence=12)
+            inspection = 'usr/lib/lanrith/lanrith/runtime/update/repair.py'
+            self.assertFalse((workspace / 'provisioning.extra' / inspection).exists())
             for tree in (workspace / 'mkosi.extra', workspace / 'mkosi.images/initrd/mkosi.extra'):
                 library = tree / 'usr/lib/lanrith'
                 package = library / 'lanrith'
 
+                self.assertFalse((tree / inspection).exists())
                 self.assertFalse((tree / 'usr/share/lanrith/resolved.json').exists())
                 self.assertFalse(
                     any(path.suffix in ('.yaml', '.yml') for path in package.rglob('*'))
@@ -192,10 +219,7 @@ assert not any(
     name in sys.modules
     for name in ('lanrith.compiler.render', 'lanrith.compiler.intent', 'lanrith.build.assembly')
 )
-from lanrith.runtime.boot import boot_health
-
-plan = json.loads(sys.argv[2])
-boot_health.validate(plan)
+assert 'tests' not in sys.modules
 """
 
                 result = subprocess.run(
@@ -222,6 +246,15 @@ boot_health.validate(plan)
 
             self.assertNotIn('authorized_keys', manifest)
             self.assertNotIn('networks', manifest)
+
+    def test_external_provisioning_uses_only_native_keyslot_writers(self) -> None:
+        """Leave the legacy transition and unlock executors out of the external media."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            build.install_factory_runtime(root)
+            self.assertEqual(list(root.rglob('tpm_enrollment.py')), [])
+            self.assertEqual(list(root.rglob('tpm_migration.py')), [])
+            self.assertEqual(list(root.rglob('early_unlock.py')), [])
 
     def test_final_tree_gate_rejects_inputs_and_dormant_compiler_imports(self) -> None:
         """Final tree gate rejects inputs and dormant compiler imports."""
@@ -258,6 +291,7 @@ boot_health.validate(plan)
                 ('usr/lib/python3/dist-packages/yaml', 'fixture'),
                 ('usr/bin/ruff', 'fixture'),
                 ('usr/lib/lanrith/helper.py', 'def dormant():\n    import yaml\n'),
+                ('usr/bin/lanrith-stale', '#!/usr/bin/python3 -I\nimport lanrith.compiler\n'),
                 ('usr/lib/lanrith/lanrith/other.py', 'def dormant():\n    import yaml\n'),
                 ('usr/lib/lanrith/lanrith/other.py', 'def dormant():\n    from . import config\n'),
             ):

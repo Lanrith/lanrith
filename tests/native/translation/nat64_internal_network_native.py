@@ -2,6 +2,7 @@
 """Private NAT64 readiness and callbacks on six synthetic VLANs in an offline guest."""
 
 import argparse
+import hashlib
 import ipaddress as ip
 import json
 import socket
@@ -15,9 +16,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 import tests.support.translation.translation_reference as ref
-from lanrith.runtime.boot import boot_health
-from lanrith.runtime.policy import policy_runtime
 from lanrith.runtime.translation import translation_runtime as runtime
+from tests.native.boot import boot_health
 from tests.native.translation.nat46_network_native import exchange
 from tests.native.translation.nat46_pmtu_native import bound_socket
 from tests.native.translation.translation_network_native import (
@@ -27,6 +27,7 @@ from tests.native.translation.translation_network_native import (
     unit,
 )
 from tests.support.checks import check_fixture
+from tests.support.translation import routes as qual_routes
 
 EXPECTED_MAPPED_LOOKUPS = 112
 
@@ -40,6 +41,19 @@ RESERVED = {**ACTIVE, RETIRED: '10.250.15.140'}
 ROUTED = '10.248.98.9'
 PEERS = [(1, '10.240.1.2'), (98, ROUTED)]
 PREFIXES = ('fd42:1234:5678:f000::/56', 'fd42:1234:5678:ff00::/60', 'fd42:9876:5432::/48')
+
+
+def translation_evidence(contract: dict) -> str:
+    """Probe live routes independently from the mapping hash compiled into the image."""
+    entries = []
+    for entry in contract['translation_manifests']:
+        data = Path(entry['manifest']).read_bytes()
+        qual_routes.status(json.loads(data))
+        entries.append({**entry, 'sha256': hashlib.sha256(data).hexdigest()})
+    encoded = json.dumps(
+        {'schema_version': 1, 'translations': entries}, sort_keys=True, separators=(',', ':')
+    ).encode()
+    return hashlib.sha256(encoded).hexdigest()
 
 
 def profile(raw: dict) -> None:
@@ -197,7 +211,7 @@ def check_cases(manifest: dict) -> None:
         for p, v in zip(PREFIXES, (23, 23, 1), strict=False)
     )
     check_fixture(set(map(tuple, contexts['clients'])) == clients)
-    cases = set(runtime.forwarding_cases(manifest))
+    cases = set(qual_routes.forwarding_cases(manifest))
     mapped = {
         (embedded(manifest, peer), 'trunk.23', controller, 'forward')
         for _, peer in peers
@@ -215,7 +229,7 @@ def check_cases(manifest: dict) -> None:
         if line.startswith('map ')
     }
     check_fixture(maps == RESERVED)
-    check_fixture(len(cases) == len(list(runtime.forwarding_cases(manifest))))
+    check_fixture(len(cases) == len(list(qual_routes.forwarding_cases(manifest))))
     sys.stdout.write(
         f'{len(cases)} route cases including {len(mapped)} '
         f'mapped lookups, {len(clients)} IPv6 clients and '
@@ -236,7 +250,7 @@ def readiness(manifest: dict) -> None:
     boot_health.check_features(plan)
     sys.stdout.write(f'Private boot readiness seconds {time.monotonic() - start:.3f}\n')
     sys.stdout.flush()
-    before = policy_runtime.translation_hash(contract)
+    before = translation_evidence(contract)
     cases = [
         (ACTIVE[SUBNET + '8b'], 'trunk.98', ROUTED, 'return'),
         (embedded(manifest, ROUTED), 'trunk.23', SUBNET + '8b', 'forward'),
@@ -263,7 +277,7 @@ def readiness(manifest: dict) -> None:
         try:
             check_fixture(all(runtime.owned_route(NAME, route) for route in manifest['routes']))
             message = f'{NAME} {direction} lookup for {target} from {source} on {interface} failed.'
-            expect_failure(lambda: policy_runtime.translation_hash(contract), message)
+            expect_failure(lambda: translation_evidence(contract), message)
             try:
                 boot_health.check_features(plan)
             except boot_health.LocalRequirementError as error:
@@ -276,7 +290,7 @@ def readiness(manifest: dict) -> None:
             for version in (4, 6):
                 checks = [
                     c
-                    for c in runtime.forwarding_cases(manifest)
+                    for c in qual_routes.forwarding_cases(manifest)
                     if c[-1] != 'local' and ip.ip_address(c[0]).version == version
                 ]
                 queries = ''.join(
@@ -299,7 +313,7 @@ def readiness(manifest: dict) -> None:
             command('ip', family, 'rule', 'del', 'pref', '113')
             command('ip', family, 'route', 'flush', 'table', '143')
         boot_health.check_features(plan)
-        check_fixture(policy_runtime.translation_hash(contract) == before)
+        check_fixture(translation_evidence(contract) == before)
 
 
 def outbound(manifest: dict) -> None:
@@ -414,7 +428,7 @@ def callbacks(manifest: dict) -> None:
         unit('restart', 'systemd-networkd')
         check_fixture(_identity() == previous and tracked <= _connections())
         exchange(flows)
-        runtime.status(manifest)
+        qual_routes.status(manifest)
         sys.stdout.write(
             f'{len(flows)} live TCP/UDP callbacks to eight '
             'aliases retained delivery, PID, ifindex and '
@@ -447,7 +461,7 @@ def run(root: Path, package: Path) -> None:
     expect_failure(lambda: runtime.configure(manifest, 'start'), 'Conflicting translation route')
     command('ip', '-6', 'route', 'del', manifest['prefix'], 'dev', 'trunk.55')
     timed('Recovered TUN setup', lambda: runtime.configure(manifest, 'start'))
-    runtime.status(manifest)
+    qual_routes.status(manifest)
     # The synthetic routing policy refers to the FRR service account.
     command('systemd-sysusers', '--inline', 'u frr - "Routing" /')
     subprocess.run(['/usr/sbin/nft', '-c', '-f', '/etc/nftables.conf'], check=True, timeout=30)

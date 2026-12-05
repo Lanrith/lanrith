@@ -1,21 +1,14 @@
 """DNS alias resolution, writer boundaries and persistent initialization."""
 
-import base64
-import errno
 import json
-import os
-import tempfile
 import unittest
-from collections.abc import Callable
-from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import patch
 
 from lanrith.compiler import render as config
 from lanrith.compiler.dns import authoritative, authoritative_migration
 from lanrith.compiler.network import service_plane
 from lanrith.contracts.release.release import ReleaseError
-from lanrith.runtime.dns import dns_migration, dns_runtime
+from scripts.maintenance import dns_migration
 from tests.support.dns.authoritative import declaration
 from tests.support.routing.declarations import declaration as routed_declaration
 
@@ -73,7 +66,7 @@ class AuthoritativeTests(unittest.TestCase):
                 self.assertIn('ct direction reply ct state { established, related }', line)
                 self.assertIn('sport { 53 }', line)
         self.assertIn(
-            'BindsTo=lanrith-services.service nftables.service lanrith-dns-state.service',
+            'BindsTo=lanrith-services.service nftables.service\n',
             files['etc/systemd/system/named.service.d/60-lanrith-services.conf'],
         )
 
@@ -239,7 +232,8 @@ class AuthoritativeTests(unittest.TestCase):
         self.assertEqual(checked['node.lab.example.test.', 'A'], [])
         self.assertEqual(checked['lab.example.test.', 'NS'], [])
         self.assertEqual(checked['example.test.', 'NS'], ['ns1.home.arpa.'])
-        self.assertIn('ns1.home.arpa.', {r['name'] for r in expected['home.arpa']})
+        self.assertNotIn('home.arpa', expected)
+        self.assertIn('file "/usr/share/lanrith/zones/db.home.arpa"', policy)
         self.assertNotIn(
             'other.child.sub.example.test.', {r['name'] for r in expected['example.test']}
         )
@@ -451,153 +445,3 @@ class AuthoritativeTests(unittest.TestCase):
         ):
             with self.subTest(changes=changes), self.assertRaises(ReleaseError):
                 with_zone(changes)
-
-    def _check_winning_mode(self, prepare: Callable, target: Path, mode: int) -> None:
-        def winner(*_args: object, **_kwargs: object) -> None:
-            target.write_text('another initializer')
-            target.chmod(mode)
-            raise FileExistsError
-
-        with patch.object(dns_runtime.os, 'link', side_effect=winner):
-            if mode == GROUP_READ_FILE_MODE:
-                prepare()
-            else:
-                with self.assertRaisesRegex(ValueError, 'unsafe metadata'):
-                    prepare()
-            self.assertEqual(target.read_text(), 'another initializer')
-        target.unlink()
-
-        self.assertFalse(list(target.parent.glob('.lanrith-seed-*')))
-
-    def _check_retained_zone(
-        self, prepare: Callable, journal: Path, target: Path, runtime: Path
-    ) -> None:
-        with self.assertRaisesRegex(dns_runtime.IncompleteRestoreError, 'example.test'):
-            prepare()
-        self.assertFalse(target.exists())
-        self.assertEqual(journal.read_bytes(), b'journal marker')
-        target.write_bytes(b'retained')
-        (runtime / 'keys.conf').write_text('expired')
-        prepare()
-
-        self.assertEqual(target.read_bytes(), b'retained')
-        self.assertEqual(journal.read_bytes(), b'journal marker')
-        self.assertEqual((runtime / 'keys.conf').read_text(), '')
-
-    def test_state_checks_before_allocation_and_verifies_publication_winner(self) -> None:
-        """Check state before creating it and verify the winning publication after a race."""
-        files = authoritative.render(config.normalize(declaration()))
-        manifest = json.loads(files['usr/share/lanrith/authoritative.json'])
-        manifest['credentials'] = {}
-        uid, gid = os.getuid(), os.getgid()
-
-        account = SimpleNamespace(pw_uid=uid, pw_gid=gid, gr_gid=gid)
-        with (
-            tempfile.TemporaryDirectory() as temporary,
-            patch.object(dns_runtime.pwd, 'getpwnam', return_value=account),
-            patch.object(dns_runtime.grp, 'getgrnam', return_value=account),
-            patch.object(dns_runtime.os, 'fchown'),
-        ):
-            root = Path(temporary)
-            source = root / manifest['seeds'][0]['source'][1:]
-            source.parent.mkdir(parents=True)
-            source.write_text('seed')
-            target = root / manifest['seeds'][0]['target'][1:]
-            target.parent.mkdir(parents=True)
-            journal = target.with_name(target.name + '.jnl')
-            runtime = root / 'run'
-            runtime.mkdir()
-
-            def prepare() -> None:
-                dns_runtime.prepare(manifest, root, runtime, root=root)
-
-            allocate = tempfile.mkstemp
-
-            def full_cache(*, prefix: str, **paths: Path) -> tuple[int, str]:
-                directory = paths['dir']
-                if directory == target.parent:
-                    raise OSError(errno.ENOSPC, 'synthetic full cache')
-                return allocate(prefix=prefix, dir=directory)
-
-            with patch.object(tempfile, 'mkstemp', side_effect=full_cache):
-                with self.assertRaises(OSError) as failure:
-                    prepare()
-                self.assertEqual(failure.exception.errno, errno.ENOSPC)
-                self.assertFalse(target.exists())
-                journal.write_bytes(b'journal marker')
-
-                self._check_retained_zone(prepare, journal, target, runtime)
-                with (
-                    patch.object(
-                        dns_runtime.pwd, 'getpwnam', return_value=SimpleNamespace(pw_uid=uid + 1)
-                    ),
-                    self.assertRaisesRegex(ValueError, 'unsafe metadata'),
-                ):
-                    prepare()
-                target.chmod(0o664)
-
-                with self.assertRaisesRegex(ValueError, 'unsafe metadata'):
-                    prepare()
-                target.unlink()
-                target.symlink_to(journal)
-
-                with self.assertRaisesRegex(ValueError, 'unsafe metadata'):
-                    prepare()
-            target.unlink()
-            journal.unlink()
-
-            for mode in (0o640, 0o664):
-                self._check_winning_mode(prepare, target, mode)
-
-            # A compact declaration can expand into more than one MiB of zone data.
-            source.write_text(''.join(f'host-{n} IN AAAA 2001:db8::1\n' for n in range(40000)))
-            prepare()
-
-            self.assertEqual(target.read_bytes(), source.read_bytes())
-
-    @unittest.skipUnless(os.geteuid() == 0, 'persistent service state requires package ownership')
-    def test_restart_retains_zone_and_journal_and_rejects_bad_credentials(self) -> None:
-        """Keep the zone and journal across restarts and reject invalid writer credentials."""
-        files = authoritative.render(config.normalize(declaration()))
-        manifest = json.loads(files['usr/share/lanrith/authoritative.json'])
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            for name, text in files.items():
-                path = root / name
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(text)
-            credentials, runtime = root / 'credentials', root / 'runtime'
-            credentials.mkdir(mode=0o700)
-            runtime.mkdir(mode=0o700)
-            state = root / 'var/cache/bind'
-            state.mkdir(parents=True)
-            for name in ('first_tsig', 'second_tsig'):
-                (credentials / name).write_bytes(
-                    base64.b64encode(b'synthetic DNS test credential only')
-                )
-                (credentials / name).chmod(0o600)
-            dns_runtime.prepare(manifest, credentials, runtime, root=root)
-            zone = state / 'db.example.test'
-            zone.write_text('existing dynamic zone contents\n')
-            journal = state / 'db.example.test.jnl'
-            journal.write_bytes(b'existing binary journal')
-            dns_runtime.prepare(manifest, credentials, runtime, root=root)
-
-            self.assertEqual(zone.read_text(), 'existing dynamic zone contents\n')
-            self.assertEqual(journal.read_bytes(), b'existing binary journal')
-            self.assertFalse(list(state.glob('.lanrith-seed-*')))
-
-            key_file = (runtime / 'keys.conf').read_bytes()
-            (credentials / 'first_tsig').write_bytes(b'"; include "/etc/passwd";')
-
-            with self.assertRaises(ValueError):
-                dns_runtime.prepare(manifest, credentials, runtime, root=root)
-            self.assertEqual((runtime / 'keys.conf').read_bytes(), key_file)
-            zone.unlink()
-            zone.symlink_to(journal)
-
-            with self.assertRaises(ValueError):
-                dns_runtime.prepare(
-                    {**manifest, 'credentials': {}}, credentials, runtime, root=root
-                )
-            self.assertEqual(journal.read_bytes(), b'existing binary journal')

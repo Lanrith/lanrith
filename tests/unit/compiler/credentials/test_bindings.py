@@ -2,6 +2,7 @@
 
 import copy
 import io
+import json
 import tarfile
 import tempfile
 import unittest
@@ -52,10 +53,10 @@ class RuntimeBindingTests(unittest.TestCase):
 
             files = config.render(value)
 
-            self.assertIn(
-                f'LoadCredential={reference}:{selected}\n',
-                files['usr/lib/systemd/system/' + unit + '.service'],
-            )
+            catalog = json.loads(files['usr/share/lanrith/credentials.json'])
+            item = next(item for item in catalog['credentials'] if item['reference'] == reference)
+            self.assertEqual(item['path'], selected)
+            self.assertNotIn('usr/lib/systemd/system/' + unit + '.service', files)
             self.assertNotIn('var/lib/owner-credentials/' + reference, files)
             self.assertEqual(config.normalize(config.normalize(value)), config.normalize(value))
 

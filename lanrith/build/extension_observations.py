@@ -35,6 +35,9 @@ def install(
                 path.is_file() and not path.is_symlink(), 'Core policy runtime wiring is missing.'
             )
             path.write_text(files[name])
+        socket = 'usr/lib/systemd/system/lanrith-policy-helper-observations.socket'
+        with (destination / socket).open('x') as stream:
+            stream.write(files[socket])
     if dns_observer is not None:
         dns_observations.install(configuration, dns_observer, destination)
     if firewall_observer is not None:
@@ -47,5 +50,20 @@ def install(
             'etc/systemd/system/alloy.service.d/60-lanrith.conf',
         ):
             path = destination / name
-            require(path.is_file() and not path.is_symlink(), 'Core log runtime wiring is missing.')
+            require(
+                not path.is_symlink()
+                and (
+                    path.is_file() or (not path.exists() and name == 'usr/share/lanrith/logs.json')
+                ),
+                'Core log runtime wiring is missing.',
+            )
+            path.write_text(files[name])
+        for name in (
+            'usr/lib/systemd/system/lanrith-log-health.service',
+            'usr/lib/systemd/system/lanrith-log-restart.service',
+            'usr/lib/tmpfiles.d/79-lanrith-log-observations.conf',
+        ):
+            path = destination / name
+            require(not path.is_symlink(), 'Unexpected observation unit symlink.')
+            path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(files[name])

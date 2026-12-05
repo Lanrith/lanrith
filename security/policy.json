@@ -12,6 +12,7 @@
       "router-policy-collector",
       "router-policy-helper",
       "router-policy-reader",
+      "chrony-exporter",
       "node-exporter"
     ],
     "reviewed_exceptions": []
@@ -72,6 +73,10 @@
       "source": "vpp",
       "version": "25.06-release"
     },
+    "prometheus-chrony-exporter": {
+      "source": "chrony-exporter",
+      "version": "0.16.0-1+lanrith1"
+    },
     "prometheus-node-exporter": {
       "source": "node-exporter",
       "version": "1.12.1-1+lanrith3"
@@ -115,6 +120,7 @@
     "lanrith-tayga-internal": "0.9.6-2",
     "libunbound8": "1.26.2-0+deb13u1",
     "libvppinfra": "25.06-release",
+    "prometheus-chrony-exporter": "0.16.0-1+lanrith1",
     "prometheus-node-exporter": "1.12.1-1+lanrith3",
     "router-policy-collector": "0.1.20",
     "router-policy-helper": "0.1.20",
@@ -137,6 +143,7 @@
     "linux-image-amd64",
     "nftables",
     "openssh-server",
+    "prometheus-chrony-exporter",
     "prometheus-node-exporter",
     "snmpd",
     "suricata",

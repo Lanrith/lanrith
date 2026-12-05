@@ -2,6 +2,7 @@
 
 import copy
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -9,11 +10,13 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from lanrith.build import assembly as build
+from lanrith.build.finalize_image import verify_compiled_files
 from lanrith.compiler import render as config
 from lanrith.compiler.firewall import firewall
 from lanrith.compiler.translation import nat46
 from lanrith.contracts.release.release import ReleaseError
 from lanrith.runtime.translation import translation_runtime
+from tests.support.translation import routes
 from tests.support.translation.nat46 import declaration
 
 
@@ -188,18 +191,21 @@ class Nat46Tests(unittest.TestCase):
                 with self.assertRaises(ReleaseError):
                     config.normalize(value)
 
-    def test_mismatched_configuration_fails_before_touching_network_state(self) -> None:
-        """Mismatched configuration fails before touching network state."""
-        manifest = json.loads(
-            nat46.render(config.normalize(declaration()))['usr/share/lanrith/nat46.json']
-        )
-        with (
-            patch.object(translation_runtime, 'read', return_value=b'changed map'),
-            patch.object(translation_runtime, 'run') as command,
-        ):
-            with self.assertRaises(ReleaseError):
-                translation_runtime.configure(manifest, 'start')
-            command.assert_not_called()
+    def test_mismatched_configuration_fails_during_finalization(self) -> None:
+        """Reject a changed TAYGA configuration before signing the root."""
+        value = config.normalize(declaration())
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            overlay = root / 'mkosi.extra'
+            config.write(value, overlay)
+            target = overlay / 'etc/tayga-nat46.conf'
+            manifest = json.loads((overlay / 'usr/share/lanrith/nat46.json').read_bytes())
+            expected = {'etc/tayga-nat46.conf': manifest['config_sha256']}
+            verify_compiled_files(overlay, expected, owner=os.getuid())
+            target.write_bytes(b'changed map')
+
+            with self.assertRaisesRegex(ValueError, 'Compiled file changed'):
+                verify_compiled_files(overlay, expected, owner=os.getuid())
 
     def test_restart_retires_only_the_selected_components_connections(self) -> None:
         """Retire only the selected translator's connections on restart."""
@@ -214,7 +220,6 @@ class Nat46Tests(unittest.TestCase):
         ):
             with (
                 self.subTest(code=code, diagnostic=diagnostic),
-                patch.object(translation_runtime, 'validate'),
                 patch.object(
                     translation_runtime.subprocess,
                     'run',
@@ -271,7 +276,7 @@ class Nat46Tests(unittest.TestCase):
         value = config.normalize(raw)
         files = nat46.render(value)
         manifest = json.loads(files['usr/share/lanrith/nat46.json'])
-        cases = set(translation_runtime.forwarding_cases(manifest))
+        cases = set(routes.forwarding_cases(manifest))
 
         self.assertEqual(
             manifest['route_contexts']['clients'],
@@ -289,7 +294,7 @@ class Nat46Tests(unittest.TestCase):
         self.assertIn((manifest['ipv4'], None, None, 'local'), cases)
         self.assertIn((manifest['ipv6'], None, None, 'local'), cases)
         del manifest['route_contexts']
-        older = set(translation_runtime.forwarding_cases(manifest))
+        older = set(routes.forwarding_cases(manifest))
 
         self.assertIn((entry['ipv4'], None, None, 'forward'), older)
 

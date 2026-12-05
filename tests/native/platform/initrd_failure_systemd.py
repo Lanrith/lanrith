@@ -14,11 +14,11 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from lanrith.contracts.release import release
-from lanrith.runtime.boot import early_failure, tpm_migration
-from lanrith.runtime.factory import factory
+from lanrith.runtime.factory import installer
 from lanrith.runtime.recovery import recovery_console, recovery_failure_console
 from lanrith.runtime.update import repair
 from tests.support.checks import check_fixture
+from tests.support.legacy import early_failure, factory, tpm_migration
 
 PRIVATE_FILE_MODE = 0o600
 MAX_EMERGENCY_RESPONSE_SECONDS = 3
@@ -60,7 +60,7 @@ def child(directory: Path, action: str) -> int:
         patch.object(early_failure, 'command', side_effect=reboot),
     ):
         if action == 'failed':
-            return factory.main(['failed'])
+            return installer.main(['failed'])
         start = time.monotonic()
         completed = recovery_failure_console.automatic_fallback()
         (directory / 'serial-result').write_text(json.dumps([completed, time.monotonic() - start]))

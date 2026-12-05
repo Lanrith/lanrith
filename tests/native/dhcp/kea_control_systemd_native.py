@@ -19,8 +19,8 @@ sys.path.insert(0, str(ROOT := Path(__file__).resolve().parents[3]))
 sys.path.insert(1, str(ROOT / 'tests'))
 from lanrith.build.runtime_files import install_commands, install_modules
 from lanrith.compiler import render as config
-from lanrith.runtime.dhcp import kea_listeners
 from lanrith.runtime.metrics import router_metrics_runtime
+from tests.native.dhcp import kea_listeners
 from tests.native.dhcp.dhcp_native import CLIENT
 from tests.native.dhcp.kea_control_native import command, reader_access
 from tests.native.platform.phase_b_native import DHCP_CLIENT
@@ -40,16 +40,9 @@ def stage(files: dict) -> pwd.struct_passwd:
     helpers = Path('/usr/lib/lanrith')
     library = helpers / 'lanrith'
     library.mkdir(parents=True, exist_ok=True)
-    selected = (
-        'runtime/dhcp/kea_runtime.py',
-        'runtime/dhcp/kea_listeners.py',
-        'runtime/dhcp/kea_observer.py',
-    )
+    selected = ('runtime/dhcp/kea_observer.py',)
     install_modules(library, selected)
     install_commands(library, selected)
-    for name in ('verify-kea-sockets', 'wait-for-kea-interfaces'):
-        shutil.copyfile(EXTRA / 'usr/lib/lanrith' / name, helpers / name)
-        (helpers / name).chmod(0o755)
     for path, body in files.items():
         if path.startswith('usr/lib/systemd/system/lanrith-kea-'):
             (units / Path(path).name).write_text(body)
@@ -59,10 +52,6 @@ def stage(files: dict) -> pwd.struct_passwd:
             target.write_text(body)
     for path in (EXTRA / 'etc/systemd/system' / (UNIT + '.d')).glob('*.conf'):
         shutil.copyfile(path, units / (UNIT + '.d') / path.name)
-    manifest = kea_listeners.MANIFEST
-    manifest.parent.mkdir(parents=True, exist_ok=True)
-    manifest.write_text(files['usr/share/lanrith/kea-listeners.json'])
-    manifest.chmod(0o644)
     account = pwd.getpwnam('_kea')
     kea = Path('/etc/kea/kea-dhcp4.conf')
     kea.write_text(files['etc/kea/kea-dhcp4.conf'])
@@ -83,13 +72,7 @@ def wait_active(unit: str) -> None:
 
 
 def _pending() -> None:
-    end = time.monotonic() + 8
-    while command('systemctl', 'show', '-P', 'SubState', UNIT).strip() != b'start-pre':
-        check_fixture(time.monotonic() < end)
-        time.sleep(0.1)
-    check_fixture(
-        subprocess.run(['/usr/lib/lanrith/verify-kea-sockets'], check=False).returncode != 0
-    )
+    check_fixture(kea_listeners.main(['sockets']) != 0)
 
 
 def _client(ns: str, *argv: str) -> bytes:
@@ -115,14 +98,14 @@ def _exercise_client_scopes(lease: dict) -> None:
     _client('one', 'ip', 'link', 'set', 'eth0', 'up')
     _client('one', 'ip', 'route', 'add', '255.255.255.255/32', 'dev', 'eth0')
     wait_active(UNIT)
-    command('/usr/lib/lanrith/verify-kea-sockets')
+    check_fixture(kea_listeners.main(['sockets', '--wait']) == 0)
     command('systemctl', 'stop', UNIT)
     command('ip', 'address', 'del', '192.168.22.1/24', 'dev', 'lan.22')
     command('systemctl', 'start', '--no-block', UNIT)
     _pending()
     command('ip', 'address', 'add', '192.168.22.1/24', 'dev', 'lan.22')
     wait_active(UNIT)
-    command('/usr/lib/lanrith/verify-kea-sockets')
+    check_fixture(kea_listeners.main(['sockets', '--wait']) == 0)
     for ns, _, base in scopes:
         expected = [base + '.100'] + ([base + '.190'] if ns == 'two' else [])
         _client(ns, 'python3', '-c', DHCP_CLIENT, 'acquire', base + '.1', *expected)
@@ -173,7 +156,7 @@ def _check_socket_recovery(group: int, lease: dict) -> None:
         check_fixture(time.monotonic() < end)
         time.sleep(0.2)
     wait_active(UNIT)
-    command('/usr/lib/lanrith/verify-kea-sockets')
+    check_fixture(kea_listeners.main(['sockets', '--wait']) == 0)
     reader_access(group)
     _client('two', 'ip', 'address', 'add', lease['address'] + '/24', 'dev', 'eth0')
     _client('two', 'python3', '-c', CLIENT, lease['address'], '192.168.22.1', lease['hwaddr'])
@@ -181,20 +164,15 @@ def _check_socket_recovery(group: int, lease: dict) -> None:
     time.sleep(3.2)
     check_fixture(command('systemctl', 'show', '-P', 'ActiveState', UNIT).strip() == b'inactive')
     command('systemctl', 'start', 'nftables.service', UNIT)
-    command('/usr/lib/lanrith/verify-kea-sockets')
+    check_fixture(kea_listeners.main(['sockets', '--wait']) == 0)
 
 
 def _check_activation_failure(output: Path, stats: dict) -> None:
     command('systemctl', 'stop', UNIT)
     command('systemctl', 'reset-failed', UNIT)
     command('ip', 'address', 'del', '192.168.22.1/24', 'dev', 'lan.22')
-    check_fixture(
-        subprocess.run(['/usr/bin/systemctl', 'start', UNIT], check=False, timeout=24).returncode
-        != 0
-    )
-    check_fixture(
-        subprocess.run(['/usr/lib/lanrith/verify-kea-sockets'], check=False).returncode != 0
-    )
+    subprocess.run(['/usr/bin/systemctl', 'start', UNIT], check=False, timeout=24)
+    check_fixture(kea_listeners.main(['sockets']) != 0)
     command('systemctl', 'stop', UNIT)
     output.write_text(
         json.dumps(

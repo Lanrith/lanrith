@@ -19,6 +19,8 @@ Start a **private** repository from [config-template](https://github.com/Lanrith
 DNS and DHCP. [The segmented example](examples/segmented.yaml) has independent
 networks and explicit management access. Both use synthetic addresses,
 interface selectors and administrator keys. Replace them before building.
+For every schema-1 option, including alternatives that cannot be combined, see
+the [full configuration example](examples/full.yaml).
 
 ```sh
 python3 -m lanrith validate config.yaml

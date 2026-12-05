@@ -170,16 +170,14 @@ class ConsoleTests(unittest.TestCase):
 
     def test_emergency_mode_stops_boot_before_sending_credentials_or_attempting_ssh(self) -> None:
         """Emergency mode stops boot before sending credentials or attempting SSH."""
-        for manual, first in ((False, True), (True, True), (True, False)):
-            with self.subTest(manual=manual, first=first):
-                guest = Mock()
-                guest.expect_any.return_value = 1
-                guest.last_diagnostic = '{"flags":{"emergency-mode":true}}'
+        guest = Mock()
+        guest.expect_any.return_value = 1
+        guest.last_diagnostic = '{"flags":{"emergency-mode":true}}'
 
-                with self.assertRaises(ReleaseError):
-                    boot(guest, manual=manual, first=first)
-                guest.serial.sendall.assert_not_called()
-                guest.ready.assert_not_called()
+        with self.assertRaises(ReleaseError):
+            boot(guest, manual=True)
+        guest.serial.sendall.assert_not_called()
+        guest.ready.assert_not_called()
 
     def test_consuming_a_recovery_prompt_preserves_only_safe_initrd_failure_categories(
         self,
@@ -223,7 +221,8 @@ class ConsoleTests(unittest.TestCase):
         guest.console = SimpleNamespace(
             condition=threading.Condition(),
             closed=False,
-            data=key + b'\r\nGuest startup status\r\nOffline recovery key: remaining',
+            data=key
+            + b'\r\nGuest startup status\r\nEnter the recorded offline recovery key: remaining',
         )
         guest.verify_disposable_copy(timeout=1)
         guest.serial.sendall.assert_called_once_with(key + b'\r')

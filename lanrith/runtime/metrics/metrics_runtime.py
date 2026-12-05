@@ -17,9 +17,6 @@ from lanrith.contracts.metrics.ports import BACKEND_PORT
 MAX_PROXY_CONFIG_BYTES = 16_384
 
 
-MAX_LISTENERS = 3
-IPV6 = 6
-IPV4 = 4
 MAX_REQUEST_HEADER_BYTES = 16_384
 
 
@@ -30,69 +27,15 @@ BLOCK_BYTES = 16384
 FIELD_NAME = re.compile(rb"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
 
 
-def validate(settings: dict) -> dict:
-    """Check listener addresses and the metrics proxy configuration."""
-    if (
-        not isinstance(settings, dict)
-        or set(settings) != {'schema', 'listeners', 'backend', 'source'}
-        or settings['schema'] != 1
-    ):
-        msg = 'Invalid metrics manifest.'
-        raise ValueError(msg)
-    if (
-        not isinstance(settings['listeners'], list)
-        or not 1 <= len(settings['listeners']) <= MAX_LISTENERS
-    ):
-        msg = 'Invalid metrics listeners.'
-        raise ValueError(msg)
-    addresses = settings['listeners'] + [settings['backend'], settings['source']]
-    if any(not isinstance(a, str) for a in addresses):
-        msg = 'Invalid metrics address.'
-        raise ValueError(msg)
-    addresses = [ip.ip_address(a) for a in addresses]
-    if any(
-        str(address) != raw or (address.version == IPV6 and address.scope_id)
-        for address, raw in zip(
-            addresses,
-            settings['listeners'] + [settings['backend'], settings['source']],
-            strict=True,
-        )
-    ):
-        msg = 'Metrics addresses must be canonical and unscoped.'
-        raise ValueError(msg)
-    if any(
-        (not a.is_global and not a.is_private)
-        or a.is_reserved
-        or a.is_multicast
-        or a.is_loopback
-        or a.is_link_local
-        or a.is_unspecified
-        or (a.version == IPV6 and a.ipv4_mapped)
-        for a in addresses
-    ):
-        msg = 'Invalid metrics address scope.'
-        raise ValueError(msg)
-    if (
-        len(set(settings['listeners'])) != len(settings['listeners'])
-        or settings['source'] not in settings['listeners']
-        or addresses[-1].version != IPV4
-        or addresses[-2].version != IPV4
-        or settings['backend'] == settings['source']
-    ):
-        msg = 'Invalid metrics backend source.'
-        raise ValueError(msg)
-    return dict(settings, listeners=list(settings['listeners']))
-
-
-def valid_request(header: bytes) -> bool:
+def valid_request(header: bytes, *, chrony: bool = False) -> bool:
     """Check whether the header describes an allowed metrics request."""
     if len(header) > MAX_REQUEST_HEADER_BYTES:
         return False
     lines = header.split(b'\r\n')
-    if lines[0] not in (b'GET /metrics HTTP/1.0', b'GET /metrics HTTP/1.1') or lines[-2:] != [
-        b'',
-        b'',
-    ]:
+    allowed = {b'GET /metrics HTTP/1.0', b'GET /metrics HTTP/1.1'}
+    if chrony:
+        allowed.update((b'GET /chrony HTTP/1.0', b'GET /chrony HTTP/1.1'))
+    if lines[0] not in allowed or lines[-2:] != [b'', b'']:
         return False
     for line in lines[1:-2]:
         name, colon, value = line.partition(b':')
@@ -286,7 +229,7 @@ class _Scrape:
         ):
             # An independent TCP connect/close probe stops here.
             return
-        if not valid_request(header):
+        if not valid_request(header, chrony=self.settings.get('chrony', False)):
             await send(
                 self.writer,
                 b'HTTP/1.0 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n',
@@ -294,10 +237,11 @@ class _Scrape:
             return
         self.accepted = True
         version = header.split(b'\r\n', 1)[0][-8:]
+        chrony = header.startswith(b'GET /chrony ')
         response, self.backend = await asyncio.open_connection(
-            self.settings['backend'],
-            BACKEND_PORT,
-            local_addr=(self.settings['source'], 0),
+            '127.0.0.1' if chrony else self.settings['backend'],
+            9123 if chrony else BACKEND_PORT,
+            local_addr=None if chrony else (self.settings['source'], 0),
             limit=BLOCK_BYTES,
         )
         self.backend.write(
@@ -347,7 +291,6 @@ class _Scrape:
 
 async def serve(settings: dict) -> None:
     """Start the metrics listeners and serve their connections."""
-    settings = validate(settings)
     clients = set()
     budget = _StagingBudget()
     failures = dict.fromkeys(('size', 'timeout', 'backend'), 0)

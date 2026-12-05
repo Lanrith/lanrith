@@ -10,14 +10,15 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from lanrith.build import assembly as build
 from lanrith.compiler import render as config
-from lanrith.runtime.boot import boot_health
 from lanrith.runtime.network import service_runtime
 from lanrith.runtime.update import operations as runtime
+from tests.native.boot import boot_health
 from tests.native.dhcp.kea_control_systemd_native import stage as stage_kea
 from tests.native.dns.unbound_native import network, run, write
 from tests.native.host_access.ssh_listeners_systemd import stage as stage_ssh
 from tests.support.checks import check_fixture
 from tests.support.dns.authoritative import declaration
+from tests.support.network.service_plane import stage_network_commands
 
 HEALTH = 'lanrith-health.service'
 TARGET = 'boot-complete.target'
@@ -147,6 +148,7 @@ def _start_network(files: dict, plan: dict) -> str:
     run('ip', '-6', 'address', 'add', lan6, 'dev', 'lan', 'nodad')
     run('ip', 'route', 'add', '192.0.2.0/24', 'dev', 'lan')
     run('nft', '-f', '/etc/nftables.conf')
+    stage_network_commands(json.loads(files['usr/share/lanrith/service-plane.json']))
     service_runtime.start(json.loads(files['usr/share/lanrith/service-plane.json']))
     run('systemctl', 'daemon-reload')
     return lan6

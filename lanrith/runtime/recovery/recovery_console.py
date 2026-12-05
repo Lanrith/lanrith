@@ -2,29 +2,31 @@
 
 from __future__ import annotations
 
-import hashlib
-import hmac
 import json
 import os
 import re
 import stat
 import subprocess
 import sys
-import termios
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, TypedDict
 
 from lanrith.contracts.release import release
-from lanrith.runtime.factory import factory
-from lanrith.runtime.recovery import recovery_inputs
-from lanrith.runtime.update import repair, update
+from lanrith.runtime.boot import device as boot_device
+from lanrith.runtime.recovery.console_auth import (
+    HASH,
+    protected_file,
+    secret_from_tty,
+    verify_secret,
+)
+from lanrith.runtime.update import repair
 
 if TYPE_CHECKING:
     from collections.abc import Callable
     from types import ModuleType
-    from typing import BinaryIO, Protocol, TextIO, Unpack
+    from typing import Protocol, Unpack
 
     ReadKey = Callable[[], bytearray]
     Restore = Callable[[dict, str, bytearray, Callable[[str, str], str | dict[str, str]]], dict]
@@ -54,8 +56,6 @@ class MenuOperations(TypedDict, total=False):
     firmware_preflight: Callable[[dict], object] | None
 
 
-MAX_PASSPHRASE_BYTES = 512
-MAX_PASSPHRASE_LINE_BYTES = 513
 MAX_MENU_COMMAND_BYTES = 82
 
 
@@ -64,178 +64,6 @@ CREDENTIAL = Path('/usr/share/lanrith/recovery-console.hash')
 RELEASE = Path('/run/lanrith/recovery/release')
 ESP = Path('/run/lanrith/recovery/esp')
 CERTIFICATE = Path('/sysroot/usr/share/lanrith/owner.crt')
-HASH = re.compile(r'scrypt:32768:8:1:([0-9a-f]{32}):([0-9a-f]{64})\n?\Z')
-
-
-TERMINAL = re.compile(r'(?:tty(?:S|AMA|USB|ACM)|hvc)[0-9]{1,3}')
-
-
-def require_build_terminal(tty: str) -> None:
-    """Validate the configured recovery terminal during image assembly."""
-    if not isinstance(tty, str) or not TERMINAL.fullmatch(tty):
-        label = (
-            tty if isinstance(tty, str) and re.fullmatch(r'[A-Za-z0-9]{1,32}', tty) else '<invalid>'
-        )
-        msg = (
-            f'hardware.boot.recovery_console={label} cannot host authenticated recovery. '
-            'Select a serial (ttyS, ttyAMA, ttyUSB) or hypervisor (hvc) terminal with a 1-3 '
-            'digit number.'
-        )
-        raise release.ReleaseError(msg)
-
-
-def policy(value: dict) -> dict:
-    """Validate the terminal, image, disk and allowed operations for the recovery console."""
-    required = {'schema', 'tty', 'image_id', 'disk_by_id'}
-    release.require(
-        isinstance(value, dict)
-        and required <= set(value)
-        and set(value)
-        <= required
-        | {'state_uuid', 'offline_inputs', 'offline_backup', 'operations', 'firmware_transition'}
-        and type(value['schema']) is int
-        and value['schema'] == 1
-        and isinstance(value['tty'], str)
-        and TERMINAL.fullmatch(value['tty'])
-        and isinstance(value['image_id'], str)
-        and re.fullmatch(r'[a-z][a-z0-9-]{0,47}', value['image_id'])
-        and isinstance(value['disk_by_id'], str)
-        and re.fullmatch(r'/dev/disk/by-id/[A-Za-z0-9_.:+-]{1,180}', value['disk_by_id'])
-        and value['disk_by_id'].rsplit('/', 1)[-1] not in ('.', '..')
-        and not re.search(r'-part[0-9]+$', value['disk_by_id']),
-        'Invalid recovery console policy.',
-    )
-    if 'state_uuid' in value:
-        release.require(
-            isinstance(value['state_uuid'], str) and re.fullmatch(update.UUID, value['state_uuid']),
-            'Invalid recovery state binding.',
-        )
-    if 'offline_inputs' in value:
-        inputs = value['offline_inputs']
-        release.require(
-            isinstance(inputs, dict)
-            and set(inputs) == {'release_disk_by_id', 'release_partition_uuid', 'target_esp_uuid'}
-            and isinstance(inputs['release_disk_by_id'], str)
-            and re.fullmatch(
-                r'/dev/disk/by-id/[A-Za-z0-9_.:+-]{1,180}', inputs['release_disk_by_id']
-            )
-            and inputs['release_disk_by_id'].rsplit('/', 1)[-1] not in ('.', '..')
-            and not re.search(r'-part[0-9]+$', inputs['release_disk_by_id'])
-            and inputs['release_disk_by_id'] != value['disk_by_id']
-            and all(
-                isinstance(inputs[name], str) and re.fullmatch(update.UUID, inputs[name])
-                for name in ('release_partition_uuid', 'target_esp_uuid')
-            )
-            and inputs['release_partition_uuid'] != inputs['target_esp_uuid'],
-            'Invalid offline recovery input binding.',
-        )
-    if 'offline_backup' in value:
-        from lanrith.runtime.recovery import recovery_backup_preflight
-
-        binding = recovery_backup_preflight.policy(value['offline_backup'])
-        release.require(
-            'state_uuid' in value
-            and binding['state_uuid'] == value['state_uuid']
-            and binding['target_disk_by_id'] == value['disk_by_id'],
-            'Offline backup differs from the recovery target.',
-        )
-    if 'firmware_transition' in value:
-        from lanrith.runtime.recovery import firmware_recovery
-
-        firmware_recovery.validate(value['firmware_transition'])
-        release.require(
-            'state_uuid' in value
-            and isinstance(value.get('operations'), list)
-            and 'reenroll-tpm' in value['operations'],
-            'Firmware maintenance requires a bound state volume and operation.',
-        )
-    if 'operations' in value:
-        operations = value['operations']
-        release.require(
-            isinstance(operations, list)
-            and operations
-            and operations
-            == [
-                name
-                for name in ('repair', 'backup', 'restore', 'reenroll-tpm')
-                if name in operations
-            ]
-            and (not ({'backup', 'restore'} & set(operations)) or 'offline_backup' in value)
-            and ('reenroll-tpm' not in operations or 'firmware_transition' in value)
-            and (
-                'repair' not in operations or ('state_uuid' in value and 'offline_inputs' in value)
-            ),
-            'Invalid recovery write operations.',
-        )
-    return value
-
-
-def protected_file(path: Path, maximum: int, *, private: bool) -> bytes:
-    """Read a bounded root-owned file with the requested privacy checks."""
-    info = path.lstat()
-    release.require(
-        stat.S_ISREG(info.st_mode)
-        and info.st_uid == 0
-        and info.st_nlink == 1
-        and not info.st_mode & (0o077 if private else 0o022),
-        'Unsafe recovery console input.',
-    )
-    return release.read(path, maximum)
-
-
-def verify_secret(secret: bytes | bytearray, stored: str) -> bool:
-    """Compare the supplied recovery passphrase with the stored scrypt digest."""
-    match = HASH.fullmatch(stored)
-    if (
-        match is None
-        or not isinstance(secret, bytearray)
-        or not 1 <= len(secret) <= MAX_PASSPHRASE_BYTES
-        or b'\0' in secret
-    ):
-        return False
-    try:
-        actual = hashlib.scrypt(
-            secret,
-            salt=bytes.fromhex(match[1]),
-            n=32768,
-            r=8,
-            p=1,
-            dklen=32,
-            maxmem=64 * 1024 * 1024,
-        )
-    except (ValueError, MemoryError):
-        return False
-    return hmac.compare_digest(actual, bytes.fromhex(match[2]))
-
-
-def secret_from_tty(
-    stream: BinaryIO, output: TextIO, *, prompt: str = 'Recovery passphrase: '
-) -> bytearray:
-    """Read a bounded secret with echo disabled; never log or pass it as an argument."""
-    descriptor = stream.fileno()
-    saved = termios.tcgetattr(descriptor)
-    changed = list(saved)
-    changed[3] &= ~termios.ECHO
-    try:
-        termios.tcsetattr(descriptor, termios.TCSAFLUSH, changed)
-        release.require(
-            prompt in ('Recovery passphrase: ', 'Offline recovery key: '),
-            'Invalid recovery prompt.',
-        )
-        output.write(prompt)
-        output.flush()
-        data = stream.readline(514)
-    finally:
-        termios.tcsetattr(descriptor, termios.TCSAFLUSH, saved)
-        output.write('\n')
-        output.flush()
-    if (
-        not isinstance(data, bytes)
-        or not data.endswith(b'\n')
-        or len(data) > MAX_PASSPHRASE_LINE_BYTES
-    ):
-        return bytearray()
-    return bytearray(data.rstrip(b'\r\n'))
 
 
 def _restore_confirmation(
@@ -609,10 +437,12 @@ def inspect_configured(value: dict) -> dict:
     )
     # The release authority is embedded in the verified recovery root. Never
     # treat a writable or target-installed root as an independent authority.
-    factory.secure_boot()
-    boot_disk, _ = factory.verified_root('/sysroot')
+    boot_device.secure_boot()
+    boot_disk, _ = boot_device.verified_root('/sysroot')
     release.require(str(disk) != boot_disk, 'Recovery slot cannot be on the recovery boot disk.')
     if 'offline_inputs' in value:
+        from lanrith.runtime.recovery import recovery_inputs
+
         return recovery_inputs.inspect(
             value, target_disk=str(disk), recovery_disk=boot_disk, certificate=CERTIFICATE
         )
@@ -632,7 +462,7 @@ def inspect_state_configured(value: dict, secret: bytearray) -> str | None:
     )
     # Opening and verifying the restricted mount is the entire operation. No
     # path or file contents from persistent state are exposed through the UI.
-    factory.secure_boot()
+    boot_device.secure_boot()
     with recovery_state.open_readonly(str(disk), value['state_uuid'], secret) as point:
         try:
             recovery_state.retained_contract(point)
@@ -674,27 +504,35 @@ def _read_offline_key() -> bytearray:
 
 
 def _backup_operations(value: dict, options: MenuOperations) -> None:
-    from lanrith.runtime.recovery import (
-        recovery_backup_device,
-        recovery_backup_preflight,
-        recovery_restore,
-        recovery_restore_target,
-        recovery_restore_transaction,
-    )
+    from lanrith.runtime.recovery import recovery_backup_preflight
 
-    backup_qualified, restore_qualified = qualified_operations(
-        recovery_backup_device,
-        recovery_backup_preflight,
-        recovery_restore,
-        recovery_restore_target,
-        recovery_restore_transaction,
-    )
-    if {'backup', 'restore'} & set(value.get('operations', [])):
+    if 'operations' in value:
         from lanrith.runtime.recovery import recovery_authority
 
-        backup_qualified = recovery_authority.permits('backup', value['offline_backup'])
-        restore_qualified = recovery_authority.permits('restore', value['offline_backup'])
+        backup_qualified = 'backup' in value['operations'] and recovery_authority.permits(
+            'backup', value['offline_backup']
+        )
+        restore_qualified = 'restore' in value['operations'] and recovery_authority.permits(
+            'restore', value['offline_backup']
+        )
+    else:
+        from lanrith.runtime.recovery import (
+            recovery_backup_device,
+            recovery_restore,
+            recovery_restore_target,
+            recovery_restore_transaction,
+        )
+
+        backup_qualified, restore_qualified = qualified_operations(
+            recovery_backup_device,
+            recovery_backup_preflight,
+            recovery_restore,
+            recovery_restore_target,
+            recovery_restore_transaction,
+        )
+
     if backup_qualified:
+        from lanrith.runtime.recovery import recovery_backup_device
 
         def backup(policy: dict, key: bytearray) -> dict:
             recovery_backup_preflight.prepare_readonly(
@@ -708,6 +546,7 @@ def _backup_operations(value: dict, options: MenuOperations) -> None:
         options['read_backup_key'] = _read_offline_key
 
     if restore_qualified:
+        from lanrith.runtime.recovery import recovery_restore
 
         def restore(
             policy: dict,
@@ -762,14 +601,12 @@ def main() -> int:
     )
     # Do not prompt for either credential until the recovery boot and root
     # have passed their basic integrity checks.
-    factory.secure_boot()
-    factory.verified_root('/sysroot')
-    value = policy(
-        json.loads(
-            protected_file(POLICY, 4096, private=False),
-            object_pairs_hook=release.unique,
-            parse_constant=lambda _: (_ for _ in ()).throw(ValueError('Invalid JSON number.')),
-        )
+    boot_device.secure_boot()
+    boot_device.verified_root('/sysroot')
+    value = json.loads(
+        protected_file(POLICY, 4096, private=False),
+        object_pairs_hook=release.unique,
+        parse_constant=lambda _: (_ for _ in ()).throw(ValueError('Invalid JSON number.')),
     )
     tty = Path('/dev') / value['tty']
     identity = tty.stat()

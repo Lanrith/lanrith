@@ -2,18 +2,12 @@
 
 import base64
 import copy
-import os
-import stat
-import tempfile
 import unittest
 from collections.abc import Sequence
-from pathlib import Path
-from unittest.mock import patch
 
 from lanrith.contracts.credentials import credential_values
 from lanrith.contracts.credentials import extension_credential_values as values
 from lanrith.contracts.release.release import ReleaseError, canonical
-from lanrith.runtime.credentials import credential_store
 
 
 def catalog(
@@ -52,9 +46,7 @@ class ExtensionCredentialValuesTests(unittest.TestCase):
 
         changed = catalog(units=('example-worker.service',))
 
-        self.assertNotEqual(
-            credential_store.binding(item), credential_store.binding(changed['credentials'][0])
-        )
+        self.assertNotEqual(canonical(item), canonical(changed['credentials'][0]))
         for key, value in (
             ('path', '/var/lib/another-app/bootstrap'),
             ('format', 'directory-password'),
@@ -182,205 +174,3 @@ class ExtensionCredentialValuesTests(unittest.TestCase):
                 )
         with self.assertRaises(ValueError):
             credential_values.validate_catalog(catalog())
-
-
-@unittest.skipUnless(os.geteuid() == 0, 'Credential custody requires real root-owned files.')
-class ExtensionCredentialStoreTests(unittest.TestCase):
-    """Exercise private credential bootstrap for each selected extension."""
-
-    def setUp(self) -> None:
-        """Prepare the private state and image identity for extension credentials."""
-        temporary = tempfile.TemporaryDirectory(prefix='lanrith-extension-credentials-')
-        self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
-        (self.root / 'var').mkdir(mode=0o700)
-        self.installed = {
-            'image_id': 'synthetic-router',
-            'deployment_sequence': 12,
-            'uki_name': 'synthetic-router_12.efi',
-            'configuration_sha256': 'a' * 64,
-            'state_directory': '/var/lib/lanrith',
-        }
-
-    def store(
-        self,
-        extension: str = 'example-addon',
-        selected: dict | None = None,
-        image: dict | None = None,
-    ) -> credential_store.Store:
-        """Set up a credential store for the selected extension, catalog and image."""
-        result = credential_store.Store(
-            image or self.installed,
-            selected or catalog(extension),
-            root=self.root,
-            extension=extension,
-        )
-        result.setup()
-        return result
-
-    def stage(
-        self,
-        store: credential_store.Store,
-        selected: dict[str, bytes] | None = None,
-        **kwargs: bool,
-    ) -> dict:
-        """Stage the encoded extension credentials under the store lock."""
-        with store.lock():
-            return store.stage(
-                encoded(selected or {'bootstrap': b'{"token":"synthetic-marker"}\n'}), **kwargs
-            )
-
-    def commit(self, store: credential_store.Store, selected: dict) -> dict:
-        """Commit the selected transaction while holding the credential store lock."""
-        with store.lock():
-            return store.commit(selected['transaction_id'])
-
-    def test_bootstrap_is_private_and_independent_from_core_and_other_extensions(self) -> None:
-        """Bootstrap is private and independent from core and other extensions."""
-        first, other = self.store(), self.store('other-addon')
-
-        staged = self.stage(first)
-
-        self.assertEqual(staged['phase'], 'prepared')
-        self.assertFalse(first.admitted())
-        self.assertEqual(other.status()['phase'], 'needs-input')
-        with other.lock():
-            self.assertFalse(other.resume())
-            with self.assertRaises(ValueError):
-                other.commit(staged['transaction_id'])
-
-        self.assertEqual(self.commit(first, staged)['phase'], 'committed')
-        self.assertFalse((self.root / 'var/lib/lanrith/credential-provisioning').exists())
-        self.assertNotEqual(first.control, other.control)
-
-        secret = first.path(first.items['bootstrap']['path'])
-
-        self.assertEqual(stat.S_IMODE(secret.stat().st_mode), 0o600)
-        self.assertEqual(stat.S_IMODE(secret.parent.stat().st_mode), 0o700)
-        self.assertNotIn(b'synthetic-marker', canonical(first.status()))
-        self.assertNotIn(
-            credential_store.digest(secret.read_bytes()).encode(), canonical(first.status())
-        )
-
-    def test_all_sixteen_maximum_sized_json_slots_fit_the_durable_transaction(self) -> None:
-        """Store sixteen maximum-size JSON credentials in one durable transaction."""
-        names = tuple('slot' + str(i) for i in range(16))
-        store = self.store(selected=catalog(names=names))
-        raw = b'{"key":"' + b'x' * (values.VALUE_LIMIT - 10) + b'"}'
-        staged = self.stage(store, dict.fromkeys(names, raw))
-
-        self.assertLess((store.control / 'pending.json').stat().st_size, credential_store.LIMIT)
-        self.assertEqual(self.commit(store, staged)['phase'], 'committed')
-        self.assertTrue(
-            all(store.path(item['path']).read_bytes() == raw for item in store.items.values())
-        )
-
-    def test_reader_change_needs_new_admission_and_fallback_values_cannot_be_rotated(self) -> None:
-        """Reader change needs new admission and fallback values cannot be rotated."""
-        first = self.store()
-        staged = self.stage(first)
-        self.commit(first, staged)
-        changed = self.store(
-            selected=catalog(units=('example-app.service', 'example-audit.service'))
-        )
-
-        self.assertFalse(changed.admitted())
-
-        staged = self.stage(changed, {'bootstrap': b'{ "token" : "synthetic-marker" }'})
-
-        self.assertEqual(
-            changed.path(changed.items['bootstrap']['path']).read_bytes(),
-            b'{"token":"synthetic-marker"}\n',
-        )
-        self.commit(changed, staged)
-
-        self.assertTrue(first.admitted())
-        with self.assertRaisesRegex(ReleaseError, 'fallback'):
-            self.stage(changed, {'bootstrap': b'{"token":"different"}'}, allow_replace=True)
-        self.assertTrue(changed.admitted())
-
-    def test_partial_write_recovers_only_the_matching_namespace_image_and_catalog(self) -> None:
-        """Recover a partial write only for the matching namespace, image and catalog."""
-        selected = catalog(names=('first', 'second'))
-        store = self.store(selected=selected)
-        original = store.write
-
-        def interrupted(path: Path, raw: bytes) -> None:
-            if path == store.path(store.items['second']['path']):
-                msg = 'synthetic interruption'
-                raise OSError(msg)
-            return original(path, raw)
-
-        with patch.object(store, 'write', side_effect=interrupted), self.assertRaises(OSError):
-            self.stage(store, {'first': b'{"a":1}', 'second': b'{"b":2}'})
-        self.assertEqual(store.status()['phase'], 'writing')
-        following = {
-            **self.installed,
-            'deployment_sequence': 13,
-            'uki_name': 'synthetic-router_13.efi',
-        }
-
-        other_image = self.store(selected=selected, image=following)
-        with other_image.lock():
-            self.assertFalse(other_image.resume())
-        recovered = self.store(selected=selected)
-        with recovered.lock():
-            self.assertTrue(recovered.resume())
-
-        self.assertEqual(self.commit(recovered, recovered.status())['phase'], 'committed')
-
-    def test_namespace_catalogs_and_histories_cannot_cross_custody(self) -> None:
-        """Namespace catalogs and histories cannot cross custody."""
-        first, other = self.store(), self.store('other-addon')
-
-        staged = self.stage(first)
-        self.commit(first, staged)
-        for record in ('owned.json', 'admitted.json'):
-            destination = other.control / record
-            destination.write_bytes((first.control / record).read_bytes())
-            destination.chmod(0o600)
-
-            with self.subTest(record=record), other.lock(), self.assertRaises(ValueError):
-                other.inventory(record, admitted=record == 'admitted.json')
-            destination.unlink()
-        with self.assertRaises(ValueError):
-            credential_store.Store(
-                self.installed, catalog(), root=self.root, extension='other-addon'
-            )
-
-    def test_hardlinked_or_symlinked_secret_cannot_be_staged_or_admitted(self) -> None:
-        """Hardlinked or symlinked secret cannot be staged or admitted."""
-        store = self.store()
-        staged = self.stage(store)
-        path = store.path(store.items['bootstrap']['path'])
-        linked = self.root / 'linked'
-        os.link(path, linked)
-
-        with self.assertRaises(ValueError):
-            self.commit(store, staged)
-        linked.unlink()
-        target = self.root / 'target'
-        path.rename(target)
-        path.symlink_to(target)
-
-        with self.assertRaises(OSError):
-            self.stage(store)
-        self.assertEqual(target.read_bytes(), b'{"token":"synthetic-marker"}\n')
-
-    def test_history_capacity_is_checked_before_staging_changes_files(self) -> None:
-        """History capacity is checked before staging changes files."""
-        first = self.store()
-        staged = self.stage(first)
-        self.commit(first, staged)
-        changed = self.store(selected=catalog(units=('example-audit.service',)))
-        before = {path: path.read_bytes() for path in first.control.iterdir() if path.is_file()}
-
-        with (
-            patch.object(credential_store, 'HISTORY_LIMIT', 1),
-            changed.lock(),
-            self.assertRaisesRegex(ReleaseError, 'history'),
-        ):
-            changed.preflight(encoded({'bootstrap': b'{"token":"synthetic-marker"}'}))
-        self.assertEqual(
-            before, {path: path.read_bytes() for path in first.control.iterdir() if path.is_file()}
-        )

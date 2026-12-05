@@ -40,6 +40,8 @@
     "builders/alloy/ui-dependencies.patch": "3924999290d938aa51c5382c51821fde1920021411bfcdcaaced6037bf61a4b5",
     "builders/apt-security.json": "328cd550f3270b439a83b19cd93b3adf9353a5edd8b9c6b4a2fd6318cd9dfb01",
     "builders/build-inputs.lock": "13d9ee9c865cce2824b67e3380adeba61f3161a759d98dd7625b4bd3ee3459fb",
+    "builders/chrony-exporter/build.sh": "3bdaca49102efd53f2e659932efd18d8744ac8411cc29facec89daa4bf408578",
+    "builders/chrony-exporter/source.json": "16cccca85290772d0120fb56f20f0943d07ad29ac94ef950f63481cce7c39cc1",
     "builders/configure-apt-snapshots.sh": "651d153c8fd55ef69021499c714082ccd974b001672758a8b8b715ff9d72efce",
     "builders/install-apt-security.sh": "5cb8a3f3bfde639d1fc0f6dd2713b77508c1cd634164d590ff2d5b8993c76b4e",
     "builders/mkosi/Containerfile": "6efc2a3fec0ae1d4f8f4d86124dacd6b106b3cfcb4cf184f3a10ce337cd6a5d6",

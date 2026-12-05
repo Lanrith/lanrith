@@ -2,19 +2,15 @@
 
 import copy
 import ipaddress
-import json
-import subprocess
-import tempfile
 import unittest
 from pathlib import Path
-from unittest import mock
 
 from lanrith.compiler import intent
 from lanrith.compiler import render as config
 from lanrith.compiler.firewall import firewall
 from lanrith.compiler.network import service_plane
+from lanrith.contracts.firewall import paths
 from lanrith.contracts.release.release import ReleaseError
-from lanrith.runtime.firewall import firewall_activation
 
 ROOT = Path(__file__).resolve().parents[4]
 
@@ -309,7 +305,7 @@ class FirewallDefaultsTests(unittest.TestCase):
 
         def policies() -> tuple:
             files = config.render(self.value)
-            return files, files[firewall_activation.FLOOR.lstrip('/')]
+            return files, files[paths.FLOOR.lstrip('/')]
 
         files, floor = policies()
 
@@ -339,78 +335,33 @@ class FirewallDefaultsTests(unittest.TestCase):
         start = files['etc/systemd/system/nftables.service.d/60-lanrith-activation.conf']
 
         self.assertIn(
-            'ExecReload=\nExecStop=\nExecStopPost=/usr/sbin/nft -f ' + firewall_activation.FLOOR,
+            'ExecReload=\nExecStop=\nExecStopPost=/usr/sbin/nft -f ' + paths.FLOOR,
             start,
         )
-        self.assertIn('RuntimeDirectoryPreserve=yes', start)
-        self.assertNotIn('ip_forward', files[firewall_activation.HARDENING.lstrip('/')])
+        self.assertNotIn('/run/lanrith-firewall', start)
+        self.assertNotIn('ip_forward', files[paths.HARDENING.lstrip('/')])
 
         simple = config.render(config.load(ROOT / 'examples/simple.yaml'))
 
         self.assertEqual(
-            simple[firewall_activation.FORWARDING.lstrip('/')],
+            simple[paths.FORWARDING.lstrip('/')],
             'net.ipv4.ip_forward=1\nnet.ipv6.conf.all.forwarding=0\n',
         )
 
     def test_activation_finishes_behind_floor_and_restart_retains_kernel_objects(self) -> None:
         """Activation finishes behind floor and restart retains kernel objects."""
-        nft = firewall_activation.NFT
-        hooks = [
-            {
-                'chain': {
-                    'family': 'inet',
-                    'table': 'lanrith',
-                    'type': 'filter',
-                    'hook': hook,
-                    'name': hook,
-                    'policy': 'drop',
-                }
-            }
-            for hook in ('input', 'forward', 'output')
-        ]
-        table = {'table': {'family': 'inet', 'name': 'lanrith'}}
-        with tempfile.TemporaryDirectory() as root, mock.patch.object(subprocess, 'run') as run:
-            stamp = Path(root) / 'installed'
-            run.side_effect = subprocess.CalledProcessError(1, 'nft')
+        files = config.render(self.value)
+        loader = files['usr/lib/systemd/system/lanrith-host-firewall.service']
+        activation = files['etc/systemd/system/nftables.service.d/60-lanrith-activation.conf']
 
-            with self.assertRaises(subprocess.CalledProcessError):
-                firewall_activation.activate(stamp)
-            self.assertFalse(stamp.exists())
-            run.reset_mock(side_effect=True)
-            run.return_value.stdout = json.dumps({'nftables': [table, *hooks[:2]]}).encode()
-
-            with self.assertRaises(RuntimeError):
-                firewall_activation.activate(stamp)
-            self.assertFalse(stamp.exists())
-            self.assertEqual(run.call_count, 2)
-            run.reset_mock()
-            run.return_value.stdout = json.dumps({'nftables': [table, *hooks]}).encode()
-            firewall_activation.activate(stamp)
-
-            self.assertTrue(stamp.exists())
-            self.assertEqual(
-                run.call_args_list[0].kwargs['input'].decode().splitlines(),
-                ['include "/etc/nftables.conf"', f'include "{firewall_activation.FLOOR}"'],
-            )
-            actions = [call.args[0] for call in run.call_args_list]
-
-            self.assertEqual(
-                actions[1:],
-                [
-                    [nft, '-j', '-t', 'list', 'table', 'inet', 'lanrith'],
-                    [
-                        '/usr/lib/systemd/systemd-sysctl',
-                        '--strict',
-                        firewall_activation.FORWARDING,
-                        firewall_activation.HARDENING,
-                    ],
-                    [nft, 'delete', 'table', 'inet', 'lanrith_recovery'],
-                ],
-            )
-            run.reset_mock()
-            firewall_activation.activate(stamp)
-
-            self.assertEqual([call.args[0] for call in run.call_args_list], actions[1:])
+        self.assertNotIn('flush ruleset', files['etc/nftables.conf'])
+        self.assertIn('RemainAfterExit=yes', loader)
+        self.assertIn('ExecStart=/usr/sbin/nft -f /etc/nftables.conf', loader)
+        self.assertIn('Requires=lanrith-host-firewall.service', activation)
+        self.assertNotIn('/etc/nftables.conf', activation)
+        self.assertLess(
+            activation.index('systemd-sysctl --strict'), activation.index('delete table')
+        )
 
     def test_selected_masquerading_includes_routed_sources_without_granting_access(self) -> None:
         """Selected masquerading includes routed sources without granting access."""

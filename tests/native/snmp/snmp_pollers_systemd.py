@@ -23,6 +23,7 @@ from lanrith.contracts.snmp import credentials as snmp_credentials
 from tests.native.snmp.snmp_slot_probe import SnmpClient, get, profile, qualify
 from tests.support.checks import check_fixture
 from tests.support.snmp.declarations import fixture
+from tests.support.snmp.firewall import load_slot_firewall
 
 if TYPE_CHECKING:
     from typing import Unpack
@@ -38,7 +39,6 @@ PREFIX = 'fd42:1234:5678:10::'
 RETAINED = [PREFIX + '56/128', PREFIX + '57/128']
 EXCEPTION = PREFIX + '100/120'
 UNIT = 'snmpd.service'
-GATE = 'lanrith-credential-snmp-user.service'
 
 
 def run(*args: str | bytes | Path, check: bool = False, **kwargs: Unpack[RunOptions]) -> str:
@@ -145,7 +145,7 @@ def copy_one(tree: Path, name: str, dest: str | None = None) -> None:
 
 
 def _check_withdrawn_flow(slots: dict, server: str, seq: int, pinned: str) -> None:
-    run('nft', '-f', slots[10] / 'etc/nftables.conf')
+    load_slot_firewall(slots[10] / 'etc/nftables.conf')
     run(
         'nft',
         '-f',
@@ -221,7 +221,7 @@ def main() -> None:
     units = Path('/run/systemd/system')
     units.mkdir(parents=True, exist_ok=True)
     # The fixture has already constructed the network and applies the generated
-    # firewall below. PID 1 controls the unmodified agent, gate and their sandbox.
+    # firewall below. PID 1 controls the unmodified agent and its sandbox.
     for unit in ('lanrith-services.service', 'nftables.service'):
         (units / unit).write_text(
             '[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=/bin/true\n'
@@ -231,19 +231,12 @@ def main() -> None:
         base = slots[9]
         shutil.copytree(base / 'usr/lib/lanrith', '/usr/lib/lanrith', dirs_exist_ok=True)
         for name in (
-            'usr/bin/lanrith-credentials',
             'etc/snmp/snmpd.conf',
             'etc/lanrith/integrations/snmp-runtime-policy.json',
             'usr/lib/tmpfiles.d/80-lanrith-snmp.conf',
         ):
             copy_one(base, name)
-        for unit in (GATE, UNIT):
-            copy_one(base, 'usr/lib/systemd/system/' + unit, units / unit)
-        copy_one(
-            base,
-            'etc/systemd/system/' + UNIT + '.d/50-lanrith-credentials.conf',
-            units / (UNIT + '.d/50-lanrith-credentials.conf'),
-        )
+        copy_one(base, 'usr/lib/systemd/system/' + UNIT, units / UNIT)
         run('systemd-tmpfiles', '--create', '/usr/lib/tmpfiles.d/80-lanrith-snmp.conf')
         previous = None
         pinned = '[' + PREFIX + '111]:49161'
@@ -256,7 +249,7 @@ def main() -> None:
                 run('mount', '-o', 'remount,bind,ro', target)
             copy_one(tree, 'usr/lib/systemd/system/' + UNIT, units / UNIT)
             run('systemctl', 'daemon-reload')
-            run('nft', '-f', tree / 'etc/nftables.conf')
+            load_slot_firewall(tree / 'etc/nftables.conf')
             run('systemctl', 'start', UNIT)
             try:
                 current = _check_retained_pollers(previous, seq, server)
@@ -285,7 +278,7 @@ def main() -> None:
                 sys.stdout.flush()
                 previous = current
             finally:
-                run('systemctl', 'stop', UNIT, GATE)
+                run('systemctl', 'stop', UNIT)
                 run('umount', '/usr/lib/lanrith/credentials')
                 run('umount', '/usr/share/lanrith')
     sys.stdout.write(

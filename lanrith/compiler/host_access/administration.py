@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 
 from lanrith.compiler.validation import fields
-from lanrith.contracts.release.release import ReleaseError, canonical, require
+from lanrith.contracts.release.release import ReleaseError, require
 
 MAX_PORT = 65_535
 MIN_SERIAL_IDLE_SECONDS = 30
@@ -169,12 +169,23 @@ def normalize(administration: dict, networks: dict) -> None:
             'host_key_state',
             'host_key_rotation',
             'host_key_pin',
+            'host_key_credential',
             'root_access',
             'ssh_forwarding',
             'ssh_limits',
         },
         {'networks', 'authorized_keys'},
     )
+    if 'host_key_credential' in administration:
+        key = administration['host_key_credential']
+        require(
+            isinstance(key, str) and re.fullmatch(r'[a-z][a-z0-9_-]{0,47}', key),
+            'Invalid SSH host key credential reference.',
+        )
+        require(
+            administration.get('host_key_rotation', 'retain') == 'retain',
+            'A supplied SSH host key is rotated by replacing the image credential.',
+        )
     _validate_host_keys(administration)
 
     username = administration.setdefault('username', 'admin')
@@ -210,6 +221,39 @@ def normalize(administration: dict, networks: dict) -> None:
     )
 
 
+def _host_key_units(admin: dict, key_path: str) -> dict[str, str]:
+    """Generate first-use identity creation or select the signed private key."""
+    files = {}
+    state = admin['host_key_state']
+    key_unit = 'usr/lib/systemd/system/lanrith-ssh-host-key.service'
+    if 'host_key_credential' in admin:
+        files['etc/systemd/system/ssh.service.d/20-lanrith-persistent-host-key.conf'] = (
+            '# This slot supplies its SSH host identity.\n'
+        )
+    elif admin['host_key_rotation'] == 'retain' and 'host_key_pin' not in admin:
+        recovery = 'lanrith-ssh-identity-recovery.service'
+        files['usr/lib/systemd/system/' + recovery] = (
+            '[Unit]\nDescription=Finish an interrupted SSH identity transaction\n'
+            f'RequiresMountsFor={state}\n'
+            f'ConditionPathExists={state}/.host-key-pending\n'
+            '[Service]\nType=oneshot\nExecStart=/usr/lib/lanrith/ensure-ssh-host-key\n'
+        )
+        files[key_unit] = (
+            f'[Unit]\nDescription=Create the SSH host key on first use\nRequiresMountsFor={state}\n'
+            f'Requires={recovery}\nAfter={recovery}\nBefore=ssh.service\n'
+            f'ConditionPathExists=!{key_path}\n'
+            f'AssertPathExists=!{state}/.host-key-identity\nAssertPathExists=!{key_path}.pub\n'
+            f'AssertPathExistsGlob=!{state}/.rotation-*\n'
+            '[Service]\nType=oneshot\nUMask=0077\n'
+            f'StateDirectory={state.removeprefix("/var/lib/")}\nStateDirectoryMode=0700\n'
+            f'ExecStartPre=/usr/bin/rm -f -- {key_path}.new {key_path}.new.pub\n'
+            f'ExecStart=/usr/bin/ssh-keygen -q -t ed25519 -N "" -f {key_path}.new\n'
+            f'ExecStart=/usr/bin/mv -T -- {key_path}.new {key_path}\n'
+            f'ExecStart=/usr/bin/mv -T -- {key_path}.new.pub {key_path}.pub\n'
+        )
+    return files
+
+
 def render(value: dict) -> dict[str, str]:
     """Generate the SSH listeners, operator keys and privilege policy for the host."""
     admin = value['administration']
@@ -221,9 +265,12 @@ def render(value: dict) -> dict[str, str]:
         ssh_interfaces[network['name']] = [
             str(ipaddress.ip_interface(a).ip) for a in network['addresses']
         ]
+    state = admin['host_key_state']
+    supplied = 'host_key_credential' in admin
+    key_path = '/etc/ssh/ssh_host_ed25519_key' if supplied else state + '/ssh_host_ed25519_key'
     ssh_policy = (
         'PermitRootLogin no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\n'
-        f'AllowUsers {user}\nHostKey {admin["host_key_state"]}/ssh_host_ed25519_key\nPort {port}\n'
+        f'AllowUsers {user}\nHostKey {key_path}\nPort {port}\n'
     )
     forwarding = dict(admin.get('ssh_forwarding', {}))
     if root_access == 'disabled':
@@ -236,29 +283,24 @@ def render(value: dict) -> dict[str, str]:
         ssh_policy += ''.join(f'ListenAddress {address}\n' for address in addresses)
     files = {
         'etc/ssh/sshd_config.d/00-lanrith.conf': ssh_policy,
-        'usr/share/lanrith/ssh-listeners.json': canonical(
-            {'port': port, 'interfaces': ssh_interfaces}
-        ).decode(),
+        'usr/lib/systemd/system/lanrith-ssh.socket': (
+            '[Unit]\nDescription=SSH on the configured management addresses\n'
+            'Requires=lanrith-firewall-floor.service\nAfter=lanrith-firewall-floor.service\n'
+            '[Socket]\nService=ssh.service\nAccept=no\nFreeBind=yes\nBindIPv6Only=ipv6-only\n'
+            + ''.join(
+                f'ListenStream=[{a}]:{port}\n' if ':' in a else f'ListenStream={a}:{port}\n'
+                for addresses in ssh_interfaces.values()
+                for a in addresses
+            )
+        ),
         'etc/systemd/system/ssh.service.d/30-lanrith-listeners.conf': (
-            '[Unit]\nWants=lanrith-ssh-listeners.timer\n'
-            '[Service]\nExecCondition=/usr/lib/lanrith/verify-ssh-listeners wait\n'
-        ),
-        'usr/lib/systemd/system/lanrith-ssh-listeners.timer': (
-            '[Unit]\nDescription=Check for late SSH management addresses\nPartOf=ssh.service\n'
-            '[Timer]\nOnActiveSec=5s\nOnUnitInactiveSec=15s\nAccuracySec=1s\n'
-        ),
-        'usr/lib/systemd/system/lanrith-ssh-listeners.service': (
-            '[Unit]\nDescription=Restore available SSH management listeners\nAfter=ssh.service\n'
-            '[Service]\nType=oneshot\nExecStart=/usr/lib/lanrith/verify-ssh-listeners repair\n'
-            'TimeoutStartSec=15s\nRuntimeDirectory=lanrith-ssh-listeners\n'
-            'RuntimeDirectoryMode=0700\n'
-            'RuntimeDirectoryPreserve=yes\nProtectSystem=strict\nProtectHome=yes\nPrivateTmp=yes\n'
-            'CapabilityBoundingSet=CAP_SYS_PTRACE CAP_NET_BIND_SERVICE\n'
-            'NoNewPrivileges=yes\nRestrictAddressFamilies=AF_INET AF_INET6 AF_NETLINK AF_UNIX\n'
+            '[Unit]\nRequires=lanrith-ssh.socket\nAfter=lanrith-ssh.socket\n'
+            '[Service]\nSockets=lanrith-ssh.socket\n'
         ),
         f'home/{user}/.ssh/authorized_keys': '\n'.join(value['administration']['authorized_keys'])
         + '\n',
     }
+    files.update(_host_key_units(admin, key_path))
     if root_access == 'disabled':
         # The SSH master still needs a small capability set to authenticate and
         # enter the unprivileged operator account. NoNewPrivileges then follows

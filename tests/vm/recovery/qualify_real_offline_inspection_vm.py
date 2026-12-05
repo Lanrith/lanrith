@@ -69,7 +69,7 @@ def _accept_factory_slot(args: argparse.Namespace, guest: Guest) -> None:
         sys.stdout.write('Real-slot VM: installing the signed synthetic router.\n')
         sys.stdout.flush()
         install_factory_guest(guest)
-        boot(guest, first=True, root_access=not args.root_disabled)
+        boot(guest, root_access=not args.root_disabled)
         if args.root_disabled:
             status = json.loads(guest.ssh('lanrith-image status', agent=False).stdout)
             release.require(

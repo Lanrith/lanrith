@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from lanrith.compiler import render as config
 from lanrith.compiler.policy import policy_agent
-from lanrith.runtime.policy import policy_runtime
+from tests.support.policy import profile_fixture
 from tests.support.policy.policy_agent import declaration
 
 
@@ -37,10 +37,10 @@ class ProcessingBudgetTests(unittest.TestCase):
                 contract = policy_agent.runtime_contract(config.normalize(value))
                 before = copy.deepcopy(contract)
                 with (
-                    patch.object(policy_runtime.pwd, 'getpwnam', side_effect=accounts.__getitem__),
-                    patch.object(policy_runtime, 'atomic') as publish,
+                    patch.object(profile_fixture.pwd, 'getpwnam', side_effect=accounts.__getitem__),
+                    patch.object(profile_fixture, 'atomic') as publish,
                 ):
-                    policy_runtime.publish_runtime(
+                    profile_fixture.publish_runtime(
                         contract, {'floor_sha256': 'a' * 64, 'profile_sha256': 'b' * 64}, 'c' * 64
                     )
 

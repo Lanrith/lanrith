@@ -51,7 +51,6 @@ class BackupDeviceGateTests(unittest.TestCase):
 
         with (
             patch.object(device, 'BACKUP_WRITE_QUALIFIED', new=True),
-            patch.object(device.recovery_backup_preflight, 'policy', return_value={}),
             patch.object(device.recovery_backup_preflight, 'inspect', return_value=observation),
             patch.object(device.release, 'read', return_value='{"image_id":"different"}'),
             patch.object(device, 'mounted_backup') as mount,

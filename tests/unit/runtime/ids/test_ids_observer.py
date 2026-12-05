@@ -13,7 +13,7 @@ from unittest.mock import patch
 from lanrith.compiler import render as config
 from lanrith.compiler.ids import ids
 from lanrith.contracts.release.release import ReleaseError
-from lanrith.runtime.ids import ids_observer as observer
+from lanrith.runtime.observations import ids_observer as observer
 from tests.support.network.intent import minimal
 
 

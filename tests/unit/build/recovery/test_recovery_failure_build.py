@@ -26,11 +26,9 @@ class FailureBuildTests(unittest.TestCase):
         self.library.mkdir(parents=True)
         self.settings = root / 'usr/share/lanrith'
         self.settings.mkdir(parents=True)
-        self.emergency = (
-            root / 'usr/lib/systemd/system/emergency.service.d/60-lanrith-recovery.conf'
-        )
+        self.emergency = root / 'etc/systemd/system/emergency.service.d/60-lanrith-recovery.conf'
         self.emergency.parent.mkdir(parents=True)
-        self.original = '[Service]\nExecStart=/usr/bin/lanrith-factory emergency\n'
+        self.original = '[Service]\nExecStart=/usr/bin/sleep infinity\n'
         self.emergency.write_text(self.original)
         self.credential = Path(self.tmp.name) / 'credential'
         self.credential.write_text('scrypt:32768:8:1:' + 'ab' * 16 + ':' + 'cd' * 32 + '\n')

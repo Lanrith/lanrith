@@ -1,22 +1,17 @@
 """RADIUS is compiled as bounded connectivity, never embedded credentials."""
 
 import copy
-import errno
-import io
 import ipaddress
 import json
-import os
 import tempfile
 import unittest
 from pathlib import Path
-from unittest import mock
 
 from lanrith.build import assembly as build
 from lanrith.compiler import render as config
 from lanrith.compiler.policy import policy_agent
 from lanrith.compiler.radius import radius
 from lanrith.contracts.release.release import ReleaseError
-from lanrith.runtime.radius import radius_runtime
 from tests.support.credentials.credential_image import fixture
 from tests.support.radius.declarations import (
     OTHER_GROUP,
@@ -124,7 +119,7 @@ class RadiusContractTests(unittest.TestCase):
             )
             helper = 'lanrith-radius-runtime.service'
 
-            self.assertTrue((tree / 'usr/lib/systemd/system' / helper).is_file())
+            self.assertFalse((tree / 'usr/lib/systemd/system' / helper).exists())
             self.assertFalse((tree / 'etc/systemd/system' / helper).is_symlink())
 
             unit = (tree / 'etc/systemd/system/freeradius.service.d/60-lanrith.conf').read_text()
@@ -134,7 +129,7 @@ class RadiusContractTests(unittest.TestCase):
                 if line.startswith('Requires=')
             ]
 
-            self.assertTrue(any(helper in names for names in requires))
+            self.assertFalse(any(helper in names for names in requires))
             self.assertFalse((tree / 'etc/router-policy-agent').exists())
             self.assertFalse((tree / 'usr/lib/lanrith/credentials/core/directory_bind').exists())
             self.assertNotIn(
@@ -245,26 +240,12 @@ class RadiusContractTests(unittest.TestCase):
         self.assertEqual(policy['admission_vlan'], 22)
         self.assertEqual(policy['fallback_clients'], ['wired-switch'])
         unit = files['etc/systemd/system/freeradius.service.d/60-lanrith.conf']
-        stage = files['usr/lib/systemd/system/lanrith-radius-runtime.service']
-        for reference in ('radius_wired', 'radius_wireless', 'radius_upstream'):
-            self.assertIn(
-                'LoadCredential=' + reference + ':/var/lib/lanrith/credentials/' + reference, stage
-            )
-        self.assertNotIn('LoadCredential=', unit)
-        self.assertNotIn('radius-runtime stage', unit)
-        self.assertIn('Requires=lanrith-services.service lanrith-radius-runtime.service', unit)
+        unit = files['etc/systemd/system/freeradius.service.d/60-lanrith.conf']
+        self.assertNotIn('usr/lib/systemd/system/lanrith-radius-runtime.service', files)
+        self.assertIn('Requires=lanrith-services.service\n', unit)
         self.assertIn('ExecStartPre=\nExecStartPre=/usr/sbin/freeradius', unit)
-        self.assertIn('User=root\nGroup=freerad', stage)
-        self.assertIn('RuntimeDirectoryPreserve=yes', stage)
-        self.assertNotIn('RemainAfterExit', stage)
-        self.assertIn('CapabilityBoundingSet=\n', stage)
-        self.assertNotIn('BindReadOnlyPaths', stage)
         self.assertIn('NetworkNamespacePath=/run/netns/lanrith-services', unit)
-        self.assertEqual(
-            [line for line in unit.splitlines() if line.startswith('BindReadOnlyPaths=')],
-            ['BindReadOnlyPaths=/run/lanrith-radius/radius.conf:/etc/freeradius/3.0/proxy.conf'],
-        )
-        self.assertIn('RuntimeDirectoryMode=0700', stage)
+        self.assertNotIn('/run/lanrith-radius', unit)
         self.assertNotIn('shared_secret', ''.join(files.values()))
         self.assertEqual(
             files['etc/freeradius/3.0/mods-enabled/eap'],
@@ -288,7 +269,7 @@ class RadiusContractTests(unittest.TestCase):
             [{'library': '/usr/lib/x86_64-linux-gnu/kea/hooks/libdhcp_lease_cmds.so'}],
         )
         self.assertIn(
-            'kea_runtime.py $MAINPID\n',
+            'RuntimeDirectoryMode=0700\n',
             files['etc/systemd/system/kea-dhcp4-server.service.d/60-lanrith-control.conf'],
         )
 
@@ -374,104 +355,6 @@ class RadiusContractTests(unittest.TestCase):
         for value in cases:
             with self.subTest(value=copy.deepcopy(value)), self.assertRaises(ReleaseError):
                 config.normalize(value)
-
-
-class RadiusStagingTests(unittest.TestCase):
-    """Exercise interrupted publication of staged RADIUS state."""
-
-    def test_process_exit_on_both_sides_of_publication(self) -> None:
-        """Exercise process exits before and after the credential publication point."""
-        policy = radius.manifest(config.normalize(declaration()))
-        references = ('radius_wired', 'radius_wireless', 'radius_upstream')
-        first = {name: chr(65 + i) * 32 for i, name in enumerate(references)}
-        second = {name: chr(68 + i) * 32 for i, name in enumerate(references)}
-        expected = (
-            radius_runtime.clients_configuration(policy, second)
-            + radius_runtime.proxy_configuration(policy, second)
-        ).encode()
-
-        def check_interruption(cut: str, *, cold: bool) -> None:
-            with (
-                self.subTest(cold=cold, cut=cut),
-                tempfile.TemporaryDirectory() as tmp,
-                mock.patch.object(radius_runtime, 'RUNTIME', Path(tmp)),
-                mock.patch.object(os, 'fchown'),
-            ):
-                target = Path(tmp) / 'radius.conf'
-                old = None
-                if not cold:
-                    radius_runtime.publish(policy, first, os.getgid())
-                    old = target.read_bytes()
-                child = os.fork()
-                if child == 0:
-                    replace = os.replace
-
-                    def interrupted(src: str | Path, dst: str | Path) -> None:
-                        if cut == 'after_commit':
-                            replace(src, dst)
-                        os._exit(71)
-
-                    patch = (
-                        mock.patch.object(
-                            radius_runtime,
-                            'proxy_configuration',
-                            side_effect=lambda *_: os._exit(71),
-                        )
-                        if cut == 'between_sections'
-                        else mock.patch.object(os, 'replace', interrupted)
-                    )
-                    try:
-                        with patch:
-                            radius_runtime.publish(policy, second, os.getgid())
-                    finally:
-                        os._exit(1)
-                self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]), 71)
-                visible = target.read_bytes() if target.exists() else None
-
-                self.assertTrue(visible == (expected if cut == 'after_commit' else old))
-
-        for cold in (False, True):
-            for cut in ('between_sections', 'before_commit', 'after_commit'):
-                check_interruption(cut, cold=cold)
-
-    def test_first_io_error_recovers_during_the_same_stage(self) -> None:
-        """Retry a transient I/O failure within the original credential staging operation."""
-        with (
-            mock.patch.object(os, 'getuid', return_value=0),
-            mock.patch.object(os, 'geteuid', return_value=0),
-            mock.patch.object(
-                radius_runtime, 'stage_once', side_effect=[OSError(errno.EIO, 'sensitive'), None]
-            ) as attempt,
-            mock.patch.object(radius_runtime.time, 'sleep') as sleep,
-            mock.patch('sys.stderr', new_callable=io.StringIO) as log,
-        ):
-            self.assertEqual(radius_runtime.main(['stage']), 0)
-            self.assertEqual(attempt.call_count, 2)
-            sleep.assert_called_once_with(0.25)
-
-            self.assertIn('EIO', log.getvalue())
-            self.assertNotIn('sensitive', log.getvalue())
-
-    def test_permanent_errors_do_not_consume_retry_budget(self) -> None:
-        """Reserve retries for transient failures and report permanent staging errors."""
-        for error in (
-            ValueError('malformed'),
-            KeyError('group'),
-            PermissionError(errno.EACCES, ''),
-            FileNotFoundError(errno.ENOENT, ''),
-            OSError(errno.EROFS, ''),
-        ):
-            with (
-                self.subTest(error=type(error).__name__),
-                mock.patch.object(os, 'getuid', return_value=0),
-                mock.patch.object(os, 'geteuid', return_value=0),
-                mock.patch.object(radius_runtime, 'stage_once', side_effect=error) as attempt,
-                mock.patch.object(radius_runtime.time, 'sleep') as sleep,
-            ):
-                with self.assertRaises(type(error)):
-                    radius_runtime.stage()
-                attempt.assert_called_once()
-                sleep.assert_not_called()
 
 
 if __name__ == '__main__':

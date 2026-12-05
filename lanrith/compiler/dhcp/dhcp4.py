@@ -108,7 +108,7 @@ def host_scopes(value: dict, accounts: dict[str, bytes] | None) -> list:
 
 
 def render(value: dict) -> dict:
-    """Generate Kea subnets, listener checks and the enabled observer services."""
+    """Generate the Kea subnets, service dependencies and selected observer endpoints."""
     selected = scopes(value)
     directory = radius.directory_admission(value)
     metrics = bool(selected and value.get('observability', {}).get('metrics', {}).get('enabled'))
@@ -134,17 +134,10 @@ def render(value: dict) -> dict:
     }
 
     unit = 'etc/systemd/system/kea-dhcp4-server.service.d/'
-    listeners = {}
-    for scope in selected:
-        gateway = next(opt['data'] for opt in scope['option-data'] if opt['name'] == 'routers')
-        listeners[scope['interface']] = [gateway, ip.IPv4Network(scope['subnet']).prefixlen]
     files = {
-        'usr/share/lanrith/kea-listeners.json': json.dumps(listeners, sort_keys=True) + '\n',
         unit + '40-lanrith-listeners.conf': (
-            '[Unit]\nStartLimitIntervalSec=120\nStartLimitBurst=4\n'
+            '[Unit]\nWants=network-online.target\nAfter=network-online.target\nStartLimitIntervalSec=120\nStartLimitBurst=4\n'
             '[Service]\nRestart=on-failure\nRestartSec=3s\nTimeoutStartSec=20s\n'
-            'ExecStartPre=/usr/lib/lanrith/wait-for-kea-interfaces\n'
-            'ExecStartPost=/usr/lib/lanrith/verify-kea-sockets --wait $MAINPID\n'
         ),
     }
 
@@ -162,8 +155,7 @@ def render(value: dict) -> dict:
         ]
         dhcp['control-socket'] = {'socket-type': 'unix', 'socket-name': '/run/kea/kea4-ctrl-socket'}
         files[unit + '60-lanrith-control.conf'] = (
-            '[Service]\nExecStartPost=/usr/bin/python3 /usr/lib/lanrith/lanrith/kea_runtime.py '
-            '$MAINPID\n'
+            '[Service]\nRuntimeDirectory=kea\nRuntimeDirectoryMode=0700\nUMask=0077\n'
         )
     if directory:
         admission = value['networks'][value['identity']['radius']['admission']['network']]

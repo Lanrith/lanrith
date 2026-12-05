@@ -161,7 +161,7 @@ def _install_binding_services(
     files: dict, contract: dict, compatible: Path
 ) -> tuple[Path, str, Path]:
     library = Path('/usr/lib/lanrith/lanrith')
-    for name in ('__init__.py', 'runtime/policy/policy_runtime.py'):
+    for name in ('__init__.py', 'runtime/records.py', 'runtime/policy/policy_runtime.py'):
         (library / name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / 'lanrith' / name, library / name)
     wrapper = library.parent / 'policy-runtime'

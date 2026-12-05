@@ -90,6 +90,7 @@ class BaseArchiveEvidenceTests(unittest.TestCase):
                 for name in (
                     'alloy',
                     'prometheus-node-exporter',
+                    'prometheus-chrony-exporter',
                     'discovery-bridge',
                     'router-policy-helper',
                     'router-policy-reader',
@@ -126,6 +127,7 @@ class BaseArchiveEvidenceTests(unittest.TestCase):
         }
         for name, binaries in {
             'node-exporter': ['prometheus-node-exporter'],
+            'chrony-exporter': ['prometheus-chrony-exporter'],
             'discovery-bridge': ['discovery-bridge'],
             'router-policy-reader': ['router-policy-reader'],
             'router-policy-collector': ['router-policy-collector'],

@@ -1,8 +1,27 @@
 """Admit fixed read-only observation endpoints, never mutation or journal access."""
 
+import re
+
 from lanrith.contracts.release.release import require
 
+MIN_OBSERVER_ID = 100
+MAX_OBSERVER_ID = 59_999
 SUPPORTED_SERVICES = ('policy', 'logs', 'dns', 'firewall')
+
+
+def validate_observer(observer: dict) -> None:
+    """Validate the reader identity before writing its unit and observation manifest."""
+    require(
+        isinstance(observer, dict)
+        and set(observer) == {'user', 'uid', 'gid'}
+        and isinstance(observer['user'], str)
+        and re.fullmatch(r'[a-z_][a-z0-9_-]{0,31}', observer['user'])
+        and all(
+            type(observer[key]) is int and MIN_OBSERVER_ID <= observer[key] <= MAX_OBSERVER_ID
+            for key in ('uid', 'gid')
+        ),
+        'Invalid observation reader identity.',
+    )
 
 
 def declarations(value: list, identities: dict) -> list:

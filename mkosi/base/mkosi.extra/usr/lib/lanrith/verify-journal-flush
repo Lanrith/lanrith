@@ -1,8 +1,0 @@
-#!/usr/bin/python3 -I
-"""Run the installed Lanrith helper."""
-
-import runpy
-import sys
-
-sys.path.insert(0, '/usr/lib/lanrith')
-runpy.run_module('lanrith.runtime.journal.verify_flush', run_name='__main__')

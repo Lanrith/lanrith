@@ -88,9 +88,7 @@ class JournalTests(unittest.TestCase):
                 tree = dest / 'mkosi.extra'
                 units = tree / 'etc/systemd/system'
 
-                self.assertTrue(
-                    (tree / 'usr/lib/lanrith/verify-journal-flush').stat().st_mode & 0o111
-                )
+                self.assertFalse((tree / 'usr/lib/lanrith/verify-journal-flush').exists())
                 self.assertIn(
                     'Service=' + receiver,
                     (units / 'syslog.socket.d/60-lanrith-receiver.conf').read_text(),

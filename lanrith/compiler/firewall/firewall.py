@@ -137,12 +137,19 @@ def activation(value: dict) -> dict:
             f'ExecStart=/usr/sbin/nft -f {FLOOR}\n'
         ),
         NETWORKD_FIREWALL_DROP_IN: prerequisite,
+        'usr/lib/systemd/system/lanrith-host-firewall.service': (
+            prerequisite + 'Description=Load the signed host firewall once per boot\n'
+            'DefaultDependencies=no\nRefuseManualStop=yes\n'
+            'Before=nftables.service shutdown.target\n'
+            'Conflicts=shutdown.target\n[Service]\nType=oneshot\nRemainAfterExit=yes\n'
+            'ExecStart=/usr/sbin/nft -f /etc/nftables.conf\n'
+        ),
         'etc/systemd/system/nftables.service.d/60-lanrith-activation.conf': (
-            prerequisite + 'Requires=systemd-sysctl.service\nAfter=systemd-sysctl.service\n'
-            '[Service]\nRuntimeDirectory=lanrith-firewall\nRuntimeDirectoryMode=0700\n'
-            'RuntimeDirectoryPreserve=yes\n'
-            f'ExecStartPre=/usr/sbin/nft -f {FLOOR}\nExecStart=\n'
-            'ExecStart=/usr/bin/python3 /usr/lib/lanrith/lanrith/firewall_activation.py\n'
+            prerequisite + 'Requires=lanrith-host-firewall.service systemd-sysctl.service\n'
+            'After=lanrith-host-firewall.service systemd-sysctl.service\n'
+            f'[Service]\nExecStartPre=/usr/sbin/nft -f {FLOOR}\nExecStart=\n'
+            f'ExecStart=/usr/lib/systemd/systemd-sysctl --strict {FORWARDING} {HARDENING}\n'
+            'ExecStart=/usr/sbin/nft delete table inet lanrith_recovery\n'
             f'ExecReload=\nExecStop=\nExecStopPost=/usr/sbin/nft -f {FLOOR}\n'
         ),
     }
@@ -170,7 +177,6 @@ def render(
 
     lines = [
         '#!/usr/sbin/nft -f',
-        'flush ruleset',
         'table inet lanrith {',
         *definitions,
         *firewall.source_guard(),

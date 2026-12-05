@@ -18,7 +18,7 @@ from lanrith.contracts.release import release
 from scripts.build.consumer import integration_pins, signing_profile
 
 UPDATE_ARCHIVE_MEMBERS = 6
-FACTORY_ARCHIVE_MEMBERS = 8
+FACTORY_ARCHIVE_MEMBERS = len(release.ROLES['factory']) + 2
 
 
 parser = argparse.ArgumentParser(description=__doc__)
@@ -129,7 +129,7 @@ with tempfile.TemporaryDirectory(prefix='lanrith-factory-check.') as temporary:
         artifacts / 'factory.tar.gz',
         root,
         limits=handoff.ArchiveLimits(
-            entries=FACTORY_ARCHIVE_MEMBERS, maximum_file=budget, maximum_size=budget
+            entries=FACTORY_ARCHIVE_MEMBERS, maximum_file=budget, maximum_size=2 * budget
         ),
     )
     release.require(len(members) == FACTORY_ARCHIVE_MEMBERS, 'Incomplete factory evidence archive.')

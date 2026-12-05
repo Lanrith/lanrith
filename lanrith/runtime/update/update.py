@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import errno
 import fcntl
+import hashlib
 import itertools
 import json
 import os
@@ -15,7 +16,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
-from lanrith.contracts.release.partitions import GUIDS, UUID
+from lanrith.contracts.release.partitions import GUIDS, PARTITION_ROLES, UUID
 from lanrith.contracts.release.release import (
     ReleaseError,
     document,
@@ -42,7 +43,7 @@ MAX_RELEASE_FILES = 6
 
 IMAGE_LOCK_DIR = Path('/run/lanrith-image-locks')
 OPERATION_LOCK_NAME = 'lanrith-image-operation.lock'
-PARTITION_ROLES = ('verity-sig', 'verity', 'root')
+TRANSFER_DIRECTORY = Path('/usr/share/lanrith/sysupdate')
 
 
 def upload_directory(installed: dict) -> Path:
@@ -50,34 +51,36 @@ def upload_directory(installed: dict) -> Path:
     return Path(installed.get('upload_directory', '/var/tmp/lanrith-update'))
 
 
-def command(arguments: Sequence[str | PathLike[str]], timeout: int = 30) -> str:
+def command(
+    arguments: Sequence[str | PathLike[str]],
+    timeout: int = 30,
+    *,
+    terminal: bool = False,
+    input_data: bytearray | None = None,
+    esp: Path | None = None,
+) -> str:
     """Run a bounded update command and report a failure using the tool name."""
+    environment = {'PATH': '/usr/sbin:/usr/bin', 'LC_ALL': 'C'}
+    if esp is not None:
+        environment['SYSTEMD_ESP_PATH'] = str(esp)
+
     try:
         result = subprocess.run(
             arguments,
             check=False,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
+            stdin=None if terminal or input_data is not None else subprocess.DEVNULL,
+            input=input_data,
+            capture_output=not terminal,
+            text=input_data is None,
             timeout=timeout,
-            env={'PATH': '/usr/sbin:/usr/bin', 'LC_ALL': 'C'},
+            env=environment,
         )
     except subprocess.TimeoutExpired as error:
         raise ReleaseError('Update command timed out: ' + Path(arguments[0]).name) from error
     except OSError as error:
         raise ReleaseError('Update command could not start: ' + Path(arguments[0]).name) from error
     require(result.returncode == 0, 'Update command failed: ' + Path(arguments[0]).name)
-    return result.stdout
-
-
-def layout_limits(storage: dict) -> dict:
-    """Compute the artifact size limits from the declared disk layout."""
-    return {
-        'root': storage['root_mib'] * 1024**2,
-        'verity': max(64, storage['root_mib'] // 16) * 1024**2,
-        'verity-sig': 16384,
-        'uki': (storage['esp_mib'] - 32) * 1024**2,
-    }
+    return (result.stdout.decode() if isinstance(result.stdout, bytes) else result.stdout) or ''
 
 
 class DeploymentTarget(NamedTuple):
@@ -102,7 +105,7 @@ def plan(
         and sequence > installed['deployment_sequence'],
         'Update deployment sequence is not newer.',
     )
-    require(installed.get('layout') == 'ab-verity-v1', 'Unsupported installed layout.')
+    require(installed.get('layout') == 'ab-verity-v3', 'Unsupported installed layout.')
     require(
         isinstance(target.disk, str) and re.fullmatch(r'/dev/[A-Za-z0-9_.-]+', target.disk),
         'Unsafe target disk.',
@@ -130,8 +133,16 @@ def plan(
         'EFI filesystem lacks candidate and recovery reserves.',
     )
     policy = installed.get('payload_limits')
-    if policy is None and 'storage' in installed:
-        policy = layout_limits(installed['storage'])
+    require(
+        isinstance(policy, dict)
+        and policy.keys() == artifacts.keys()
+        and all(
+            type(limit) is int and 0 < artifacts[role]['size'] <= limit
+            for role, limit in policy.items()
+        ),
+        'Upload exceeds or lacks a signed payload budget.',
+    )
+
     selected = {}
     used_numbers = set()
     used_uuids = set()
@@ -185,17 +196,9 @@ def plan(
             'Slots do not belong to the observed root disk.',
         )
         require(
-            type(partition.get('size')) is int and partition['size'] >= artifacts[role]['size'],
-            'Update exceeds an inactive partition capacity.',
+            type(partition.get('size')) is int and partition['size'] >= policy[role],
+            'Inactive partition is smaller than the signed capacity budget.',
         )
-        if policy is not None:
-            require(
-                isinstance(policy, dict)
-                and type(policy.get(role)) is int
-                and policy[role] > 0
-                and artifacts[role]['size'] <= policy[role] <= partition['size'],
-                'Inactive partition or payload differs from the signed capacity budget.',
-            )
         match = re.fullmatch(
             rf'{re.escape(image)}_{sequence}_({UUID})\.{re.escape(role)}\.raw',
             artifacts[role]['name'],
@@ -231,37 +234,6 @@ def plan(
         'uki': f'{image}_{sequence}.efi',
         'protected_sequence': installed['deployment_sequence'],
     }
-
-
-def transfers(value: dict, root: Path, esp: Path) -> dict:
-    """Generate sysupdate transfer definitions for the admitted artifacts and target slots."""
-    require(
-        root.is_absolute()
-        and esp.is_absolute()
-        and re.fullmatch(r'/[A-Za-z0-9_./-]+', str(root))
-        and re.fullmatch(r'/[A-Za-z0-9_./-]+', str(esp)),
-        'Unsafe update transfer directory.',
-    )
-    image, result = value['image_id'], {}
-    for index, role in enumerate(PARTITION_ROLES, 51):
-        target = value['partitions'][role]
-        result[f'{index}-{role}.transfer'] = (
-            f'[Transfer]\nProtectVersion={value["protected_sequence"]}\n\n'
-            f'[Source]\nType=regular-file\nPath={root}\nPathRelativeTo=root\n'
-            f'MatchPattern={image}_@v_@u.{role}.raw\n'
-            f'\n[Target]\nType=partition\nPath={value["disk"]}\n'
-            f'MatchPattern=l_@v_{role.replace("-", "_")}\n'
-            f'MatchPartitionType={target["type"]}\nReadOnly=yes\n'
-        )
-    result['59-uki.transfer'] = (
-        f'[Transfer]\nProtectVersion={value["protected_sequence"]}\n\n'
-        f'[Source]\nType=regular-file\nPath={root}\nPathRelativeTo=root\n'
-        f'MatchPattern={image}_@v.efi\n'
-        f'\n[Target]\nType=regular-file\nPath={esp}/EFI/Linux\nPathRelativeTo=root\n'
-        f'MatchPattern={image}_@v+@l-@d.efi {image}_@v+@l.efi {image}_@v.efi\n'
-        'TriesLeft=3\nTriesDone=0\nInstancesMax=2\n'
-    )
-    return result
 
 
 def mounted_root_device(mountpoint: str | Path) -> tuple:
@@ -567,18 +539,17 @@ def writable_esp(installed: dict, *, esp: Path | None = None) -> Iterator[Path]:
     """Open the verified ESP for one bounded mutation and restore it read-only."""
     esp = boot_esp(installed) if esp is None else esp
     require(esp.is_absolute() and esp.is_mount(), 'EFI filesystem must be mounted.')
-    command(['mount', '--options', 'remount,rw,nodev,nosuid,noexec', '--', str(esp)])
+    descriptor = os.open(esp, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
-        yield esp
-        descriptor = os.open(esp, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        command(['mount', '--options', 'remount,rw,nodev,nosuid,noexec', '--', str(esp)])
         try:
+            yield esp
             os.fsync(descriptor)
         finally:
-            os.close(descriptor)
+            command(['mount', '--options', 'remount,ro,nodev,nosuid,noexec', '--', str(esp)])
     finally:
-        # A failed close is an update failure: never report success while the
-        # normal read-only-at-rest boundary has not been restored.
-        command(['mount', '--options', 'remount,ro,nodev,nosuid,noexec', '--', str(esp)])
+        os.close(descriptor)
 
 
 DEFAULT_VARIABLE = Path(
@@ -725,37 +696,6 @@ def sync_directory(directory: Path) -> None:
         os.close(descriptor)
 
 
-def upload_limits(
-    manifest: dict, installed: dict, partitions: Sequence[dict], *, target: DeploymentTarget
-) -> dict:
-    """Bound upload copies to actual inactive slots and explicit owner policy."""
-    value = plan(
-        manifest,
-        installed,
-        partitions,
-        target=target,
-    )
-    limits = {
-        role: next(part['size'] for part in partitions if part['number'] == selected['number'])
-        for role, selected in value['partitions'].items()
-    }
-    limits['uki'] = target.esp_available - 32 * 1024 * 1024
-    policy = installed.get('payload_limits')
-    if policy is not None:
-        require(
-            isinstance(policy, dict)
-            and set(policy) == set(limits)
-            and all(type(size) is int and size > 0 for size in policy.values()),
-            'Installed upload capacity policy is malformed.',
-        )
-        limits = {role: min(limit, policy[role]) for role, limit in limits.items()}
-    require(
-        all(artifact['size'] <= limits[artifact['role']] for artifact in manifest['artifacts']),
-        'Upload exceeds installed payload capacity.',
-    )
-    return limits
-
-
 def _inbox_members(path: Path) -> set[str]:
     members = {member.name for member in path.iterdir()}
     require(len(members) <= MAX_RELEASE_FILES, 'Unexpected update inbox contents.')
@@ -836,3 +776,17 @@ def prune_inbox(installed: dict) -> None:
             (path / 'release.json').unlink()
         path.rmdir()
     sync_directory(inbox)
+
+
+def partition_digest(device: str, size: int) -> str:
+    """Hash the specified number of bytes from a partition."""
+    descriptor = os.open(device, os.O_RDONLY | os.O_NOFOLLOW)
+    digest = hashlib.sha256()
+    with os.fdopen(descriptor, 'rb') as stream:
+        remaining = size
+        while remaining:
+            block = stream.read(min(remaining, 4 * 1024 * 1024))
+            require(block, 'Compatible fallback partition is truncated.')
+            digest.update(block)
+            remaining -= len(block)
+    return digest.hexdigest()

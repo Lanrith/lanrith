@@ -1,5 +1,10 @@
 """Partition types and UUID format of the signed image."""
 
+from pathlib import Path
+
+UPDATE_DISK = Path('/run/lanrith-image-locks/transfer-disk')
+PARTITION_ROLES = ('verity-sig', 'verity', 'root')
+
 GUIDS = {
     'root': '4f68bce3-e8cd-4db1-96e7-fbcaf984b709',
     'verity': '2c7357ed-ebd2-46d9-aec1-23d437ec2bf5',

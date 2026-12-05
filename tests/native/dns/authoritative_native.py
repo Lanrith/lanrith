@@ -2,7 +2,6 @@
 """Exercise generated BIND/Unbound policy with synthetic writers and journals."""
 
 import base64
-import json
 import os
 import pwd
 import subprocess
@@ -20,11 +19,11 @@ from lanrith.compiler import render as config
 from lanrith.compiler.dns import authoritative
 from lanrith.compiler.firewall import firewall
 from lanrith.compiler.network import service_plane
-from lanrith.runtime.dns import dns_runtime
 from lanrith.runtime.network import service_runtime
 from tests.native.platform.phase_b_native import ns, run
 from tests.support.checks import check_fixture
 from tests.support.dns.authoritative import declaration
+from tests.support.network.service_plane import stage_network_commands
 
 
 def _start_dns_daemon(work: Path, plane: dict, processes: list, *args: str | Path) -> Popen:
@@ -110,8 +109,8 @@ def _authoritative_declaration() -> tuple[dict, bool, bool]:
 
 
 def _install_authoritative_configuration(
-    files: dict, work: Path, *, dns64_enabled: bool
-) -> tuple[Path, dict]:
+    value: dict, files: dict, work: Path, *, dns64_enabled: bool
+) -> None:
     for name, text in files.items():
         path = Path('/') / name
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -121,18 +120,18 @@ def _install_authoritative_configuration(
     Path('/var/cache/bind').mkdir(parents=True, exist_ok=True)
     bind = pwd.getpwnam('bind')
     os.chown('/var/cache/bind', bind.pw_uid, bind.pw_gid)
-    credentials = work / 'credentials'
-    credentials.mkdir(mode=0o700)
+    secrets = {}
     for index, name in enumerate(('first', 'second')):
-        secret = base64.b64encode(('synthetic-DNS-test-key-' + str(index) * 16).encode()).decode()
-        path = credentials / (name + '_tsig')
-        path.write_text(secret)
-        path.chmod(0o600)
+        secret = base64.b64encode(('synthetic-DNS-test-key-' + str(index) * 16).encode())
+        secrets[name + '_tsig'] = secret
         (work / (name + '.key')).write_text(
-            f'key "{name}-key" {{ algorithm hmac-sha256; secret "{secret}"; }};'
+            f'key "{name}-key" {{ algorithm hmac-sha256; secret "{secret.decode()}"; }};'
         )
-    manifest = json.loads(files['usr/share/lanrith/authoritative.json'])
-    dns_runtime.prepare(manifest, credentials, Path('/run/lanrith-dns'))
+    keys = Path('/etc/bind/lanrith-keys.conf')
+    keys.write_text(authoritative.key_configuration(value, secrets))
+    os.chown(keys, 0, bind.pw_gid)
+    keys.chmod(0o640)
+    run('systemd-tmpfiles', '--create', '/usr/share/lanrith/provisioning/dns-zones.conf')
     if dns64_enabled:
         # Dynamic DNS writers can supply this value even though owner
         # seed declarations reject unspecified addresses.
@@ -144,7 +143,6 @@ def _install_authoritative_configuration(
     run('unbound-checkconf', '/etc/unbound/unbound.conf.d/lanrith.conf')
     if dns64_enabled:
         run('unbound-checkconf', '/etc/unbound/unbound-private.conf')
-    return credentials, manifest
 
 
 def _configure_service_networks(namespaces: list, *, ipv6_upstream: bool, plane: dict) -> None:
@@ -218,6 +216,7 @@ def _configure_service_networks(namespaces: list, *, ipv6_upstream: bool, plane:
         )
         ns('wan-test', 'ip', '-6', 'route', 'add', 'default', 'via', '2001:db8:feed::1')
     run('nft', '-f', '/etc/nftables.conf')
+    stage_network_commands(plane)
     service_runtime.start(plane)
 
 
@@ -555,16 +554,13 @@ def _check_transfer_permissions(work: Path, authority: list) -> None:
         check_fixture(('dynamic-first.example.test.' in result) == allowed, result)
 
 
-def _check_journal_recovery(
-    named: subprocess.Popen, processes: list, credentials: Path, manifest: dict
-) -> None:
+def _check_journal_recovery(named: subprocess.Popen, processes: list) -> None:
     journal = Path('/var/cache/bind/db.example.test.jnl')
     check_fixture(journal.exists())
     named.kill()
     named.wait(timeout=5)
     processes.remove(named)
     previous = {p: p.read_bytes() for p in (journal, journal.with_suffix(''))}
-    dns_runtime.prepare(manifest, credentials, Path('/run/lanrith-dns'))
     check_fixture(all(p.read_bytes() == data for p, data in previous.items()))
 
 
@@ -610,9 +606,7 @@ def main() -> None:
     with tempfile.TemporaryDirectory(prefix='lanrith-authoritative.') as temporary:
         work = Path(temporary)
         work.chmod(0o755)
-        credentials, manifest = _install_authoritative_configuration(
-            files, work, dns64_enabled=dns64_enabled
-        )
+        _install_authoritative_configuration(value, files, work, dns64_enabled=dns64_enabled)
         plane = service_plane.topology(value)
 
         @contextmanager
@@ -672,7 +666,7 @@ def main() -> None:
             _check_transfer_permissions(work, authority)
             # Kill rather than graceful shutdown: replay must use the durable
             # journal, and re-seeding must not replace any persistent contents.
-            _check_journal_recovery(named, processes, credentials, manifest)
+            _check_journal_recovery(named, processes)
             _start_dns_daemon(
                 work,
                 plane,

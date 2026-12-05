@@ -16,14 +16,12 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+from lanrith.build.finalize_image import directory_metrics
 from lanrith.compiler import render as config
 from lanrith.compiler.metrics import metrics
 from lanrith.contracts.release.release import ReleaseError
-from lanrith.runtime.directory import directory_runtime
-from lanrith.runtime.ids import ids_observer
-from lanrith.runtime.logs import logs_runtime
 from lanrith.runtime.metrics import router_metrics_runtime as runtime
-from lanrith.runtime.ntp import ntp_health_runtime
+from lanrith.runtime.observations import directory_health, ids_health, log_health
 from tests.support.directory.declarations import fixture as directory
 from tests.support.metrics.declarations import fixture
 
@@ -55,10 +53,8 @@ class RouterHealthTests(unittest.TestCase):
                 {'directory': 1},
                 {'clients': [{'network': name, 'interface': 'undeclared'}]},
             ):
-                path.write_text(json.dumps({**policy, **change}))
-
                 with self.subTest(change=change), self.assertRaises(ReleaseError):
-                    runtime.load(path)
+                    metrics.validate_router_manifest({**policy, **change})
 
     def test_command_output_and_lifetime_are_bounded_and_diagnostics_are_not_consumed(self) -> None:
         """Command output and lifetime are bounded and diagnostics are not consumed."""
@@ -99,34 +95,14 @@ class RouterHealthTests(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises((runtime.QueryError, ValueError)):
                 runtime.neighbors(json.dumps([{**entries[0], **change}]))
 
-    def test_clock_checks_reject_unsynchronised_local_and_nonfinite_observations(self) -> None:
-        """Clock checks reject unsynchronised local and nonfinite observations."""
-        fields = ['C0000201', '0', '3', *['1'] * 10, 'Normal']
-
-        self.assertEqual(runtime.tracking(','.join(fields)), 1)
-        for index, value in ((0, '7F7F0101'), (0, '00000000'), (2, '16'), (13, 'Not synchronised')):
-            row = fields[:]
-            row[index] = value
-
-            self.assertEqual(runtime.tracking(','.join(row)), 0)
-        row = fields[:]
-        row[4] = 'NaN'
-
-        with self.assertRaises(runtime.QueryError):
-            runtime.tracking(','.join(row))
-
-    def test_host_counters_are_scoped_and_duplicate_rows_are_rejected(self) -> None:
-        """Host counters are scoped and duplicate rows are rejected."""
-        text = (
-            'Inter-| synthetic\n face | synthetic\n lan: '
-            + ' '.join(str(n) for n in range(16))
-            + '\n'
+    def test_exporter_recording_rules_are_scoped_to_the_image_selection(self) -> None:
+        """The signed selector includes each declared unit and interface in the recording rules."""
+        observed = metrics.selected_series({'units': ['example.timer'], 'interfaces': ['lan']})
+        self.assertEqual(
+            observed,
+            'lanrith_router_expected_unit{unit="example.timer"} 1\n'
+            'lanrith_router_expected_interface{interface="lan"} 1\n',
         )
-
-        self.assertEqual(runtime.netdev(text, ['lan']), {'lan': [0, 1, 2, 3, 8, 9, 10, 11]})
-        self.assertEqual(runtime.netdev(text, ['wan']), {})
-        with self.assertRaises(runtime.QueryError):
-            runtime.netdev(text + text.splitlines()[-1] + '\n', ['lan'])
 
     def test_failed_queries_are_not_healthy_empty_inventory_and_do_not_advance_timestamp(
         self,
@@ -161,7 +137,7 @@ class RouterHealthTests(unittest.TestCase):
         with (
             mock.patch.object(runtime, 'command', side_effect=runtime.QueryError),
             mock.patch.object(runtime, 'read', side_effect=runtime.QueryError),
-            mock.patch.object(logs_runtime, 'read_observation', return_value=observed),
+            mock.patch.object(log_health, 'read_observation', return_value=observed),
         ):
             output = runtime.collect(policy)
 
@@ -171,29 +147,12 @@ class RouterHealthTests(unittest.TestCase):
         with (
             mock.patch.object(runtime, 'command', side_effect=runtime.QueryError),
             mock.patch.object(runtime, 'read', side_effect=runtime.QueryError),
-            mock.patch.object(logs_runtime, 'read_observation', side_effect=ValueError),
+            mock.patch.object(log_health, 'read_observation', side_effect=ValueError),
         ):
             output = runtime.collect(policy)
 
         self.assertNotIn('lanrith_router_alloy_enqueue_failed_records_total', output)
         self.assertIn('lanrith_router_metrics_query_success{collector="alloy"} 0\n', output)
-
-    def test_mount_flags_require_one_host_mount_and_both_writable_layers(self) -> None:
-        """Mount flags require one host mount and both writable layers."""
-        root = b'28 1 0:8 / / rw - ext4 /dev/test rw,relatime'
-        state = b'29 28 0:9 / /var rw shared:2 - ext4 /dev/state rw'
-
-        self.assertTrue(runtime.mount_writable([root, state], b'/var'))
-        for read_only in (state.replace(b'rw', b'ro', 1), state[:-2] + b'ro'):
-            self.assertFalse(runtime.mount_writable([root, read_only], b'/var'))
-        for rows in (
-            [root],
-            [root, state, state],
-            [state.replace(b'rw ', b'ro,rw ')],
-            [b'malformed'],
-        ):
-            with self.subTest(rows=rows), self.assertRaises(runtime.QueryError):
-                runtime.mount_writable(rows, b'/var')
 
     def test_firewall_inventory_checks_device_priority_policy_and_dormant_tables(self) -> None:
         """Firewall inventory checks device priority policy and dormant tables."""
@@ -361,7 +320,6 @@ class RouterHealthTests(unittest.TestCase):
         ):
             text = runtime.collect(policy)
 
-        self.assertGreater(len(text.encode()), 1024 * 1024)
         self.assertLess(len(text.encode()), 2 * 1024 * 1024)
         self.assertEqual(text.count('lanrith_router_dhcp4_pool_assigned_addresses{'), 4096)
         self.assertEqual(text.count('lanrith_router_client_neighbor_info{'), 1024)
@@ -398,9 +356,8 @@ class RouterHealthTests(unittest.TestCase):
             mock.patch.object(runtime, 'command', command),
             mock.patch.object(runtime, 'socket_observation', observe),
             mock.patch.object(runtime, 'reader_attempt', return_value=('applied', 50)),
-            mock.patch.object(directory_runtime, 'trust_expiries', return_value={'a' * 64: 1200}),
             mock.patch.object(
-                logs_runtime,
+                log_health,
                 'read_observation',
                 return_value={
                     'queue_capacity_bytes': 67108864,
@@ -410,27 +367,16 @@ class RouterHealthTests(unittest.TestCase):
                 },
             ),
             mock.patch.object(
-                ids_observer,
+                ids_health,
                 'read_observation',
                 return_value={
                     'timestamp': 100,
-                    'totals': dict.fromkeys(ids_observer.FIELDS, 2),
+                    'totals': dict.fromkeys(ids_health.FIELDS, 2),
                     'delta': None,
                 },
             ),
             mock.patch.object(
-                ntp_health_runtime,
-                'read_observation',
-                return_value={
-                    'query_success': True,
-                    'synchronised': True,
-                    'observed_timestamp_seconds': 50,
-                    'reference_timestamp_seconds': 48,
-                    'clock_error_bound_seconds': 0.002,
-                },
-            ),
-            mock.patch.object(
-                directory_runtime,
+                directory_health,
                 'read_observation',
                 return_value={
                     'tls_verified': True,
@@ -448,6 +394,15 @@ class RouterHealthTests(unittest.TestCase):
         selectors = set(re.findall(r'\blanrith_router_\w+', rules))
         families = set(re.findall(r'^(lanrith_router_\w+)[ {]', text, re.MULTILINE))
 
+        families.update(
+            re.findall(r'^(lanrith_router_\w+)\{', metrics.selected_series(policy), re.MULTILINE)
+        )
+        families.update(
+            re.findall(
+                r'^(lanrith_router_\w+)[ {]', directory_metrics({'a' * 64: 1200}, 1), re.MULTILINE
+            )
+        )
+        families.update(re.findall(r'- record: (lanrith_router_\w+)', rules))
         self.assertEqual(selectors - families, set())
 
         sample = next(

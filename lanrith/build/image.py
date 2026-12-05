@@ -39,6 +39,7 @@ def initrd_configuration(snapshot: str, package_manager_tree: str | None = None)
         'python3',
         'openssl',
         'coreutils',
+        'diffutils',
         'util-linux',
         'fdisk',
         'e2fsprogs',

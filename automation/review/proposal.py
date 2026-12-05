@@ -623,17 +623,19 @@ def _update_project_toolchains(root: Path, policy: dict, reasons: list) -> None:
 
 
 def _update_builder_go_versions(root: Path, policy: dict, reasons: list) -> None:
-    for name in ('builders/alloy/source.json', 'builders/node-exporter/source.json'):
+    for name in (
+        'builders/alloy/source.json',
+        'builders/node-exporter/source.json',
+        'builders/chrony-exporter/source.json',
+    ):
         path = root / name
         pin = document(path.read_bytes())
         current = pin['go_version'].removeprefix('go')
         selected, found = inputs.go_security_update(current, policy['go_branches'])
         reasons.extend(found)
         if selected != current:
-            pin['go_version'] = (
-                'go' if name.endswith('node-exporter/source.json') else ''
-            ) + selected
-            pin['builder' if 'node-exporter' in name else 'go_image'] = inputs.image(
+            pin['go_version'] = ('go' if 'builder' in pin else '') + selected
+            pin['builder' if 'builder' in pin else 'go_image'] = inputs.image(
                 'golang', selected + '-bookworm'
             )
         path.write_bytes(canonical(pin))

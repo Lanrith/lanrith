@@ -1,7 +1,6 @@
 """Log delivery uses compiled policy, an exact path, and runtime credentials."""
 
 import json
-import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -10,9 +9,9 @@ from unittest.mock import patch
 from lanrith.build import assembly as build
 from lanrith.build import credential_image
 from lanrith.compiler import render as config
+from lanrith.compiler.logs import logs
 from lanrith.compiler.policy import policy_agent
 from lanrith.contracts.release.release import ReleaseError
-from lanrith.runtime.logs import logs_runtime
 from tests.support.logs.declarations import declaration
 from tests.support.network.intent import minimal
 
@@ -41,12 +40,13 @@ class LogsContractTests(unittest.TestCase):
         )
         unit = files['etc/systemd/system/alloy.service.d/60-lanrith.conf']
 
-        self.assertIn('LoadCredential=log_ingest:/var/lib/lanrith/credentials/log_ingest', unit)
+        self.assertIn(
+            'LoadCredential=password:/usr/lib/lanrith/credentials/native/alloy-password', unit
+        )
         self.assertIn('NetworkNamespacePath=/run/netns/lanrith-services', unit)
-        self.assertIn('ExecStartPre=+/usr/lib/lanrith/logs-runtime stage', unit)
-        self.assertIn('ExecStart=\nExecStart=/usr/lib/lanrith/logs-runtime run\n', unit)
-        self.assertIn('Type=notify\nNotifyAccess=main\n', unit)
-        self.assertIn('WatchdogSec=30s\n', unit)
+        self.assertIn('Environment=LANRITH_LOG_PASSWORD=%d/password', unit)
+        self.assertIn('ExecStart=/usr/bin/alloy run ', unit)
+        self.assertNotIn('logs-runtime', unit)
         self.assertIn('StateDirectory=lanrith/alloy\n', unit)
         self.assertIn('BindPaths=/var/lib/lanrith/alloy:/var/lib/lanrith-alloy\n', unit)
         self.assertIn('WorkingDirectory=/var/lib/lanrith-alloy\n', unit)
@@ -114,32 +114,19 @@ class LogsContractTests(unittest.TestCase):
             plane['dependency_routes'],
         )
 
-    def test_runtime_manifest_is_strict(self) -> None:
-        """Runtime manifest is strict."""
+    def test_compiled_manifest_rejects_inconsistent_authentication_and_unknown_fields(self) -> None:
+        """Check the finished manifest before incorporating it in the signed image."""
         files = config.render(config.normalize(declaration()))
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / 'logs.json'
-            path.write_text(files['usr/share/lanrith/logs.json'])
-            path.chmod(0o600)
+        document = json.loads(files['usr/share/lanrith/logs.json'])
+        self.assertEqual(logs.validate_manifest(document)['credential_name'], 'log_ingest')
 
-            self.assertEqual(
-                logs_runtime.load(path, owner=os.getuid())['credential_name'], 'log_ingest'
-            )
-
-            document = json.loads(path.read_text())
-            for changed in (
-                {**document, 'authentication': 'none'},
-                {key: item for key, item in document.items() if key != 'credential_name'},
-            ):
-                path.write_text(json.dumps(changed))
-
-                with self.assertRaises(ValueError):
-                    logs_runtime.load(path, owner=os.getuid())
-            document['configuration'] = 'owner.yaml'
-            path.write_text(json.dumps(document))
-
-            with self.assertRaises(ValueError):
-                logs_runtime.load(path, owner=os.getuid())
+        for changed in (
+            {**document, 'authentication': 'none'},
+            {key: item for key, item in document.items() if key != 'credential_name'},
+            {**document, 'configuration': 'owner.yaml'},
+        ):
+            with self.subTest(changed=changed), self.assertRaises(ValueError):
+                logs.validate_manifest(changed)
 
     def test_disabled_and_unsafe_destinations_leave_no_listener_or_path(self) -> None:
         """Omit listeners and output paths for disabled or unsafe log destinations."""
@@ -184,11 +171,8 @@ class LogsContractTests(unittest.TestCase):
                     build.assembly(value, base, root / 'image', version='0.1.0', sequence=1)
                     read.assert_not_called()
                 tree = root / 'image/mkosi.extra'
-                policy = logs_runtime.load(tree / 'usr/share/lanrith/logs.json', owner=os.getuid())
-
-                self.assertEqual(policy['authentication'], 'none')
-                self.assertNotIn('credential_name', policy)
-                self.assertNotIn('username', policy)
+                self.assertFalse((tree / 'usr/lib/lanrith/logs-runtime').exists())
+                self.assertTrue((tree / 'usr/share/lanrith/logs.json').exists())
 
                 alloy = (tree / 'etc/alloy/config.alloy').read_text()
 
@@ -199,6 +183,7 @@ class LogsContractTests(unittest.TestCase):
 
                 unit = (tree / 'etc/systemd/system/alloy.service.d/60-lanrith.conf').read_text()
 
+                self.assertIn('ExecStart=/usr/bin/alloy run ', unit)
                 self.assertNotIn('LoadCredential=', unit)
                 self.assertFalse(
                     (tree / 'usr/lib/systemd/system/lanrith-credential-ready.service').exists()

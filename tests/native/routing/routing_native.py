@@ -19,8 +19,8 @@ from functools import partial
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from lanrith.build import assembly as build
 from lanrith.compiler import render as config
-from lanrith.runtime.routing import routing_runtime
 from tests.support.checks import check_fixture
 from tests.support.routing.declarations import declaration
 
@@ -308,7 +308,7 @@ def _prepare_routing_environment(
 
 
 def _stage_routing_package(
-    appliance: Path, mounts: ExitStack, *, systemd: bool, work: Path, files: dict
+    appliance: Path, mounts: ExitStack, *, systemd: bool, work: Path
 ) -> tuple[str, str]:
     if appliance:
         check_fixture(systemd)
@@ -336,12 +336,12 @@ def _stage_routing_package(
     password = secrets.token_hex(16)
     (credential_dir / 'vpn_bgp').write_text(password)
     (credential_dir / 'vpn_bgp').chmod(0o600)
-    routing_runtime.materialize(
-        json.loads(files['usr/share/lanrith/routing.json']),
-        credential_dir,
-        work / 'router.conf',
-    )
-    router_config = (work / 'router.conf').read_text()
+    value = scenario()
+    value['credentials'] = {'vpn_bgp': {'file': str(credential_dir / 'vpn_bgp')}}
+    base = work / 'base.tar'
+    base.touch()
+    build.assembly(value, base, work / 'image', version='0.1.0', sequence=1)
+    router_config = (work / 'image/mkosi.extra/etc/frr/frr.conf').read_text()
     return password, router_config
 
 
@@ -562,7 +562,7 @@ def qualify(appliance: Path, *, systemd: bool) -> None:
         work = Path(temporary)
         work.chmod(0o755)
         password, router_config = _stage_routing_package(
-            appliance, mounts, systemd=systemd, work=work, files=files
+            appliance, mounts, systemd=systemd, work=work
         )
 
         daemons = _RoutingDaemons(work, package, children, streams, namespaces)

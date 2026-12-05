@@ -13,7 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from lanrith.runtime.dhcp import kea_listeners, kea_runtime
+from tests.native.dhcp import kea_listeners, kea_runtime
 
 
 class KeaStartupTests(unittest.TestCase):

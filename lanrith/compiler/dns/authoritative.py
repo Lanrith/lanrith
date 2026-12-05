@@ -4,7 +4,6 @@ import hashlib
 import ipaddress as ip
 
 from lanrith.compiler import intent
-from lanrith.compiler.credentials import bindings as runtime_bindings
 from lanrith.compiler.discovery import discovery
 from lanrith.compiler.dns import authoritative_migration
 from lanrith.compiler.dns.records import dns_records, zone_owner
@@ -368,7 +367,7 @@ def _publisher_grants(zone: str, publishers: list[dict]) -> list[str]:
 
 def _writer_acls(value: dict, lines: list[str]) -> dict[str, str]:
     if writers(value):
-        lines.append('include "/run/lanrith-dns/keys.conf";')
+        lines.append('include "/etc/bind/lanrith-keys.conf";')
     credentials = {}
     for index, writer in enumerate(writers(value).values()):
         addresses = [a for s in attached_sources(value, writer['sources']) for a in s['addresses']]
@@ -383,14 +382,23 @@ def _writer_acls(value: dict, lines: list[str]) -> dict[str, str]:
     return credentials
 
 
+def key_configuration(value: dict, secrets: dict[str, bytes]) -> str:
+    """Render the private BIND include from the admitted writer credentials."""
+    return ''.join(
+        f'key "{writer["key_name"]}" {{ algorithm hmac-sha256; '
+        f'secret "{secrets[writer["credential"]].decode("ascii")}"; }};\n'
+        for writer in writers(value).values()
+    )
+
+
 def render(value: dict) -> dict[str, str]:
     """Generate BIND configuration, zones and update policies for authoritative DNS."""
     if not active(value):
         return {}
 
     configuration = settings(value)
-    has_state = any(zone.get('persistent') for zone in configuration['zones'].values())
-    lines = _server_options(value, has_state=has_state)
+    writable = {w['zone'] for w in writers(value).values() if 'grants' not in w or w['grants']}
+    lines = _server_options(value, has_state=bool(writable))
 
     credentials = _writer_acls(value, lines)
     seeds = []
@@ -406,10 +414,10 @@ def render(value: dict) -> dict[str, str]:
         match = [f'"writer-{i}";' for i in range(len(writers(value)))]
         match += [f'!key "{key}";' for key in credentials]
         lines += ['view "authority" {', ' match-clients { ' + ' '.join(match) + ' any; };']
-    for zone, entry in configuration['zones'].items():
+    for zone in configuration['zones']:
         seed = 'usr/share/lanrith/zones/db.' + zone
         files[seed] = zone_text(value, zone, records[zone])
-        persistent = entry.get('persistent', False)
+        persistent = zone in writable
         target = '/var/cache/bind/db.' + zone if persistent else '/' + seed
         if persistent:
             seeds.append({'source': '/' + seed, 'target': target})
@@ -441,31 +449,25 @@ def render(value: dict) -> dict[str, str]:
         ]
     if writers(value):
         lines.append('};')
+    plan = {zone: entries for zone, entries in plan.items() if zone in writable}
+    fixed = {zone: entries for zone, entries in fixed.items() if zone in writable}
+    cuts = {zone: entries for zone, entries in cuts.items() if zone in writable}
     if plan or fixed or cuts:
         files.update(
             authoritative_migration.render(plan, fixed, cuts, configuration['primary_zone'])
         )
     files['etc/bind/named.conf'] = '\n'.join(lines) + '\n'
-    files['usr/share/lanrith/authoritative.json'] = canonical(
-        {'schema': 1, 'seeds': seeds, 'credentials': credentials}
-    ).decode()
-    files['usr/lib/systemd/system/lanrith-dns-state.service'] = (
-        '[Unit]\nDescription=Prepare authoritative DNS state without replacing journals\n'
-        'Before=named.service\nAfter=var.mount\nRequiresMountsFor=/var/cache/bind\n'
-        '[Service]\nType=oneshot\nRemainAfterExit=yes\nGroup=bind\nUMask=0027\n'
-        'RuntimeDirectory=lanrith-dns\nRuntimeDirectoryMode=0750\n'
-        'ProtectSystem=strict\nReadWritePaths=/var/cache/bind\nProtectHome=yes\nPrivateTmp=yes\n'
-        'NoNewPrivileges=yes\nRestrictAddressFamilies=AF_UNIX\n'
-        + ''.join(
-            f'LoadCredential={name}:{runtime_bindings.credential_path(value, name)}\n'
-            for name in sorted(set(credentials.values()))
+    if credentials:
+        files['etc/bind/lanrith-keys.conf'] = ''
+    if seeds:
+        files['usr/share/lanrith/provisioning/dns-zones.conf'] = (
+            'd /var/cache/bind 0770 bind bind -\n'
+            + ''.join(f'C {seed["target"]} 0640 bind bind - {seed["source"]}\n' for seed in seeds)
         )
-        + 'ExecStart=/usr/bin/python3 /usr/lib/lanrith/lanrith/dns_runtime.py\n'
-    )
     files['etc/systemd/system/named.service.d/60-lanrith-services.conf'] = (
-        '[Unit]\nRequires=lanrith-services.service lanrith-dns-state.service\n'
-        'After=lanrith-services.service lanrith-dns-state.service\n'
-        'BindsTo=lanrith-services.service nftables.service lanrith-dns-state.service\n'
+        '[Unit]\nRequires=lanrith-services.service\n'
+        'After=lanrith-services.service\n'
+        'BindsTo=lanrith-services.service nftables.service\n'
         # The command channel is intentionally disabled by controls {} above.
         # Use named's native signals instead of the package's rndc commands.
         '[Service]\nExecStop=\nExecReload=\nExecReload=/usr/bin/kill -HUP $MAINPID\n'
@@ -473,7 +475,7 @@ def render(value: dict) -> dict[str, str]:
         'User=bind\nGroup=bind\nNoNewPrivileges=yes\n'
         'CapabilityBoundingSet=CAP_NET_BIND_SERVICE\nAmbientCapabilities=CAP_NET_BIND_SERVICE\n'
         'ProtectSystem=strict\nProtectHome=yes\nReadWritePaths=/run/named\n'
-        + ('ReadWritePaths=/var/cache/bind\n' if has_state else '')
+        + ('ReadWritePaths=/var/cache/bind\n' if writable else '')
     )
     return files
 

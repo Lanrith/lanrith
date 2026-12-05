@@ -18,8 +18,7 @@ from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from lanrith.compiler import render as config
-from lanrith.compiler.radius import radius
-from lanrith.runtime.radius import radius_runtime
+from lanrith.compiler.radius import native, radius
 from tests.support.checks import check_fixture
 from tests.support.radius.declarations import (
     GROUP,
@@ -130,8 +129,8 @@ def install_proxy(root: Path, value: dict, ttl: int) -> dict:
                 )
             (root / Path(name).relative_to('etc/freeradius/3.0')).write_text(body)
     policy = radius.manifest(value)
-    (root / 'clients.conf').write_text(radius_runtime.clients_configuration(policy, SECRETS))
-    (root / 'proxy.conf').write_text(radius_runtime.proxy_configuration(policy, SECRETS))
+    (root / 'clients.conf').write_text(native.clients_configuration(policy, SECRETS))
+    (root / 'proxy.conf').write_text(native.proxy_configuration(policy, SECRETS))
     return policy
 
 
@@ -273,7 +272,6 @@ def _radius_fixture_ttl() -> int:
 def _configure_radius_listeners(root: Path, policy: dict, peer: Path) -> tuple[str, str]:
     manifest = root / 'radius.json'
     manifest.write_text(json.dumps(policy))
-    check_fixture(radius_runtime.load(manifest)[0] == policy)
     for address in [*policy['listeners'], policy['proxy']['address'], WIRED, WIFI]:
         addr = ipaddress.ip_address(address)
         subprocess.run(

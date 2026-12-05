@@ -149,6 +149,7 @@ def admit(directory: Path, expected: str) -> dict:
             'network',
             'observations',
             'credentials',
+            'frr_password_credential',
         }
         and value['schema'] == 1
         and isinstance(value['id'], str)
@@ -237,6 +238,12 @@ def admit(directory: Path, expected: str) -> dict:
         if path.is_file():
             observed.add(path.relative_to(tree).as_posix())
     require(observed == set(value['files']), 'Integration tree differs from its exact inventory.')
+    if 'frr_password_credential' in value:
+        extension_credential_values.reference(value['frr_password_credential'])
+        require(
+            'etc/frr/frr.conf' in value['files'],
+            'FRR build credential requires its extension configuration.',
+        )
     for name, record in value['files'].items():
         path = PurePosixPath(name)
         require(
@@ -286,6 +293,28 @@ class NetworkInputs(NamedTuple):
 _NETWORK_INPUTS_DEFAULTS = NetworkInputs()
 
 
+def _verify_credential_consumers(target: Path, name: str, identity: str, mode: int) -> None:
+    body = target.read_bytes()
+    if name != 'etc/frr/frr.conf':
+        require(
+            b'@HEADSCALE_BGP_PASSWORD@' not in body and b'@LANRITH_BGP_' not in body,
+            f'Integration {identity} file {name} contains an unresolved FRR credential.',
+        )
+    if name.endswith(('.service', '.conf', '.socket', '.sh')) or mode & 0o111:
+        require(
+            not any(
+                token in body
+                for token in (
+                    b'/usr/lib/lanrith/headscale-frr-runtime',
+                    b'/usr/bin/lanrith-credentials',
+                    b'/usr/bin/lanrith-extension-credentials',
+                    b'/usr/lib/lanrith/snmp-runtime',
+                )
+            ),
+            f'Integration {identity} file {name} uses a retired credential command.',
+        )
+
+
 def overlay(
     configuration: dict,
     selected: dict,
@@ -309,6 +338,7 @@ def overlay(
         [],
         set(),
     )
+    frr_password = None
     observations, credentials = [], []
     for identity in sorted(selected):
         directory, expected = selected[identity]
@@ -329,6 +359,9 @@ def overlay(
                 )
                 active.append(feature)
                 units.extend(feature_units)
+        if reference := value.get('frr_password_credential'):
+            require(frr_password is None, 'Multiple extensions claim the FRR password.')
+            frr_password = identity + '/' + reference
         for name, record in value['files'].items():
             require(
                 base_files is None or name not in base_files or name in value.get('replaces', []),
@@ -345,6 +378,7 @@ def overlay(
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(directory / 'root' / name, target)
             target.chmod(record['mode'])
+            _verify_credential_consumers(target, name, identity, record['mode'])
             written.add(name)
         if active or not value['features']:
             units.extend(value['health_units'])
@@ -408,6 +442,7 @@ def overlay(
         'health_units': sorted(set(units)),
         'identities': identities,
         'start_units': sorted(set(starts)),
+        'frr_password': frr_password,
         'credential_catalogs': credential_catalogs,
     }
 

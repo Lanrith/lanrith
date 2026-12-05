@@ -12,7 +12,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from lanrith.contracts.release.release import ReleaseError
-from lanrith.runtime.recovery import recovery_select as select
+from tests.support.legacy import recovery_select as select
 
 
 class SelectTests(unittest.TestCase):

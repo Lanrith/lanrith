@@ -14,9 +14,14 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from lanrith.contracts.release import image_contract, release
-from lanrith.runtime.boot import early_unlock, measured_boot
-from lanrith.runtime.factory import factory
-from lanrith.runtime.recovery import recovery_authority, recovery_inputs, recovery_state
+from lanrith.runtime.boot import device as boot_device
+from lanrith.runtime.boot import measured_boot
+from lanrith.runtime.recovery import (
+    recovery_authority,
+    recovery_inputs,
+    recovery_state,
+    token_inspection,
+)
 from lanrith.runtime.update import update
 
 RECOVERY_DEVICE_COUNT = 5
@@ -82,7 +87,7 @@ def plan(manifest: dict, rows: Sequence[dict], disk: str, esp_uuid: str) -> tupl
         row
         for row in rows
         if row.get('disk') == disk
-        and row.get('type') == factory.VAR_GUID
+        and row.get('type') == boot_device.VAR_GUID
         and row.get('label') == 'var'
         and not row.get('mounted')
     ]
@@ -172,16 +177,16 @@ def writable(disk: str, rows: Sequence[dict], selected: set[int]) -> Iterator[No
 
 def _verified_luks_header(state: str, installed: dict) -> dict:
     luks = json.loads(update.command(['cryptsetup', 'luksDump', '--dump-json-metadata', state]))
-    factory.enrollment_tokens(
+    token_inspection.enrollment_tokens(
         luks,
         tpm_required=installed['boot'].get('tpm', 'required') == 'required',
         policy=installed.get('tpm_policy'),
     )
     if installed.get('tpm_policy'):
-        early_unlock.in_initrd()
+        token_inspection.in_initrd()
         release.require(
             all(
-                early_unlock.token_test(state, identifier)
+                token_inspection.token_test(state, identifier)
                 for identifier, token in luks['tokens'].items()
                 if token.get('type') == 'systemd-tpm2'
             ),
@@ -246,7 +251,7 @@ def _replace_uki(mount: Path, source: Path, artifact: dict, check: Callable[[], 
 def _repair_disks(value: dict) -> tuple[str, str, tuple, tuple, str]:
     disk = recovery_inputs.canonical_disk(value['disk_by_id'])
     source_disk = recovery_inputs.canonical_disk(value['offline_inputs']['release_disk_by_id'])
-    recovery_disk, _ = factory.verified_root('/sysroot')
+    recovery_disk, _ = boot_device.verified_root('/sysroot')
     release.require(
         disk not in (source_disk, recovery_disk),
         'Repair target overlaps its recovery or source disk.',
@@ -325,7 +330,7 @@ def repair_slot(
         non_targets = {row['device'] for row in rows} - set(selected.values()) - {esp}
 
         def check() -> None:
-            factory.secure_boot()
+            boot_device.secure_boot()
             release.require(
                 recovery_inputs.canonical_disk(value['disk_by_id']) == disk
                 and recovery_inputs.canonical_disk(value['offline_inputs']['release_disk_by_id'])

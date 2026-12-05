@@ -92,12 +92,14 @@ def ownership_manifest(value: dict, facts: dict) -> dict:
         'acceleration' not in value['hardware'],
         'Do not combine derived and explicit acceleration settings.',
     )
-    return {
+    manifest = {
         'schema': 1,
         'facts': facts,
         'facts_sha256': hashlib.sha256(canonical(facts)).hexdigest(),
         'ownership': ownership,
     }
+    # Preserve the digest in binding records created before it was precomputed.
+    return {**manifest, 'manifest_sha256': hashlib.sha256(canonical(manifest)).hexdigest()}
 
 
 def ownership_files(value: dict, facts: dict | None) -> dict:
@@ -141,5 +143,6 @@ def manifest(value: dict) -> dict:
             if item.get('owner') != 'vpp'
         ],
         'acceleration': value['hardware'].get('acceleration'),
+        'diagnostics': value['hardware'].get('diagnostics', False),
         'vpp_enabled': value['services'].get('vpp', {}).get('enabled', False),
     }

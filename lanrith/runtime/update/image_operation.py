@@ -15,9 +15,8 @@ import stat
 import struct
 import subprocess
 import sys
-import tempfile
 import time
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import AbstractContextManager, contextmanager, suppress
 from pathlib import Path
 from socket import SocketType
@@ -32,23 +31,21 @@ from lanrith.contracts.release.release import (
     require,
     unique,
 )
-from lanrith.runtime.boot import boot_health
-from lanrith.runtime.credentials import credential_operation
-from lanrith.runtime.factory import factory
-from lanrith.runtime.update import operations, steady_recovery, update
+from lanrith.runtime.update import operations, state_contract, update
+from lanrith.runtime.update.slot_state import save as atomic
 from lanrith.runtime.update.staging import promote_locked, stage_locked
 from lanrith.runtime.update.update import (
     command,
     prune_inbox,
     require_default,
     select_boot_once,
+    sync_directory,
 )
 
 PRIVATE_FILE_MODE = 0o600
 MAX_RECOVERY_ALIASES = 64
 MIN_COMPLETION_DEADLINE_SECONDS = 30
 MAX_COMPLETION_DEADLINE_SECONDS = 600
-MAX_REPORTED_REQUIREMENTS = 16
 MAX_REASON_LENGTH = 512
 MAX_REQUEST_BYTES = 512
 MAX_RESPONSE_BYTES = 32_768
@@ -66,13 +63,7 @@ def policy(path: Path = INSTALLED) -> dict:
     require(
         info.st_uid == 0 and not info.st_mode & 0o022, 'Installed image policy is not protected.'
     )
-    value = json.loads(read(path, 65536), object_pairs_hook=unique)
-    require(
-        isinstance(value.get('operator'), str)
-        and re.fullmatch(r'[a-z][a-z0-9_-]{0,30}', value['operator']),
-        'Operator policy is absent.',
-    )
-    return value
+    return json.loads(read(path, 65536), object_pairs_hook=unique)
 
 
 def state_path(value: dict) -> Path:
@@ -130,24 +121,6 @@ def save(value: dict, record: dict) -> None:
     """Persist the operation record for the selected installed image."""
     path = state_path(value)
     atomic(path, record)
-
-
-def atomic(path: Path, record: dict) -> None:
-    """Publish an operation record atomically and synchronize its containing directory."""
-    descriptor, temporary = tempfile.mkstemp(prefix='.image-operation-', dir=path.parent)
-    try:
-        with os.fdopen(descriptor, 'wb') as stream:
-            stream.write(canonical(record))
-            stream.flush()
-            os.fsync(stream.fileno())
-        Path(temporary).replace(path)
-        descriptor = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        try:
-            os.fsync(descriptor)
-        finally:
-            os.close(descriptor)
-    finally:
-        Path(temporary).unlink(missing_ok=True)
 
 
 def accepted_identity(value: dict) -> dict | None:
@@ -226,11 +199,7 @@ def finish_promotion(value: dict) -> None:
     """Retire the completed promotion intent and synchronize its directory."""
     path = promotion_path(value)
     path.unlink()
-    descriptor = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    try:
-        os.fsync(descriptor)
-    finally:
-        os.close(descriptor)
+    sync_directory(path.parent)
 
 
 def save_accepted(value: dict) -> None:
@@ -242,11 +211,14 @@ def save_accepted(value: dict) -> None:
 def recovery_information(value: dict) -> dict | None:
     """Expose only non-secret disk bindings needed to build recovery media."""
     try:
-        disk, state, _ = factory.state_metadata(value)
+        disk, _ = update.root_disk()
         rows = update.geometry(disk)
-        state_rows = [row for row in rows if row.get('device') == state]
+        state_rows = [
+            row for row in rows if row.get('type') == '4d21b016-b534-45c2-a9fb-5c16e091fd2d'
+        ]
         esps = [row for row in rows if row.get('type') == 'c12a7328-f81f-11d2-ba4b-00a0c93ec93b']
         require(len(state_rows) == len(esps) == 1, 'Recovery disk inventory is ambiguous.')
+        state = state_rows[0]['device']
         state_uuid = update.command(['cryptsetup', 'luksUUID', state]).strip().lower()
         require(re.fullmatch(update.UUID, state_uuid), 'Recovery state identity is invalid.')
         aliases = sorted(
@@ -508,6 +480,8 @@ def _record_pending_boot(value: dict, record: dict, running: dict) -> None:
 def _commit_boot_selection(
     value: dict, stable: Path, selected: str | None, running: dict, accepted: dict | None
 ) -> None:
+    if 'image_contract' in value:
+        state_contract.remember(value)
     if selected != stable.name:
         command(['bootctl', 'set-default', stable.name])
     require_default(stable)
@@ -565,7 +539,12 @@ def promote_running(value: dict, *, manual: bool = False) -> dict | None:
     return operations.publish_boot(value, stable, accepted=True)
 
 
-def complete(installed_path: Path = INSTALLED, *, deadline_seconds: int = 180) -> dict | None:
+def complete(
+    installed_path: Path = INSTALLED,
+    *,
+    deadline_seconds: int = 180,
+    fallback: Callable | None = None,
+) -> dict | None:
     """Accept a healthy boot, or reboot a failed candidate to its verified predecessor."""
     value = policy(installed_path)
     require(
@@ -586,41 +565,25 @@ def complete(installed_path: Path = INSTALLED, *, deadline_seconds: int = 180) -
             and running == record['candidate']
             and (pending or (record['phase'] == 'accepted' and load_promotion(value) is not None))
         )
-        provisioned = (
-            False
-            if candidate and record['error'] in ('admission-or-staging-failed', 'readiness-failed')
-            else credential_operation.wait_ready(value)
+        failed_candidate = candidate and record['error'] in (
+            'admission-or-staging-failed',
+            'readiness-failed',
         )
         deadline = time.monotonic() + deadline_seconds
-        reported_requirements = set()
-        while provisioned:
+        while not failed_candidate:
             try:
                 return promote_running(value)
-            except (OSError, ValueError, KeyError) as error:
-                # Only the boot verifier can supply a journal-safe requirement.
-                # Other errors can carry paths, command output or credential details.
-                if (
-                    isinstance(error, boot_health.LocalRequirementError)
-                    and len(reported_requirements) < MAX_REPORTED_REQUIREMENTS
-                ):
-                    reason = str(error)
-                    if (
-                        len(reason) <= MAX_REASON_LENGTH
-                        and reason.isprintable()
-                        and reason not in reported_requirements
-                    ):
-                        reported_requirements.add(reason)
-                        sys.stderr.write(reason + '\n')
+            except (OSError, ValueError, KeyError):
                 if time.monotonic() >= deadline:
                     break
                 time.sleep(2)
         if candidate:
-            rollback_running(value)
+            rollback_running(value, fallback)
         msg = 'Image readiness deadline expired.'
         raise ReleaseError(msg)
 
 
-def rollback_running(value: dict) -> None:
+def rollback_running(value: dict, fallback: Callable | None) -> None:
     """Verify a pending candidate's predecessor while holding the operation lock."""
     record = load(value)
     intent = current_promotion(value, record)
@@ -632,7 +595,7 @@ def rollback_running(value: dict) -> None:
     ):
         return
     require(
-        'image_contract' in value and 'recovery_state' in value,
+        fallback is not None and 'image_contract' in value and 'recovery_state' in value,
         'Automatic fallback is blocked pending recovery qualification.',
     )
     binding = value['image_contract']['recovery']['binding']['release']
@@ -670,10 +633,10 @@ def rollback_running(value: dict) -> None:
         if intent:
             finish_promotion(value)
 
-    steady_recovery.runtime_fallback(value, restore_promoted=bool(intent), restored=restored)
+    fallback(value, restore_promoted=bool(intent), restored=restored)
 
 
-def fallback_boot(installed_path: Path = INSTALLED) -> None:
+def fallback_boot(installed_path: Path = INSTALLED, *, fallback: Callable | None = None) -> None:
     """Reconcile a crash between intent, EFI selection, commit and publication."""
     value = policy(installed_path)
     with operation_lock():
@@ -689,7 +652,7 @@ def fallback_boot(installed_path: Path = INSTALLED) -> None:
                     raise
             else:
                 return
-        rollback_running(value)
+        rollback_running(value, fallback)
 
 
 def close_failed_stage(value: dict, record: dict) -> None:
@@ -802,7 +765,7 @@ def _serve_request() -> int:
     return 0
 
 
-def main(arguments: Sequence[str] | None = None) -> int:
+def main(arguments: Sequence[str] | None = None, *, fallback: Callable | None = None) -> int:
     """Submit the requested image operation and report its public result."""
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='action', required=True)
@@ -819,9 +782,9 @@ def main(arguments: Sequence[str] | None = None) -> int:
         if args.action in ('complete', 'fallback', 'cancel-request'):
             require(os.geteuid() == 0, 'Image completion requires system service authority.')
             if args.action == 'complete':
-                complete()
+                complete(fallback=fallback)
             elif args.action == 'fallback' and os.environ.get('SERVICE_RESULT') != 'success':
-                fallback_boot()
+                fallback_boot(fallback=fallback)
             elif args.action == 'cancel-request':
                 cancel_request()
         else:

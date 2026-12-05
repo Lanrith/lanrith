@@ -26,6 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 import select
 
 from lanrith.build.executables import build_tool
+from lanrith.build.recovery import media_policy
 from lanrith.contracts.release.release import canonical, file_record, require
 
 PROJECT = Path(__file__).resolve().parents[3]
@@ -39,7 +40,7 @@ from typing import BinaryIO
 sys.path.insert(0, '/usr/lib/lanrith')
 from lanrith.runtime.factory.factory_console import Consoles, require_physical_input
 
-installed = {'boot': {'console': 'tty0', 'recovery_console': 'ttyS0'}}
+installed = json.loads(Path('/usr/share/lanrith/installed.json').read_bytes())
 report = open('/dev/ttyS1', 'w', buffering=1)
 
 
@@ -119,6 +120,11 @@ def prepare(base: Path, initrd: Path, work: Path) -> None:
     ):
         (library / name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(PROJECT / 'lanrith' / name, library / name)
+    installed = root / 'usr/share/lanrith/installed.json'
+    installed.parent.mkdir(parents=True, exist_ok=True)
+    consoles = media_policy.specifications({'console': 'tty0', 'recovery_console': 'ttyS0'})
+    installed.write_bytes(canonical({'factory_consoles': consoles}))
+
     (root / 'probe.py').write_text(PROBE)
     (root / 'qa-init').write_text(
         '#!/bin/sh\n'

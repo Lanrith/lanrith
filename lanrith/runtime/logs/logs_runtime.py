@@ -1,10 +1,8 @@
-"""Stage log credentials and supervise the compiled exporter component graph."""
+"""Supervise the compiled exporter component graph."""
 
 import argparse
 import contextlib
-import grp
 import http.client
-import ipaddress as ip
 import json
 import math
 import os
@@ -13,7 +11,6 @@ import re
 import signal
 import socket
 import stat
-import subprocess
 import tempfile
 import time
 import uuid
@@ -23,37 +20,28 @@ from http import HTTPStatus
 from pathlib import Path
 from types import FrameType
 from typing import TypedDict, Unpack
-from urllib.parse import urlsplit
 
-from lanrith.runtime.credentials.systemd_credential import read as read_credential
-from lanrith.runtime.policy.policy_runtime import decode, exact, read
+from lanrith.runtime.observations.log_health import (
+    COUNTERS,
+    LOCAL_COUNTERS,
+    OBSERVATION,
+    QUEUE_CAPACITY_BYTES,
+    LogsRuntimeError,
+    read_observation,
+)
+from lanrith.runtime.records import decode, read
+
+__all__ = ['read_observation']
 
 MAX_GRAPH_COMPONENTS = 4096
 
 
-MIN_OBSERVER_ID = 100
-MAX_OBSERVER_ID = 59_999
-MAX_DNS_NAME_LENGTH = 253
-MAX_USERNAME_LENGTH = 64
-MAX_CREDENTIAL_BYTES = 4096
 MAX_OBSERVATION_FILES = 8
-QUEUE_CAPACITY_BYTES = 67_108_864
 MAX_OBSERVATION_BYTES = 4096
 
 
 MANIFEST = Path('/usr/share/lanrith/logs.json')
-RUNTIME = Path('/run/lanrith-logs')
 LOCAL = Path('/run/lanrith-log-observations')
-NAME = re.compile(r'[a-z][a-z0-9_-]{0,63}\Z')
-ALLOY = (
-    '/usr/bin/alloy',
-    'run',
-    '--stability.level=public-preview',
-    '--disable-reporting',
-    '--server.http.listen-addr=127.0.0.1:12345',
-    '--storage.path=/var/lib/lanrith-alloy/state',
-    '/etc/alloy/config.alloy',
-)
 GRAPH = re.compile(
     r'alloy_component_controller_running_components\{controller_id="",'
     r'controller_path="/",health_type="([a-z_]+)"\} ([^\s]+)\Z'
@@ -62,149 +50,11 @@ EVALUATING = re.compile(
     r'alloy_component_controller_evaluating\{controller_id="",'
     r'controller_path="/"\} ([^\s]+)\Z'
 )
-OBSERVATION = RUNTIME / 'health.json'
-COUNTERS = {
-    'queue_capacity_bytes': 'otelcol_exporter_queue_capacity',
-    'queue_size_bytes': 'otelcol_exporter_queue_size',
-    'enqueue_failed_records': 'otelcol_exporter_enqueue_failed_log_records_total',
-    'send_failed_records': 'otelcol_exporter_send_failed_log_records_total',
-}
-LOCAL_COUNTERS = {
-    'local_sent_records': 'otelcol_exporter_sent_log_records_total',
-    'local_failed_records': 'otelcol_exporter_send_failed_log_records_total',
-}
-
-
-class LogsRuntimeError(ValueError):
-    """The compiled delivery contract or protected credential differs."""
 
 
 def load(path: Path = MANIFEST, *, owner: int = 0) -> dict:
-    """Read and validate the installed log delivery manifest."""
-    return validate_manifest(decode(read(path, 64 * 1024, owner=owner), 64 * 1024))
-
-
-def validate_manifest(value: dict) -> dict:
-    """Check log destinations, credentials and observer limits."""
-    if not isinstance(value, dict):
-        msg = 'Log delivery contract differs.'
-        raise LogsRuntimeError(msg)
-    mode = value.get('authentication', 'basic')
-    if mode not in ('none', 'basic'):
-        msg = 'Log authentication mode differs.'
-        raise LogsRuntimeError(msg)
-    auth_fields = {'username', 'credential_name'} if mode == 'basic' else set()
-    value = exact(
-        value,
-        {'schema_version', 'endpoint', 'target', 'source', 'tls_server_name'}
-        | auth_fields
-        | ({'authentication'} if 'authentication' in value else set())
-        | ({'observer'} if 'observer' in value else set()),
-        'logs runtime',
-    )
-    if 'observer' in value:
-        observer = exact(value['observer'], {'user', 'uid', 'gid'}, 'Log observer')
-        if (
-            not isinstance(observer['user'], str)
-            or not re.fullmatch(r'[a-z_][a-z0-9_-]{0,31}', observer['user'])
-            or any(
-                type(observer[key]) is not int
-                or not MIN_OBSERVER_ID <= observer[key] <= MAX_OBSERVER_ID
-                for key in ('uid', 'gid')
-            )
-        ):
-            msg = 'Log observer identity differs.'
-            raise LogsRuntimeError(msg)
-    try:
-        target = ip.ip_address(value['target'])
-        source = ip.ip_address(value['source'])
-        parsed = urlsplit(value['endpoint'])
-    except (TypeError, ValueError) as error:
-        msg = 'Log delivery address differs.'
-        raise LogsRuntimeError(msg) from error
-    if (
-        type(value['schema_version']) is not int
-        or value['schema_version'] != 1
-        or parsed.scheme != 'https'
-        or parsed.hostname != str(target)
-        or parsed.port not in (None, 443)
-        or parsed.username
-        or parsed.password
-        or parsed.query
-        or parsed.fragment
-        or target.version != source.version
-        or not isinstance(value['tls_server_name'], str)
-        or not 1 <= len(value['tls_server_name']) <= MAX_DNS_NAME_LENGTH
-    ):
-        msg = 'Log delivery contract differs.'
-        raise LogsRuntimeError(msg)
-    if mode == 'basic' and (
-        not isinstance(value['username'], str)
-        or not 1 <= len(value['username']) <= MAX_USERNAME_LENGTH
-        or not isinstance(value['credential_name'], str)
-        or not NAME.fullmatch(value['credential_name'])
-    ):
-        msg = 'Log authentication contract differs.'
-        raise LogsRuntimeError(msg)
-    return value
-
-
-def credential(name: str) -> bytes:
-    """Read a private credential for the log delivery service."""
-    root = os.environ.get('CREDENTIALS_DIRECTORY')
-    if not root or '/' in name or name in ('', '.', '..'):
-        msg = 'Log credential transport differs.'
-        raise LogsRuntimeError(msg)
-    raw = read_credential(Path(root) / name, 4097, pwd.getpwnam('alloy').pw_uid)
-    if raw.endswith(b'\n'):
-        raw = raw[:-1]
-    if not 1 <= len(raw) <= MAX_CREDENTIAL_BYTES or b'\x00' in raw or b'\n' in raw or b'\r' in raw:
-        msg = 'Log credential value differs.'
-        raise LogsRuntimeError(msg)
-    return raw
-
-
-def write(path: Path, data: bytes, uid: int, gid: int) -> None:
-    """Atomically stage data with the requested service ownership."""
-    descriptor, temporary = tempfile.mkstemp(prefix='.' + path.name + '.', dir=path.parent)
-    temporary = Path(temporary)
-    try:
-        with os.fdopen(descriptor, 'wb') as stream:
-            os.fchmod(stream.fileno(), 0o400)
-            os.fchown(stream.fileno(), uid, gid)
-            stream.write(data)
-            stream.flush()
-            os.fsync(stream.fileno())
-        Path(temporary).replace(path)
-    finally:
-        temporary.unlink(missing_ok=True)
-
-
-def stage(path: Path = MANIFEST) -> None:
-    """Materialize receiver configuration and credentials for the log pipeline."""
-    if os.getuid() != 0 or os.geteuid() != 0:
-        msg = 'Log credential staging requires root.'
-        raise LogsRuntimeError(msg)
-    policy = load(path)
-    account = __import__('pwd').getpwnam('alloy')
-    group = grp.getgrnam('alloy')
-    info = RUNTIME.lstat()
-    if not stat.S_ISDIR(info.st_mode):
-        msg = 'Log runtime directory differs.'
-        raise LogsRuntimeError(msg)
-    os.chown(RUNTIME, account.pw_uid, group.gr_gid)
-    Path(RUNTIME).chmod(0o750)
-    if 'observer' in policy:
-        prepare_local(policy['observer'], account)
-    if policy.get('authentication', 'basic') == 'basic':
-        write(
-            RUNTIME / 'password',
-            credential(policy['credential_name']),
-            account.pw_uid,
-            group.gr_gid,
-        )
-    else:
-        (RUNTIME / 'password').unlink(missing_ok=True)
+    """Read the compiler-validated log delivery manifest."""
+    return decode(read(path, 64 * 1024, owner=owner), 64 * 1024)
 
 
 def _observation_names(directory_fd: int) -> list[str]:
@@ -457,58 +307,6 @@ def publish_observation(value: dict, path: Path = OBSERVATION) -> None:
         Path(temporary).unlink(missing_ok=True)
 
 
-def read_observation(
-    path: Path = OBSERVATION,
-    *,
-    owner: int | None = None,
-    now: int | None = None,
-    boot_id: str | None = None,
-) -> dict:
-    """Read a published log health record and validate its bounds."""
-    owner = pwd.getpwnam('alloy').pw_uid if owner is None else owner
-    boot_id = (
-        Path('/proc/sys/kernel/random/boot_id').read_text().strip() if boot_id is None else boot_id
-    )
-    value = decode(read(path, 4096, owner=owner), 4096)
-    fields = (
-        set(LOCAL_COUNTERS)
-        if isinstance(value, dict) and set(value) & LOCAL_COUNTERS.keys()
-        else set()
-    )
-    epoch = {'producer_epoch'} if isinstance(value, dict) and 'producer_epoch' in value else set()
-    value = exact(
-        value,
-        {'schema', 'boot_id', 'observed_monotonic_ns', *COUNTERS, *fields, *epoch},
-        'Log observation',
-    )
-    if epoch and (
-        not fields
-        or not isinstance(value['producer_epoch'], str)
-        or re.fullmatch(r'[a-f0-9]{32}', value['producer_epoch']) is None
-    ):
-        msg = 'Local log producer epoch differs.'
-        raise LogsRuntimeError(msg)
-    # A concurrent atomic publication can be newer than a clock sampled before
-    # opening the file. Compare against the time after this snapshot was read.
-    now = time.monotonic_ns() if now is None else now
-    if (
-        type(value['schema']) is not int
-        or value['schema'] != 1
-        or value['boot_id'] != boot_id
-        or type(value['observed_monotonic_ns']) is not int
-        or value['observed_monotonic_ns'] < 0
-        or not 0 <= now - value['observed_monotonic_ns'] <= 15 * 10**9
-        or not all(
-            type(value[key]) is int and 0 <= value[key] < 2**63 for key in {*COUNTERS, *fields}
-        )
-        or value['queue_capacity_bytes'] != QUEUE_CAPACITY_BYTES
-        or value['queue_size_bytes'] > value['queue_capacity_bytes']
-    ):
-        msg = 'Log observation is stale or differs from the compiled queue.'
-        raise LogsRuntimeError(msg)
-    return value
-
-
 def notify(message: str) -> None:
     """Send a readiness or status notification to the service manager."""
     address = os.environ.get('NOTIFY_SOCKET')
@@ -527,17 +325,6 @@ class SupervisionOptions(TypedDict, total=False):
     observation_path: Path
 
 
-def _stop_collector(child: subprocess.Popen | None) -> None:
-    if child is None or child.poll() is not None:
-        return
-    child.terminate()
-    try:
-        child.wait(timeout=10)
-    except subprocess.TimeoutExpired:
-        child.kill()
-        child.wait(timeout=2)
-
-
 def _publish_health(minimum_components: int, observation_path: Path, epoch: str | None) -> None:
     value = health(local=epoch is not None, minimum_components=minimum_components)
     publish_observation(value, observation_path)
@@ -554,14 +341,13 @@ def _component_count(authentication: str, *, local: bool) -> int:
     return (9 if authentication == 'basic' else 7) + (3 if local else 0)
 
 
-def supervise(
-    command: Sequence[str] = ALLOY,
+def observe(
     *,
     local: bool = False,
     authentication: str = 'basic',
     **options: Unpack[SupervisionOptions],
 ) -> None:
-    """Launch the collector and supervise its lifecycle and health."""
+    """Observe the systemd-owned collector and publish its graph readiness."""
     if unknown := options.keys() - SupervisionOptions.__optional_keys__:
         msg = f'Unknown supervision options: {sorted(unknown)}'
         raise TypeError(msg)
@@ -577,21 +363,11 @@ def supervise(
         stopping = True
 
     previous = {name: signal.signal(name, stop) for name in (signal.SIGTERM, signal.SIGINT)}
-    child = None
     epoch = uuid.uuid4().hex if local else None
     try:
-        environment = {
-            key: value
-            for key, value in os.environ.items()
-            if key not in ('NOTIFY_SOCKET', 'WATCHDOG_PID', 'WATCHDOG_USEC')
-        }
-        child = subprocess.Popen(command, stdin=subprocess.DEVNULL, env=environment)
         deadline = time.monotonic() + startup_seconds
         ready = False
         while not stopping:
-            if child.poll() is not None:
-                msg = 'Log exporter exited.'
-                raise LogsRuntimeError(msg)
             try:
                 _publish_health(minimum_components, observation_path, epoch)
             except LogsRuntimeError:
@@ -604,27 +380,27 @@ def supervise(
                 notify('WATCHDOG=1')
             time.sleep(interval)
     finally:
-        try:
-            _stop_collector(child)
-        finally:
-            for name, handler in previous.items():
-                signal.signal(name, handler)
+        for name, handler in previous.items():
+            signal.signal(name, handler)
 
 
 def main(arguments: Sequence[str] | None = None) -> int:
-    """Run credential setup, supervision or observation for the installed log exporter."""
+    """Run supervision or observation for the installed log exporter."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('operation', choices=('stage', 'run'))
+    parser.add_argument('operation', choices=('prepare-local', 'observe'))
     args = parser.parse_args(arguments)
     try:
-        if args.operation == 'stage':
-            stage()
+        if args.operation == 'prepare-local':
+            if os.geteuid() != 0:
+                msg = 'Preparing log observation permissions requires root.'
+                raise LogsRuntimeError(msg)
+            prepare_local(load()['observer'], pwd.getpwnam('alloy'))
         else:
             policy = load()
-            supervise(
+            observe(
                 local='observer' in policy, authentication=policy.get('authentication', 'basic')
             )
-    except (OSError, KeyError, TypeError, ValueError, subprocess.SubprocessError) as error:
+    except (OSError, KeyError, TypeError, ValueError) as error:
         print(
             'logs-runtime: ' + type(error).__name__ + '; delivery remains closed',
             file=os.sys.stderr,

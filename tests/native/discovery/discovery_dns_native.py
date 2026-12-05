@@ -21,10 +21,11 @@ from typing import NamedTuple
 sys.path.insert(0, str(ROOT := Path(__file__).resolve().parents[3]))
 from lanrith.compiler import render as config
 from lanrith.runtime.network import service_runtime
-from tests.native.dns.dns_migration_native import install, install_dns_commands
+from tests.native.dns.dns_migration_native import install
 from tests.native.dns.unbound_native import network, run, upstream, write
 from tests.support.checks import check_fixture
 from tests.support.dns.authoritative import declaration
+from tests.support.network.service_plane import stage_network_commands
 
 MAX_CACHED_QUERY_SECONDS = 2
 MIN_DNS_ANSWER_FIELDS = 4
@@ -234,13 +235,13 @@ def prepare(
         '/etc/unbound/unbound.conf.d/98-fixture.conf',
         'server:\n  domain-insecure: "public.example.net."\n',
     )
-    install_dns_commands(Path('/usr/lib/lanrith/lanrith'))
     _configure_discovery_network(profile)
     if hooks.install_profile:
         hooks.install_profile(platform, files)
     run('sysctl', '-qw', 'net.ipv4.ip_forward=1', 'net.ipv6.conf.all.forwarding=1')
     run('nft', '-f', '/etc/nftables.conf')
     plane = json.loads(files['usr/share/lanrith/service-plane.json'])
+    stage_network_commands(plane)
     service_runtime.start(plane)
     # The fixture creates its own interfaces and loads both generated firewalls before starting
     # services.

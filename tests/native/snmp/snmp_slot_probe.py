@@ -115,19 +115,12 @@ def qualify(sequence: int, interface: str) -> dict:
         and policy['username'] == profile(sequence)['username']
     ):
         raise AssertionError
-    for unit in ('snmpd.service', 'lanrith-credential-snmp-user.service'):
-        subprocess.run(['/usr/bin/systemctl', 'is-active', '--quiet', unit], check=True, timeout=10)
-    inactive = 10 if sequence == INITIAL_SEQUENCE else 9
-    attempt = subprocess.run(
-        ['/usr/lib/lanrith/snmp-runtime', 'apply'],
-        check=False,
-        input=json.dumps(profile(inactive)),
-        capture_output=True,
-        text=True,
-        timeout=10,
+    subprocess.run(
+        ['/usr/bin/systemctl', 'is-active', '--quiet', 'snmpd.service'], check=True, timeout=10
     )
-    if not (attempt.returncode and 'only through a new image' in attempt.stderr):
+    if Path('/usr/lib/lanrith/snmp-runtime').exists():
         raise AssertionError
+    inactive = 10 if sequence == INITIAL_SEQUENCE else 9
     get(policy['server'], inactive, interface, client=SnmpClient(expected='denied'))
     counter = get(policy['server'], sequence, interface)
     # The manager's read-only MIB excludes the SNMP-FRAMEWORK-MIB. Extract

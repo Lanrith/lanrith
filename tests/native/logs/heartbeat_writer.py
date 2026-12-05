@@ -21,7 +21,7 @@ def writer_access() -> None:
         if not (Path(name).read_bytes() and not os.access(name, os.W_OK)):
             raise AssertionError
     try:
-        Path('/run/lanrith-logs/password').read_bytes()
+        Path('/usr/lib/lanrith/credentials/native/alloy-password').read_bytes()
     except PermissionError:
         pass
     else:

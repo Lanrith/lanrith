@@ -16,10 +16,9 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
 from lanrith.contracts.release import image_contract, release
-from lanrith.runtime.factory import factory
-from lanrith.runtime.recovery import enrollment_records
 from lanrith.runtime.update import image_operation, slot_state, staging, state_contract, update
 from lanrith.runtime.update import operations as runtime
+from tests.support.legacy import factory, legacy_slots
 
 
 class Slots(unittest.TestCase):
@@ -40,7 +39,7 @@ class Slots(unittest.TestCase):
             'configuration_sha256': 'f' * 64,
             'uki_name': 'router_10.efi',
             'operator': 'operator',
-            'layout': 'ab-verity-v1',
+            'layout': 'ab-verity-v3',
             'certificate': '/fixture.crt',
             'boot': {'tpm': 'required'},
             'state_directory': str(self.directory / 'state'),
@@ -273,7 +272,7 @@ class Slots(unittest.TestCase):
         self.assertEqual(path.read_bytes(), previous)
         self.assertTrue((self.directory / '.state-contract.json.pending').exists())
         with (
-            patch.object(enrollment_records, 'sync_directory', side_effect=OSError('after rename')),
+            patch.object(slot_state, 'sync_directory', side_effect=OSError('after rename')),
             self.assertRaises(OSError),
         ):
             state_contract.remember(installed)
@@ -304,14 +303,14 @@ class Slots(unittest.TestCase):
             health.write_bytes(release.canonical({**json.loads(old), **changed}))
 
             with self.assertRaises(release.ReleaseError):
-                slot_state.read_health(self.policy, max_age_seconds=1)
+                legacy_slots.read_health(self.policy, max_age_seconds=1)
             health.write_bytes(old)
-        latest = slot_state.read_health(self.policy, max_age_seconds=5)
+        latest = legacy_slots.read_health(self.policy, max_age_seconds=5)
         earlier = factory.slot_report(self.policy, self.rows, self.active)
         earlier['standby'] = {'available': True, 'short': [], 'busy': [], 'ambiguous': []}
-        slot_state.write_health(self.policy, earlier, latest['checked_monotonic_ns'] - 1)
+        legacy_slots.write_health(self.policy, earlier, latest['checked_monotonic_ns'] - 1)
 
-        self.assertEqual(slot_state.read_health(self.policy, max_age_seconds=5), latest)
+        self.assertEqual(legacy_slots.read_health(self.policy, max_age_seconds=5), latest)
 
     def _check_legacy_markers(self, path: Path) -> dict:
         for old in (
@@ -321,11 +320,11 @@ class Slots(unittest.TestCase):
         ):
             path.write_bytes(old)
             if old.startswith(b'{"disk"'):
-                self.assertEqual(slot_state.marker(path)['schema'], 1)
+                self.assertEqual(legacy_slots.marker(path)['schema'], 1)
             factory.initialize(self.policy)
             valid = {'schema': 2, 'disk_uuid': self.uuid(0), 'state_partuuid': self.uuid(7)}
 
-            self.assertEqual(slot_state.marker(path), valid)
+            self.assertEqual(legacy_slots.marker(path), valid)
             self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
         return valid
 
@@ -333,7 +332,7 @@ class Slots(unittest.TestCase):
         health.unlink()
         warning = io.StringIO()
         with (
-            patch.object(slot_state, 'write_health', side_effect=OSError('fixture')),
+            patch.object(legacy_slots, 'write_health', side_effect=OSError('fixture')),
             redirect_stderr(warning),
         ):
             self.assertEqual(factory.initialize(self.policy), (self.state['device'], []))
@@ -378,15 +377,15 @@ class Slots(unittest.TestCase):
             )
             checks.enter_context(patch.object(factory, 'geometry', return_value=self.rows))
             checks.enter_context(patch.object(factory, 'command', command))
-            checks.enter_context(patch.object(slot_state, 'HEALTH', health))
+            checks.enter_context(patch.object(legacy_slots, 'HEALTH', health))
             tokens = checks.enter_context(patch.object(factory, 'state_tokens', return_value=[]))
             observation = checks.enter_context(
-                patch('lanrith.runtime.boot.early_unlock.observation')
+                patch('tests.support.legacy.early_unlock.observation')
             )
             path.write_bytes(b'{"schema":')
             path.chmod(0o600)
 
-            self.assertIsNone(slot_state.marker(path))
+            self.assertIsNone(legacy_slots.marker(path))
             observation.side_effect = release.ReleaseError('missing PCR observation')
 
             with self.assertRaises(release.ReleaseError):
@@ -401,7 +400,7 @@ class Slots(unittest.TestCase):
 
             self.assertEqual(path.stat().st_ino, inode)
             self.assertEqual(
-                slot_state.read_health(self.policy, max_age_seconds=5)['standby']['busy'],
+                legacy_slots.read_health(self.policy, max_age_seconds=5)['standby']['busy'],
                 ['verity-sig'],
             )
             self.assertEqual(tokens.call_count, 5)

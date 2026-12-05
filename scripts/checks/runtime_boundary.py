@@ -12,7 +12,7 @@ from lanrith.build.runtime_files import steady_files
 
 def check(root: Path) -> None:
     """Verify that the staged image contains only the admitted runtime file set."""
-    verify_runtime(root, steady_files())
+    verify_runtime(root, steady_files(root))
 
 
 def main() -> None:

@@ -2,6 +2,97 @@ groups:
   - name: lanrith-router
     interval: 15s
     rules:
+      - record: lanrith_router_unit_active
+        expr: |
+          max without (name, type, state) (
+            label_replace(node_systemd_unit_state{state="active"}, "unit", "$1", "name", "(.*)")
+            and on (job, instance, unit) lanrith_router_expected_unit
+          )
+          or (0 * lanrith_router_expected_unit and on (job, instance) (node_scrape_collector_success{collector="systemd"} == 1))
+      - record: lanrith_router_mount_read_only
+        expr: |
+          max by (job, instance) (node_filesystem_readonly{mountpoint="/",device_error=""})
+          and on (job, instance) (count by (job, instance) (node_filesystem_readonly{mountpoint="/",device_error=""}) == 1)
+          and on (job, instance) (node_scrape_collector_success{collector="filesystem"} == 1)
+          and on (job, instance) (up == 1)
+      - record: lanrith_router_var_mounted_rw
+        expr: |
+          (1 - max by (job, instance) (node_filesystem_readonly{mountpoint="/var",device_error=""}))
+          and on (job, instance) (count by (job, instance) (node_filesystem_readonly{mountpoint="/var",device_error=""}) == 1)
+          and on (job, instance) (node_scrape_collector_success{collector="filesystem"} == 1)
+          and on (job, instance) (up == 1)
+      - record: lanrith_router_interface_carrier_up
+        expr: |
+          (
+            max without (device) (
+              label_replace(node_network_carrier, "interface", "$1", "device", "(.+)")
+              and on (job, instance, interface) lanrith_router_expected_interface
+            )
+            or on (job, instance, interface) (lanrith_router_interface_present == 0)
+          )
+          and on (job, instance) (node_scrape_collector_success{collector="netclass"} == 1)
+          and on (job, instance) (up == 1)
+      - record: lanrith_router_interface_operational_up
+        expr: |
+          (
+            max without (device) (
+              label_replace(node_network_up, "interface", "$1", "device", "(.+)")
+              and on (job, instance, interface) lanrith_router_expected_interface
+            )
+            or on (job, instance, interface) (lanrith_router_interface_present == 0)
+          )
+          and on (job, instance) (node_scrape_collector_success{collector="netclass"} == 1)
+          and on (job, instance) (up == 1)
+      - record: lanrith_router_var_free_bytes
+        expr: max without (device, fstype, mountpoint, device_error) (node_filesystem_avail_bytes{mountpoint="/var"})
+      - record: lanrith_router_interface_receive_bytes_total
+        expr: |
+          max without (device) (
+            label_replace(node_network_receive_bytes_total, "interface", "$1", "device", "(.*)")
+            and on (job, instance, interface) lanrith_router_expected_interface
+          )
+      - record: lanrith_router_interface_receive_packets_total
+        expr: |
+          max without (device) (
+            label_replace(node_network_receive_packets_total, "interface", "$1", "device", "(.*)")
+            and on (job, instance, interface) lanrith_router_expected_interface
+          )
+      - record: lanrith_router_interface_receive_errors_total
+        expr: |
+          max without (device) (
+            label_replace(node_network_receive_errs_total, "interface", "$1", "device", "(.*)")
+            and on (job, instance, interface) lanrith_router_expected_interface
+          )
+      - record: lanrith_router_interface_receive_drops_total
+        expr: |
+          max without (device) (
+            label_replace(node_network_receive_drop_total, "interface", "$1", "device", "(.*)")
+            and on (job, instance, interface) lanrith_router_expected_interface
+          )
+      - record: lanrith_router_interface_transmit_bytes_total
+        expr: |
+          max without (device) (
+            label_replace(node_network_transmit_bytes_total, "interface", "$1", "device", "(.*)")
+            and on (job, instance, interface) lanrith_router_expected_interface
+          )
+      - record: lanrith_router_interface_transmit_packets_total
+        expr: |
+          max without (device) (
+            label_replace(node_network_transmit_packets_total, "interface", "$1", "device", "(.*)")
+            and on (job, instance, interface) lanrith_router_expected_interface
+          )
+      - record: lanrith_router_interface_transmit_errors_total
+        expr: |
+          max without (device) (
+            label_replace(node_network_transmit_errs_total, "interface", "$1", "device", "(.*)")
+            and on (job, instance, interface) lanrith_router_expected_interface
+          )
+      - record: lanrith_router_interface_transmit_drops_total
+        expr: |
+          max without (device) (
+            label_replace(node_network_transmit_drop_total, "interface", "$1", "device", "(.*)")
+            and on (job, instance, interface) lanrith_router_expected_interface
+          )
       - record: lanrith:collection_observed
         expr: |
           (lanrith_router_metrics_collection_timestamp_seconds >= on (job, instance) node_boot_time_seconds)
@@ -21,7 +112,9 @@ groups:
             ((lanrith_router_metrics_collection_success == 1) or on (job, instance) lanrith_router_metrics_query_success)
       - record: lanrith:directory_tls_observed
         expr: |
-          lanrith_router_directory_tls_verified
+          (lanrith_router_directory_tls_endpoints_verified == bool on (job, instance)
+            (lanrith_router_directory_tls_endpoints_total >= 1))
+          and on (job, instance) (lanrith_router_directory_tls_endpoints_total <= 8)
           and on (job, instance) lanrith:directory_collection_observed
           and on (job, instance) (lanrith_router_metrics_query_success{collector="directory"} == 1)
           and on (job, instance) (lanrith_router_directory_tls_observation_timestamp_seconds >= on (job, instance) node_boot_time_seconds)
@@ -55,15 +148,40 @@ groups:
         expr: lanrith:directory_collection_observed unless on (job, instance) lanrith:directory_trust_not_after_seconds
       - alert: LanrithDirectoryTrustExpiring
         expr: lanrith:directory_trust_not_after_seconds < time() + 180 * 86400
+      - record: lanrith_router_chrony_observation_timestamp_seconds
+        expr: timestamp(chrony_up == 1)
+      - record: lanrith_router_metrics_query_success
+        labels: {collector: chrony}
+        expr: chrony_up
+      - record: lanrith_router_chrony_synchronised
+        expr: |
+          (
+            max without (leap_status) (chrony_tracking_leap_status{leap_status=~"normal|insert second|delete second"})
+            * (chrony_tracking_stratum >= bool 1) * (chrony_tracking_stratum < bool 16)
+            * on (job, instance) max by (job, instance) (
+              chrony_tracking_info{tracking_refid!~"00000000|7[Ff]7[Ff]0101",tracking_refid!=""}
+              or (chrony_tracking_info * 0)
+            )
+          )
+          and on (job, instance) (chrony_up == 1)
+          and on (job, instance) (timestamp(chrony_up) >= time() - 90)
+          and on (job, instance) (timestamp(chrony_up) >= on (job, instance) node_boot_time_seconds)
+      - record: lanrith_router_chrony_reference_timestamp_seconds
+        expr: chrony_tracking_reference_timestamp_seconds and (lanrith_router_chrony_synchronised == 1)
+      - record: lanrith_router_chrony_clock_error_bound_seconds
+        expr: |
+          (abs(chrony_tracking_system_time_seconds) + chrony_tracking_root_dispersion_seconds
+            + chrony_tracking_root_delay_seconds / 2)
+          and (chrony_tracking_root_dispersion_seconds >= 0) and (lanrith_router_chrony_synchronised == 1)
       - record: lanrith:chrony_synchronised
         expr: |
           lanrith_router_chrony_synchronised
           and on (job, instance) lanrith:collection_observed
           and on (job, instance) (lanrith_expected_router{ntp="enabled"} == 1)
           and on (job, instance) (lanrith_router_metrics_query_success{collector="chrony"} == 1)
-          and on (job, instance) (lanrith_router_chrony_observation_timestamp_seconds >= on (job, instance) node_boot_time_seconds)
           and on (job, instance) (lanrith_router_chrony_observation_timestamp_seconds >= time() - 180)
           and on (job, instance) (lanrith_router_chrony_observation_timestamp_seconds <= time() + 5)
+          and on (job, instance) (lanrith_router_chrony_observation_timestamp_seconds >= on (job, instance) node_boot_time_seconds)
       - record: lanrith:chrony_state
         expr: |
           max by (job, instance) (lanrith:chrony_synchronised)

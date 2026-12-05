@@ -6,6 +6,7 @@ from copy import deepcopy
 from pathlib import Path
 from unittest.mock import patch
 
+from lanrith.build.recovery import media_policy
 from lanrith.contracts.release.release import ReleaseError
 from lanrith.runtime.recovery import recovery_backup_preflight as preflight
 
@@ -38,8 +39,8 @@ class OfflineBackupPreflightTests(unittest.TestCase):
         patches = [
             patch.object(preflight.os, 'geteuid', return_value=0),
             patch.object(Path, 'is_file', return_value=True),
-            patch.object(preflight.factory, 'secure_boot'),
-            patch.object(preflight.factory, 'verified_root', return_value=('/dev/vdc', [])),
+            patch.object(preflight.boot_device, 'secure_boot'),
+            patch.object(preflight.boot_device, 'verified_root', return_value=('/dev/vdc', [])),
             patch.object(
                 preflight.recovery_inputs, 'canonical_disk', side_effect=lambda x: self.mapping[x]
             ),
@@ -153,7 +154,7 @@ class OfflineBackupPreflightTests(unittest.TestCase):
             {'extra': 'unknown'},
         ):
             with self.subTest(changed=changed), self.assertRaises(ReleaseError):
-                preflight.policy({**self.binding, **changed})
+                media_policy.backup_binding({**self.binding, **changed})
 
     def test_readonly_preparation_is_gated_and_rejects_busy_or_aliased_disks(self) -> None:
         """Readonly preparation is gated and rejects busy or aliased disks."""

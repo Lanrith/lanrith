@@ -1,0 +1,587 @@
+{
+  "assessed_on": "2026-12-04",
+  "scope": "Software fixtures in QEMU, local loopback services and read-only inspection of existing signed build artifacts.",
+  "kernel": "6.12.118+deb13-amd64",
+  "systemd": "257.13",
+  "packages": {
+    "alloy": {
+      "version": "v1.20.1+lanrith.1",
+      "binary_sha256": "b1e78b21bccb7061feeaced5fc563f9e82da26635ae98104fbe034225a25f707"
+    },
+    "chrony_exporter": {
+      "version": "0.16.0",
+      "upstream_archive_sha256": "cfa8cf00f9b5373402d7151a135aaa1923edeb5823fc757d04729e3fcf913b96",
+      "binary_bytes": 18916788
+    },
+    "fancontrol": {
+      "debian_version": "1:3.6.2-2",
+      "deb_sha256": "dcb7414886ada8431a46d1c2f6bf687103eb3514f78f06b3f8c98c2b0c8ab2e0"
+    },
+    "ulogd2-json": {
+      "debian_version": "2.0.8-3",
+      "deb_sha256": "ead6d24977b71bbd2cf3653dc22b27edb7cd3ebb5a5e5459d0547b6bab8788ac"
+    },
+    "suricata": "8.0.8",
+    "haproxy_comparison": "3.4.9"
+  },
+  "guest_observations": {
+    "network": {
+      "both_pairs_up_after_filter": true,
+      "expected_replacement_peer_exists": false,
+      "foreign_expected_peer_with_mac_match": false,
+      "foreign_mac_unchanged_with_mac_match": true,
+      "foreign_mtu": 1370,
+      "foreign_mtu_with_mac_match": 1500,
+      "foreign_original_peer_survives": true,
+      "fresh_pair_down_before_firewall": true,
+      "mid_attachment_links_down": true,
+      "namespace_filter_active": true,
+      "no_host_peer_recreated_after_move": true,
+      "restart_mid_attachment_preserved_peer": true,
+      "restart_preserved_both_pairs": true,
+      "tun_address": "qatun            DOWN           192.0.2.1/32",
+      "tun_owner": "65534",
+      "tun_persists_after_networkd_stop": true,
+      "tun_route": "198.51.100.0/24 proto static scope link linkdown"
+    },
+    "pam": {
+      "after_cooldown": 0,
+      "rows_on_first_tty": 2,
+      "separate_tty_after_two_failures": 7,
+      "tally_files": [
+        "nobody"
+      ]
+    },
+    "kea": {
+      "actual_unexpired_in_pool": 1,
+      "kea": "2.6.3",
+      "native_matching_pool_counters": {
+        "subnet[79].pool[0].assigned-addresses": 2,
+        "subnet[79].pool[7].assigned-addresses": 0,
+        "subnet[79].pool[7].cumulative-assigned-addresses": 0
+      },
+      "native_subnet_assigned": 2,
+      "offline_control_unavailable": true,
+      "stat_names": [
+        "subnet[79].assigned-addresses",
+        "subnet[79].cumulative-assigned-addresses",
+        "subnet[79].declined-addresses",
+        "subnet[79].pool[0].assigned-addresses",
+        "subnet[79].pool[7].assigned-addresses",
+        "subnet[79].pool[7].cumulative-assigned-addresses",
+        "subnet[79].pool[7].declined-addresses",
+        "subnet[79].pool[7].reclaimed-declined-addresses",
+        "subnet[79].pool[7].reclaimed-leases",
+        "subnet[79].pool[7].total-addresses",
+        "subnet[79].reclaimed-declined-addresses",
+        "subnet[79].reclaimed-leases",
+        "subnet[79].total-addresses",
+        "subnet[79].v4-lease-reuses",
+        "subnet[79].v4-reservation-conflicts",
+        "v4-allocation-fail-subnet"
+      ]
+    },
+    "dnstap": {
+      "cut['-p']": {
+        "bytes": 248,
+        "exit": 0,
+        "includes_qname": true,
+        "transaction_field": false,
+        "txt_payload": false
+      },
+      "cut['-y']": {
+        "bytes": 624,
+        "exit": 0,
+        "includes_qname": true,
+        "transaction_field": false,
+        "txt_payload": false
+      },
+      "cut[]": {
+        "bytes": 77,
+        "exit": 0,
+        "includes_qname": true,
+        "transaction_field": false,
+        "txt_payload": false
+      },
+      "normal['-p']": {
+        "bytes": 560,
+        "exit": 0,
+        "includes_qname": true,
+        "transaction_field": false,
+        "txt_payload": false
+      },
+      "normal['-y']": {
+        "bytes": 1413,
+        "exit": 0,
+        "includes_qname": true,
+        "transaction_field": false,
+        "txt_payload": false
+      },
+      "normal[]": {
+        "bytes": 154,
+        "exit": 0,
+        "includes_qname": true,
+        "transaction_field": false,
+        "txt_payload": false
+      },
+      "txt['-p']": {
+        "bytes": 327,
+        "exit": 0,
+        "includes_qname": true,
+        "transaction_field": false,
+        "txt_payload": true
+      },
+      "txt['-y']": {
+        "bytes": 811,
+        "exit": 0,
+        "includes_qname": true,
+        "transaction_field": false,
+        "txt_payload": true
+      },
+      "txt[]": {
+        "bytes": 79,
+        "exit": 0,
+        "includes_qname": true,
+        "transaction_field": false,
+        "txt_payload": false
+      }
+    },
+    "nflog": {
+      "has_kernel_sequence": true,
+      "has_uid": true,
+      "keys": [
+        "dest_ip",
+        "dest_port",
+        "dvc",
+        "ip.csum",
+        "ip.fragoff",
+        "ip.id",
+        "ip.ihl",
+        "ip.protocol",
+        "ip.tos",
+        "ip.totlen",
+        "ip.ttl",
+        "oob.family",
+        "oob.gid",
+        "oob.hook",
+        "oob.ifindex_out",
+        "oob.in",
+        "oob.mark",
+        "oob.out",
+        "oob.prefix",
+        "oob.protocol",
+        "oob.seq.local",
+        "oob.time.sec",
+        "oob.time.usec",
+        "oob.uid",
+        "raw.label",
+        "raw.pktcount",
+        "raw.pktlen",
+        "src_ip",
+        "src_port",
+        "timestamp",
+        "udp.csum",
+        "udp.len"
+      ],
+      "raw_payload": false
+    },
+    "bind-migration": {
+      "acknowledged_update_replayed": true,
+      "conflicting_previous_refused": true,
+      "real_journal": true,
+      "unrelated_dynamic_record_survived": true
+    },
+    "pci": {
+      "interrupted_after_unbind_has_no_driver": true,
+      "isolated_group_members": 1,
+      "original": "virtio-pci",
+      "reprobe": "vfio-pci",
+      "restored": "virtio-pci"
+    },
+    "serial-idle": {
+      "TMOUT_seconds": 1,
+      "foreground_command_running_after_idle_deadline": true
+    },
+    "vpp": {
+      "diagnostic": "host-qavpp",
+      "namespace_peer_survives": true,
+      "new_vpp_attachment": true,
+      "up": true,
+      "vpp_detached": true
+    },
+    "chrony": {
+      "bound_inside_chronyc_bracket": true,
+      "chrony_up": "1",
+      "chronyc_after_error_seconds": 0.00013823699999999998,
+      "chronyc_after_reference_time": 1796378741.996147,
+      "chronyc_error_seconds": 0.00013238600000000002,
+      "chronyc_operands": [
+        -3.8224e-05,
+        0.000119882,
+        3.4221e-05
+      ],
+      "chronyc_reference": "7F000001",
+      "chronyc_reference_time": 1796378741.996147,
+      "eligible_network_reference": true,
+      "error_within_5ms": true,
+      "exporter_error_seconds": 0.00013745974138146266,
+      "exporter_operands": [
+        -3.743269189726561e-05,
+        0.00011988200276391581,
+        4.008604810223915e-05
+      ],
+      "exporter_reference_time": 1796378741.996147,
+      "namespace_only": true,
+      "offline_tracking_series": 0,
+      "offline_up": "0",
+      "private_socket_directory": "0700",
+      "reference_time_from_chronyc": true,
+      "same_service_account": true,
+      "tracking": [
+        "chrony_tracking_frequency_ppms",
+        "chrony_tracking_info",
+        "chrony_tracking_last_offset_seconds",
+        "chrony_tracking_leap_status",
+        "chrony_tracking_reference_timestamp_seconds",
+        "chrony_tracking_remote_reference",
+        "chrony_tracking_residual_frequency_ppms",
+        "chrony_tracking_rms_offset_seconds",
+        "chrony_tracking_root_delay_seconds",
+        "chrony_tracking_root_dispersion_seconds",
+        "chrony_tracking_skew_ppms",
+        "chrony_tracking_stratum",
+        "chrony_tracking_system_time_seconds",
+        "chrony_tracking_update_interval_seconds"
+      ],
+      "tracking_identity": [
+        "chrony_tracking_info{tracking_address=\"127.0.0.1\",tracking_name=\"localhost\",tracking_refid=\"7F000001\"} 1",
+        "chrony_tracking_remote_reference 1"
+      ]
+    },
+    "fancontrol": {
+      "config_check_accepts_absent_hardware": true,
+      "missing_required_fields_exit": 1,
+      "native_config_shape_exit": 0
+    }
+  },
+  "directory_tls": {
+    "fixture_leaf_and_ca_expiry_seconds": [
+      1796637613,
+      1796464813
+    ],
+    "blackbox": [
+      {
+        "module": "ldap",
+        "peer": "ldap",
+        "http_status": 200,
+        "seconds": 0.01,
+        "metrics": {
+          "probe_ssl_earliest_cert_expiry": 1796464813.0,
+          "probe_ssl_last_chain_expiry_timestamp_seconds": 1796464813.0,
+          "probe_success": 1.0
+        }
+      },
+      {
+        "module": "ldap",
+        "peer": "ldap-name",
+        "http_status": 200,
+        "seconds": 0.01,
+        "metrics": {
+          "probe_ssl_earliest_cert_expiry": 1796464813.0,
+          "probe_ssl_last_chain_expiry_timestamp_seconds": 1796464813.0,
+          "probe_success": 1.0
+        }
+      },
+      {
+        "module": "ldap",
+        "peer": "refusal",
+        "http_status": 200,
+        "seconds": 0.01,
+        "metrics": {
+          "probe_success": 0.0
+        }
+      },
+      {
+        "module": "ldap",
+        "peer": "refusal-tls",
+        "http_status": 200,
+        "seconds": 0.01,
+        "metrics": {
+          "probe_ssl_earliest_cert_expiry": 1796464813.0,
+          "probe_ssl_last_chain_expiry_timestamp_seconds": 1796464813.0,
+          "probe_success": 1.0
+        }
+      },
+      {
+        "module": "ldap",
+        "peer": "strict",
+        "http_status": 200,
+        "seconds": 0.0,
+        "metrics": {
+          "probe_success": 0.0
+        }
+      },
+      {
+        "module": "tls",
+        "peer": "timeout",
+        "http_status": 200,
+        "seconds": 2.0,
+        "metrics": {
+          "probe_success": 0.0
+        }
+      },
+      {
+        "module": "tls",
+        "peer": "v4",
+        "http_status": 200,
+        "seconds": 0.01,
+        "metrics": {
+          "probe_ssl_earliest_cert_expiry": 1796464813.0,
+          "probe_ssl_last_chain_expiry_timestamp_seconds": 1796464813.0,
+          "probe_success": 1.0
+        }
+      },
+      {
+        "module": "tls",
+        "peer": "v6",
+        "http_status": 200,
+        "seconds": 0.01,
+        "metrics": {
+          "probe_ssl_earliest_cert_expiry": 1796464813.0,
+          "probe_ssl_last_chain_expiry_timestamp_seconds": 1796464813.0,
+          "probe_success": 1.0
+        }
+      },
+      {
+        "module": "wrong",
+        "peer": "v4",
+        "http_status": 200,
+        "seconds": 0.01,
+        "metrics": {
+          "probe_success": 0.0
+        }
+      }
+    ],
+    "openssl_showcerts": [
+      {
+        "peer": "strict",
+        "expected_name": "directory.test",
+        "exit": 0,
+        "expected_leaf_returned": true
+      },
+      {
+        "peer": "ldap-name",
+        "expected_name": "directory.test",
+        "exit": 0,
+        "expected_leaf_returned": true
+      },
+      {
+        "peer": "refusal",
+        "expected_name": "directory.test",
+        "exit": 1,
+        "expected_leaf_returned": false
+      },
+      {
+        "peer": "refusal-tls",
+        "expected_name": "directory.test",
+        "exit": 1,
+        "expected_leaf_returned": false
+      },
+      {
+        "peer": "strict",
+        "expected_name": "wrong.test",
+        "exit": 1,
+        "expected_leaf_returned": false
+      },
+      {
+        "peer": "v4",
+        "expected_name": "directory.test",
+        "exit": 0,
+        "expected_leaf_returned": true
+      },
+      {
+        "peer": "v6",
+        "expected_name": "directory.test",
+        "exit": 0,
+        "expected_leaf_returned": true
+      },
+      {
+        "peer": "timeout",
+        "expected_name": "directory.test",
+        "timeout": true
+      }
+    ],
+    "blackbox_ldap_request_extra_hex": "0a"
+  },
+  "alloy": {
+    "submitted_local_log_records": 16000,
+    "direct_observed_run": {
+      "writer_files": [
+        {
+          "bytes": 1048383,
+          "mode": "0o644"
+        },
+        {
+          "bytes": 1048383,
+          "mode": "0o644"
+        },
+        {
+          "bytes": 887778,
+          "mode": "0o644"
+        }
+      ],
+      "excluded_marker_persisted": false,
+      "bytes_after_tmpfiles": 3044916
+    },
+    "default_directory_acl_run": {
+      "writer_files": [
+        {
+          "bytes": 1048383,
+          "mode": "0o644"
+        },
+        {
+          "bytes": 1048383,
+          "mode": "0o644"
+        },
+        {
+          "bytes": 883521,
+          "mode": "0o644"
+        }
+      ],
+      "excluded_marker_persisted": false,
+      "bytes_after_tmpfiles": 3044916
+    },
+    "ready_status_first_graph": 200,
+    "current_graph_predicate_at_initial_readiness": false,
+    "healthy_components_observed_graph": 11,
+    "idle_log_exporter_queue_capacity_bytes": 67108864,
+    "idle_log_exporter_queue_size_bytes": 0,
+    "local_host_series": {
+      "node_filesystem_readonly": {
+        "count": 14,
+        "labels": [
+          "device",
+          "fstype",
+          "mountpoint"
+        ]
+      },
+      "node_network_up": {
+        "count": 2,
+        "labels": [
+          "device"
+        ]
+      },
+      "node_network_carrier": {
+        "count": 2,
+        "labels": [
+          "device"
+        ]
+      },
+      "node_timex_sync_status": {
+        "count": 1,
+        "labels": []
+      },
+      "node_timex_maxerror_seconds": {
+        "count": 1,
+        "labels": []
+      },
+      "node_network_receive_bytes_total": {
+        "count": 1,
+        "labels": [
+          "device"
+        ]
+      },
+      "node_ntp_reference_timestamp_seconds": {
+        "count": 0,
+        "labels": []
+      }
+    },
+    "rejected_components_or_inputs": [
+      "chrony",
+      "dnstap",
+      "nflog",
+      "suricata",
+      "unixgram"
+    ],
+    "projection_result": "IDS_PROJECTED True FIREWALL_PROJECTED True EXCLUDED_MARKER_PRESENT False EXCLUDED_UID_PRESENT False"
+  },
+  "suricata_eve": {
+    "event_fields": [
+      "alert",
+      "app_proto",
+      "dest_ip",
+      "dest_port",
+      "direction",
+      "event_type",
+      "flow_id",
+      "ip_v",
+      "pcap_cnt",
+      "pkt_src",
+      "proto",
+      "src_ip",
+      "src_port",
+      "timestamp"
+    ],
+    "alert_fields": [
+      "action",
+      "category",
+      "gid",
+      "rev",
+      "severity",
+      "signature",
+      "signature_id"
+    ]
+  },
+  "signed_minimal_root_inspection": {
+    "/usr/bin": {
+      "listed_entries": 673,
+      "haproxy_present": false,
+      "fancontrol_present": false
+    },
+    "/usr/sbin": {
+      "listed_entries": 191,
+      "haproxy_present": false,
+      "fancontrol_present": false
+    },
+    "/usr/lib/systemd/system": {
+      "listed_entries": 325,
+      "haproxy_present": false,
+      "fancontrol_present": false
+    }
+  },
+  "haproxy_comparison": "HAProxy 3.4.9: 15s client/server timeouts allowed an 18s active scrape; chunked upstream reached HTTP/1.0 client without Content-Length",
+  "uki": {
+    "sha256_of_tested_uki": "3950b87b0a446018daa64ac32408bcd823a009cd99e4fd625466136b64fb37a5",
+    "original_unchanged": true,
+    "extraction": "GNU objcopy",
+    "sections": [
+      "linux",
+      "osrel",
+      "cmdline",
+      "initrd",
+      "uname",
+      "sbat",
+      "pcrpkey"
+    ],
+    "phase": "enter-initrd",
+    "pcr11_sha256": "3112d9c6d157f7d8afe2bd520da38b38f16df63ce5d6a629d79acdefacfd3efd",
+    "policy_digest_matches_embedded_entry": true,
+    "section_bytes_match_lanrith": true
+  },
+  "physical_board_tested": false,
+  "test_suites": {
+    "make check-python": {
+      "run": 1554,
+      "skipped": 49,
+      "result": "OK"
+    },
+    "factory console unit tests": {
+      "run": 11,
+      "result": "OK"
+    },
+    "restore transaction unit tests": {
+      "run": 10,
+      "result": "OK"
+    }
+  }
+}

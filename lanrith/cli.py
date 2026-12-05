@@ -12,12 +12,11 @@ from pathlib import Path
 
 from lanrith.build import assembly as build
 from lanrith.build.qualification import admission
-from lanrith.build.recovery import recovery_build
+from lanrith.build.recovery import media_policy, recovery_build
 from lanrith.build.release import trust
 from lanrith.build.release.signing import SIGNING_TMPFS, sign
 from lanrith.compiler import render as config
 from lanrith.contracts.release import release
-from lanrith.runtime.recovery import recovery_console
 
 
 def _binding(path: Path | None) -> dict | None:
@@ -340,9 +339,7 @@ def _build_image(
     _verify_build_inputs(args)
     configuration = config.load(args.configuration)
     if args.command == 'build-recovery':
-        recovery_console.require_build_terminal(
-            configuration['hardware']['boot']['recovery_console']
-        )
+        media_policy.require_build_terminal(configuration['hardware']['boot']['recovery_console'])
     integrations = _integrations(args)
 
     with ExitStack() as resources:

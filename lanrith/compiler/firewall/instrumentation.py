@@ -14,7 +14,7 @@ def instrument(text: str) -> tuple:
     Build/admission and collector integration remain separate work.
     """
     require(isinstance(text, str) and 0 < len(text) <= 8 * 1024 * 1024)
-    require(text.startswith('#!/usr/sbin/nft -f\nflush ruleset\ntable inet lanrith {\n'))
+    require(text.startswith('#!/usr/sbin/nft -f\ntable inet lanrith {\n'))
     require(
         text.count('table inet lanrith {') == 1
         and 'log prefix "LN_D1_' not in text

@@ -158,40 +158,6 @@ def publish_bound_source(
         os.close(parent)
 
 
-def create(
-    directory: Path, source: Path, secret: bytearray, *, image_id: str, volume_uuid: str
-) -> str:
-    """Publish one synthetic regular-file backup and return its generated name."""
-    release.require(
-        isinstance(source, Path) and source.is_absolute() and source.resolve() == source,
-        'Backup source is not canonical.',
-    )
-    source_fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
-    try:
-        before = regular(source_fd)
-        value = {
-            'schema': 1,
-            'image_id': image_id,
-            'volume_uuid': volume_uuid,
-            'size': before.st_size,
-            'salt': secrets.token_hex(32),
-        }
-
-        def revalidate() -> None:
-            release.require(
-                fingerprint(regular(source_fd)) == fingerprint(before)
-                and source.resolve() == source
-                and fingerprint(source.stat()) == fingerprint(before),
-                'Backup source changed during copy.',
-            )
-
-        return publish_bound_source(
-            directory, source_fd, secret, value, PublicationChecks(revalidate=revalidate)
-        )
-    finally:
-        os.close(source_fd)
-
-
 def _backup_members(directory_fd: int) -> set[str]:
     with os.scandir(directory_fd) as entries:
         return {entry.name for entry in entries}

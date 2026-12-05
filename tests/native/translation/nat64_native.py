@@ -30,7 +30,7 @@ from lanrith.runtime.translation import translation_runtime
 from tests.native.firewall.packets import RAW, SERVER, ProbeTraffic, ipv6_ready, ns, probe, run
 from tests.support.checks import check_fixture
 from tests.support.network.intent import minimal
-from tests.support.translation import nat64_runtime
+from tests.support.translation import nat64_runtime, routes
 
 LEGACY_NOBODY_UID = 65_534
 MAX_OBSERVATION_AGE_SECONDS = 4
@@ -289,13 +289,13 @@ def _start_reference_services(
     manifests: list, processes: list, root: Path, streams: list, other: list
 ) -> None:
     for manifest in manifests:
-        translation_runtime.configure(manifest, 'start')
-        translation_runtime.status(manifest)
+        routes.start_packet_fixture(manifest)
+        routes.status(manifest)
         stream = (root / (manifest['interface'] + '.log')).open('w+')
         streams.append(stream)
         processes.append(start_reference_service(manifest['interface'], stream))
     for manifest in other:
-        translation_runtime.configure(manifest, 'start')
+        routes.start_packet_fixture(manifest)
         account = pwd.getpwnam('lanrith-nat46')
         stream = (root / 'nat46.log').open('w+')
         streams.append(stream)

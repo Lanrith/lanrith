@@ -33,6 +33,7 @@ from lanrith.compiler.policy import policy_agent
 from lanrith.contracts.release.release import canonical, require
 from lanrith.runtime.policy import policy_runtime
 from tests.support.extensions.extension_observations import OBSERVER, settings
+from tests.support.policy import profile_fixture
 
 if TYPE_CHECKING:
     from typing import Unpack
@@ -64,6 +65,7 @@ PROPOSAL = '/run/router-policy-ipc/requests.sock'
 STATUS = '/run/router-policy-ipc/status.sock'
 SOURCE_FILES = (
     'lanrith/compiler/policy/policy_agent.py',
+    'lanrith/runtime/records.py',
     'lanrith/runtime/policy/policy_runtime.py',
     'lanrith/compiler/extensions/extension_observations.py',
     'lanrith/build/extension_observations.py',
@@ -499,7 +501,7 @@ def _compile_observer_profile(contract: dict, value: dict) -> dict:
 
 
 def _install_observer_units(contract: dict, metadata: dict, files: dict, units: Path) -> None:
-    policy_runtime.publish_runtime(contract, metadata, 'c' * 64)
+    profile_fixture.publish_runtime(contract, metadata, 'c' * 64)
     policy_runtime.empty_bindings()
     run(
         '/usr/bin/router-policy-helper',
@@ -513,6 +515,7 @@ def _install_observer_units(contract: dict, metadata: dict, files: dict, units: 
     for module in (
         '__init__.py',
         'contracts/release/release.py',
+        'runtime/records.py',
         'runtime/policy/policy_runtime.py',
     ):
         (library / module).parent.mkdir(parents=True, exist_ok=True)
@@ -523,6 +526,8 @@ def _install_observer_units(contract: dict, metadata: dict, files: dict, units: 
         'from lanrith.runtime.policy.policy_runtime import main\nsys.exit(main())\n'
     )
     wrapper.chmod(0o755)
+    optional = 'lanrith-policy-helper-observations.socket'
+    (units / optional).write_text(files['usr/lib/systemd/system/' + optional])
     (units / HELPER).write_text(files['usr/lib/systemd/system/' + HELPER])
     for name in SOCKETS:
         shutil.copyfile(ROOT / 'mkosi/base/mkosi.extra/usr/lib/systemd/system' / name, units / name)
@@ -562,6 +567,7 @@ def _report_startup_timeout(component: dict, output: Path) -> None:
         'source_sha256': {
             name: digest(ROOT / name)
             for name in (
+                'lanrith/runtime/records.py',
                 'lanrith/runtime/policy/policy_runtime.py',
                 'lanrith/compiler/policy/policy_agent.py',
                 'tests/unit/compiler/policy/test_policy_agent.py',

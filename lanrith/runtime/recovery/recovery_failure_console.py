@@ -10,14 +10,11 @@ import re
 import stat
 import subprocess
 import sys
-import time
 from collections.abc import Callable
 from pathlib import Path
 
 from lanrith.contracts.release import release
-from lanrith.runtime.factory import factory
-from lanrith.runtime.factory.factory import automatic_fallback
-from lanrith.runtime.recovery import recovery_console, recovery_select
+from lanrith.runtime.recovery import console_auth
 
 MAX_MENU_COMMAND_BYTES = 32
 GUIDANCE = (
@@ -30,24 +27,56 @@ POLICY = Path('/usr/share/lanrith/failure-console.json')
 CREDENTIAL = Path('/usr/share/lanrith/failure-console.hash')
 
 
-def wait_for_reboot() -> None:
-    """Do not admit a competing selection after a successful reboot request."""
-    while True:
-        time.sleep(60)
-
-
-def policy(value: dict) -> dict:
-    """Read and validate the installed failure console policy."""
-    release.require(
-        isinstance(value, dict)
-        and set(value) == {'schema', 'tty'}
-        and type(value['schema']) is int
-        and value['schema'] == 1
-        and isinstance(value['tty'], str)
-        and recovery_console.TERMINAL.fullmatch(value['tty']),
-        'Invalid failure console policy.',
+def predecessor() -> dict:
+    """Recheck the signed candidate, accepted selector, ESP and predecessor UKI."""
+    subprocess.run(
+        ['/usr/bin/systemctl', 'start', 'lanrith-bound-predecessor.service'],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        check=True,
+        timeout=60,
     )
-    return value
+    identity = json.loads(
+        console_auth.protected_file(
+            Path('/usr/share/lanrith/initrd-failure.json'), 65536, private=False
+        )
+    )
+    return identity['fallback_binding']['release']
+
+
+def unavailable_reason() -> str | None:
+    """Offer reboot only while the signed predecessor is available."""
+    try:
+        predecessor()
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError, release.ReleaseError):
+        return 'No verified accepted predecessor is available.'
+    return None
+
+
+def select_bound(confirm: Callable[[int, str], str | None]) -> dict:
+    """Confirm returning to the already accepted persistent boot entry."""
+    bound = predecessor()
+    sequence = bound['sequence']
+    release.require(
+        confirm(sequence, bound['uki_sha256']) == str(sequence),
+        'Fallback selection was not confirmed.',
+    )
+    return {
+        'sequence': sequence,
+        'digest': bound['uki_sha256'],
+        'default_changed': False,
+        'automatic_reboot': False,
+    }
+
+
+def reboot_selected(selection: dict) -> None:
+    """Recheck the operator's choice immediately before requesting reboot."""
+    bound = predecessor()
+    release.require(
+        selection['sequence'] == bound['sequence'] and selection['digest'] == bound['uki_sha256'],
+        'Fallback selector changed.',
+    )
+    subprocess.run(['/usr/bin/systemctl', '--force', 'reboot'], check=True, timeout=30)
 
 
 def _select_once(
@@ -87,7 +116,7 @@ def _select_once(
             'Invalid fallback selection result.',
         )
         selected = result
-        write('Fallback selected once. Use reboot to start it.\n')
+        write('Fallback selected once. Use reboot to return to the accepted entry.\n')
     except (
         release.ReleaseError,
         OSError,
@@ -145,7 +174,7 @@ def fixed_menu(
             return
         if command == 'status':
             if selected:
-                write('One-shot fallback selected.\n')
+                write('Accepted predecessor confirmed.\n')
             else:
                 reason = eligibility()
                 write(
@@ -169,15 +198,10 @@ def main() -> int:
         os.geteuid() == 0 and Path('/etc/initrd-release').is_file(),
         'Failure console requires the signed initrd.',
     )
-    factory.secure_boot()
-    if automatic_fallback():
-        return wait_for_reboot()
-    value = policy(
-        json.loads(
-            recovery_console.protected_file(POLICY, 4096, private=False),
-            object_pairs_hook=release.unique,
-            parse_constant=lambda _: (_ for _ in ()).throw(ValueError('Invalid JSON number.')),
-        )
+    value = json.loads(
+        console_auth.protected_file(POLICY, 4096, private=False),
+        object_pairs_hook=release.unique,
+        parse_constant=lambda _: (_ for _ in ()).throw(ValueError('Invalid JSON number.')),
     )
     tty = Path('/dev') / value['tty']
     identity = tty.stat()
@@ -189,14 +213,14 @@ def main() -> int:
         and os.fstat(sys.stdout.fileno()).st_rdev == identity.st_rdev,
         'Failure console requires the configured physical terminal.',
     )
-    stored = recovery_console.protected_file(CREDENTIAL, 512, private=True).decode('ascii')
+    stored = console_auth.protected_file(CREDENTIAL, 512, private=True).decode('ascii')
     release.require(
-        recovery_console.HASH.fullmatch(stored) is not None, 'Failure credential is invalid.'
+        console_auth.HASH.fullmatch(stored) is not None, 'Failure credential is invalid.'
     )
     for _ in range(3):
-        secret = recovery_console.secret_from_tty(sys.stdin.buffer, sys.stdout)
+        secret = console_auth.secret_from_tty(sys.stdin.buffer, sys.stdout)
         try:
-            admitted = recovery_console.verify_secret(secret, stored)
+            admitted = console_auth.verify_secret(secret, stored)
         finally:
             for index in range(len(secret)):
                 secret[index] = 0
@@ -211,9 +235,9 @@ def main() -> int:
             fixed_menu(
                 read_command=read_command,
                 write=sys.stdout.write,
-                select=lambda confirm: recovery_select.select_bound(confirm=confirm),
-                reboot=recovery_select.reboot_selected,
-                eligibility=recovery_select.unavailable_reason,
+                select=select_bound,
+                reboot=reboot_selected,
+                eligibility=unavailable_reason,
             )
             return 0
         sys.stdout.write('Authentication failed.\n')

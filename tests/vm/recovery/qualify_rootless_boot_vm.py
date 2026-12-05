@@ -382,7 +382,7 @@ def main() -> None:
             try:
                 if not args.direct:
                     _install_guest(guest)
-                boot(guest, first=True, root_access=False)
+                boot(guest, root_access=False)
                 _check_operator_boundary(guest)
                 _wait_initial_acceptance(guest)
                 report.update(

@@ -11,6 +11,7 @@ import stat
 import struct
 import subprocess
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 from typing import BinaryIO
 
@@ -255,14 +256,7 @@ def measured_layout(stream: BinaryIO) -> list:
     return measured
 
 
-def check_measurement_budget(path: Path) -> None:
-    """Reject an unsupported predecessor before changing the boot selection."""
-    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    with os.fdopen(descriptor, 'rb') as stream:
-        measured_layout(stream)
-
-
-def initrd_policy_digest(path: Path) -> str | None:
+def initrd_policy_digest(path: Path) -> str:
     """Stream PE virtual section bytes using systemd-measure's SHA-256 PCR 11 rules."""
     descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(descriptor, 'rb') as stream:
@@ -286,15 +280,19 @@ def initrd_policy_digest(path: Path) -> str | None:
             'UKI changed during measured-content inspection.',
         )
         pcr = hashlib.sha256(pcr + hashlib.sha256(b'enter-initrd').digest()).digest()
-        # TPM2_PolicyPCR with SHA-256, PCR 11, three-byte PCR selection.
-        selection = bytes.fromhex('00000001000b03000800')
-        composite = hashlib.sha256(pcr).digest()
-        return hashlib.sha256(
-            bytes(32) + bytes.fromhex('0000017f') + selection + composite
-        ).hexdigest()
+        return policy_digest(pcr)
 
 
-def verify(path: Path, policy: dict) -> dict:
+def policy_digest(pcr: bytes) -> str:
+    """Derive the TPM2 PolicyPCR digest for SHA-256 PCR 11."""
+    require(len(pcr) == hashlib.sha256().digest_size, 'Invalid SHA-256 PCR length.')
+    selection = bytes.fromhex('00000001000b03000800')
+    return hashlib.sha256(
+        bytes(32) + bytes.fromhex('0000017f') + selection + hashlib.sha256(pcr).digest()
+    ).hexdigest()
+
+
+def verify(path: Path, policy: dict, *, calculate: Callable[[Path], str] | None = None) -> dict:
     """Check a signed policy against the UKI's calculated initrd measurement."""
     require(
         isinstance(policy, dict) and policy.get('signed_pcrs') == [11],
@@ -302,7 +300,7 @@ def verify(path: Path, policy: dict) -> dict:
     )
     before = file_record(path)
     observation = inspect_signature(path, policy)
-    expected = initrd_policy_digest(path)
+    expected = (calculate or initrd_policy_digest)(path)
     signatures = json.loads(sections(path)[b'.pcrsig'], object_pairs_hook=unique)['sha256']
     require(
         any(hmac.compare_digest(entry['pol'], expected) for entry in signatures),

@@ -266,11 +266,38 @@ def evidence(value: dict, retained: dict | None = None) -> dict:
     }
 
 
+def tun_network(manifest: dict) -> str:
+    """Match only the alternative name attached after exclusive TUN ownership."""
+    tag = 'lr-' + manifest['config_sha256'][:32]
+    lines = [
+        '[Match]',
+        f'Name={tag}',
+        'Kind=tun',
+        '',
+        '[Link]',
+        'RequiredForOnline=no',
+        '',
+        '[Network]',
+        'ConfigureWithoutCarrier=yes',
+        'IPv6AcceptRA=no',
+        'LinkLocalAddressing=no',
+        'IPv4AcceptLocal=yes',
+        'KeepConfiguration=yes',
+    ]
+    for address in manifest['addresses']:
+        lines.extend(('', '[Address]', 'Address=' + address, 'DuplicateAddressDetection=none'))
+    for prefix in manifest['routes']:
+        lines.extend(('', '[Route]', 'Destination=' + prefix, 'Protocol=boot'))
+        if ':' not in prefix:
+            lines.append('Scope=link')
+    return '\n'.join(lines) + '\n'
+
+
 def network_unit(name: str) -> str:
     """Generate the unit that configures a translator interface and its routes."""
     return (
         '[Unit]\nDescription=Configure translator interface and routes\n'
-        'Wants=systemd-networkd.service\n'
+        'Requires=systemd-networkd.service\n'
         'After=nftables.service systemd-networkd.service systemd-sysusers.service '
         'systemd-tmpfiles-setup.service\n'
         f'BindsTo=nftables.service\nBefore=lanrith-{name}.service\n'
@@ -296,6 +323,7 @@ def render_native(value: dict, retained: dict | None = None) -> dict:
     for manifest in manifests(value, retained):
         name, state = manifest['interface'], manifest['state_directory']
         account = 'lanrith-' + name
+        files[f'etc/systemd/network/04-lanrith-{name}.network'] = tun_network(manifest)
         files[manifest['config'].lstrip('/')] = manifest['text']
         files['usr/share/lanrith/' + name + '.json'] = canonical(manifest).decode()
         files['usr/lib/sysusers.d/80-lanrith-' + name + '.conf'] = (

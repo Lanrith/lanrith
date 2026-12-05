@@ -2,8 +2,10 @@
 
 `schema: 1` accepts only documented fields. Duplicate fields, YAML aliases,
 unknown options, overlapping subnets, conflicting DHCP pools, invalid hardware
-selectors and undeclared management networks fail validation. See the
-[examples](../examples) and [compiler](../lanrith/compiler/render.py).
+selectors and undeclared management networks fail validation. The
+[full configuration example](../examples/full.yaml) covers every owner YAML
+section and shows mutually exclusive options in comments. See also the
+[smaller examples](../examples) and [compiler](../lanrith/compiler/render.py).
 
 | Field | Purpose |
 | --- | --- |
@@ -13,7 +15,8 @@ selectors and undeclared management networks fail validation. See the
 | `hardware.machine_id` | Permanent device identity, generated once before installation; retain it across updates and recovery |
 | `hardware.boot` | Secure Boot, TPM requirement and boot/recovery consoles |
 | `hardware.watchdog` | `auto` (default), `required` or `disabled`; device and timeout in seconds |
-| `hardware.fancontrol` | Optional hwmon temperature sources and explicitly selected PWM fan outputs; [details](fancontrol.md) |
+| `hardware.diagnostics` | Set to `true` to include `router-network-status` on an eligible VPP hardware image with operator root access. Defaults to `false`. |
+| `hardware.fancontrol` | Board-qualified native fan control. Currently supported boards use firmware cooling. [Cooling configuration](fancontrol.md) |
 | `hardware.acceleration` | Explicit PCI ownership and hugepage allocation |
 | `uplink` | DHCP/static IPv4, RA/static IPv6, gateways, optional IPv4 masquerading and CAKE upload rate |
 | `networks` | Tagged or untagged attachments, gateways, RA, DNS, DHCP pools, optional routed source prefixes and forwarding isolation |
@@ -309,7 +312,14 @@ query all configured discovery views. With the lists omitted, ordinary clients
 use the managed recursive resolver. Choose a forward domain outside `local.` and
 `arpa.` and map each DNS view to a distinct collected link.
 
-A persistent authoritative zone starts from its image seed. To keep a particular
+BIND reads zones without an update publisher directly from
+`/usr/share/lanrith/zones/db.<zone>`, including zones declared
+`persistent: true`. Changing their records takes effect with the selected
+image. A transfer-only client can authenticate with the private image's TSIG
+key and receives the signed records.
+
+A zone that accepts DNS UPDATE still uses its writable BIND zone and journal.
+For that zone, the image supplies the initial seed. To keep a particular
 RRset under release management after first boot, declare it under
 `services.dns.authoritative.zones.<zone>.managed_rrsets`. This zone fragment
 adds a service IPv6 address and changes an existing IPv4 address.
@@ -329,24 +339,17 @@ the set to be absent. To withdraw a record, remove it from the seed and keep
 its old values under `managed_rrsets` with `remove: true`. A, AAAA and CNAME
 are supported, including addresses that the compiler generates for services.
 
-At startup a private BIND instance replays the zone journal and applies all
-pending changes for that zone in one DNS UPDATE. If the current data matches
-neither the desired set nor its prerequisite, named stays stopped and the boot
-health check fails. Assign each managed set with its publisher before upgrading.
-Publishers lose write access to each selected address type and to CNAME at
-that name. A managed CNAME reserves the whole name. Other seed entries continue
-to serve as first-boot defaults.
+### Offline zone transitions
 
-For an existing zone, startup replays the journal, completes the declared
-`managed_rrsets` transitions and checks each fixed address and its delegation
-path before public DNS starts. A matching address can become fixed in place.
-For a newly fixed name missing from the stored zone, add a transition with
-`previous: []`. To change an existing fixed address, set its new value in
-`records` and list the actual previous RRset under `managed_rrsets`. To retire
-a previously published address family, use `remove: true` for its old RRset.
-A conflicting stored value or existing covering delegation stops public DNS.
-Resolve an unintended NS or DNAME with the previous configuration before
-adopting that name as fixed.
+Fresh installation seeds writable zones from the signed image. On an existing installation, shut down the router and mount the target image read-only and the retained state volume read-write on a maintenance system with systemd-nspawn. Keep a rollback copy of the zone and its journal. From this checkout run the following command with the two mount points.
+
+```sh
+sudo python3 scripts/maintenance/dns_migration.py --root /mnt/router-root --var /mnt/router-var
+```
+
+The command starts the target image’s BIND on a private network. It checks fixed records and covering delegations, then applies the pending changes for each zone as a single DNS UPDATE. On a prerequisite conflict it exits with an error. Resolve that zone before switching images. Repeating a completed transition accepts the desired state and preserves unrelated dynamic records.
+
+For a newly fixed name missing from the stored zone, declare `previous: []`. To replace an existing fixed address, supply the new value under `records` and the old RRset under `managed_rrsets`. To retire an address family, select `remove: true`. A managed CNAME reserves the whole name. Public named reads the mounted zone and journal on every normal start.
 
 Both image slots share the zone and journal. Check fallback against the
 post-upgrade records. An older slot with a managed declaration needs a matching
@@ -497,6 +500,12 @@ With metrics enabled, a separate credential-free identity observes verified
 directory TLS. Its results describe transport health; authenticated collection
 and fresh grants have separate requirements. See [router health metrics](metrics.md).
 
+A fresh policy-enabled installation receives its initial store from the signed image during external provisioning. To enable policy for the first time on an existing router, mount the new image and the stopped router’s state volume on a maintenance system and run the following from the checkout. The command refuses an existing store or enrollment marker.
+
+```sh
+sudo python3 lanrith/runtime/factory/policy_store.py --root /mnt/router-root --var /mnt/router-var
+```
+
 The policy helper requires a synchronized kernel clock at startup and after a
 link replacement. If this image supplies clock synchronization, configure trusted
 upstreams in `services.ntp`. Without a synchronized clock the helper withholds
@@ -608,12 +617,11 @@ service. A separately provisioned fixed-command recovery menu remains available
 through `--recovery-passphrase-hash`; it grants no shell access. See
 [boot recovery](recovery.md) for PCR signing and recovery build inputs.
 
-SSH binds the gateway addresses of the selected host management networks on
-`administration.ssh_port` (default 22). If a link comes up late, SSH starts
-on the available addresses and reloads as the others arrive. Boot readiness
-requires every declared address and its listening socket. Inspect
-`journalctl -u ssh.service -u lanrith-ssh-listeners.service` for pending
-addresses and reloads.
+PID 1 opens an SSH socket on each configured management gateway at
+`administration.ssh_port` (default 22). The image sets `FreeBind=yes` so an
+address can become reachable after startup. Inspect the bound addresses with
+`systemctl status lanrith-ssh.socket` and the SSH daemon with
+`journalctl -u ssh.service`.
 
 To keep agent-backed sudo and close the other SSH forwarding channels, add
 these mappings under `administration`.
@@ -671,6 +679,13 @@ should start after core boot acceptance. Each unit must be inventoried under
 their failure does not become a core boot requirement. Units also listed in
 `health_units` remain mandatory. Extension units must keep their own dependency
 and resource limits; `start_units` does not add a restart policy.
+
+An extension replacing `etc/frr/frr.conf` can declare
+`"frr_password_credential": "peer_password"` in `extension.json`. Supply
+`credentials.EXTENSION/peer_password` in the private build inputs. Assembly
+requires 64 lowercase hexadecimal characters and exactly one
+`@HEADSCALE_BGP_PASSWORD@` in the admitted FRR file. For an upgrade, supply
+the password already accepted by the peer, or coordinate a change with it.
 
 An optional `credentials` list declares protected secret slots for an extension:
 
@@ -753,14 +768,14 @@ For policy, Lanrith generates the fixed socket
 The component checks kernel peer credentials and accepts only bounded observation
 requests. This grants no proposal, status/operator or mutation endpoint access.
 
-The core helper launcher prepares the root-owned, group-scoped socket and then
-becomes the existing helper process. It uses the helper's existing capability
-set and one supplementary reader group. Endpoint setup failures leave the two
-mandatory helper sockets available; they create no failed optional socket unit
-and do not change the native boot failure gate. Removing the declaration removes
-the optional endpoint on the next image boot. Application schemas, adapters and
-private account bindings remain extension responsibilities. Qualify the actual
-selected component and complete image as well as the launcher before deployment.
+On a firewall-observation image, an admitted Alloy reader can import the generated `/usr/share/lanrith/alloy/firewall.alloy` module. Its `firewall_tuple` component accepts a `forward_to` destination and exports a Loki receiver. Feed it the reduced JSON from the existing firewall spool to select protocol, addresses and ports. Spool access and the choice of destination belong to the declared reader. For `ids.forward_alerts`, the router’s journal pipeline selects signature ID, interface and event time before remote delivery.
+
+When the extension selects policy observations, the builder installs
+`lanrith-policy-helper-observations.socket`. PID 1 owns the socket, grants its
+declared reader group access, and passes it to `router-policy-helper` alongside
+the request and status descriptors. Enforcement starts directly from the package
+binary. Only the request and status sockets are required for enforcement.
+Removing the observation declaration removes the endpoint from the next image.
 
 For DNS, the declaration enables Unbound's client query and response dnstap
 messages. Resolver and forwarder copies, server identity and version are excluded.
@@ -871,9 +886,7 @@ NIC still needs qualification on that hardware. Acceleration devices are
 separate from Linux-owned interfaces.
 
 Declare both `lanrith-vpp-device.service` and `vpp.service` as selected health
-requirements to unmask that integration. The optional hardware readiness unit
-orders after VPP when VPP is selected, without pulling it into a software-only
-configuration. It waits for declared hardware within a bounded boot deadline.
+requirements to unmask that integration. The PCI handoff checks the selected device before binding it.
 
 `router-network-status` checks only the interfaces declared in the compiled
 configuration. Hugepages use the selected `hardware.acceleration.hugepages_mib`
@@ -881,7 +894,8 @@ budget in 2 MiB pages. No OOB port, separate LAN port, NIC model or fixed
 hugepage count is required. Keep the associated units disabled until
 that integration's configuration and hardware have been qualified.
 
-Run `/usr/lib/lanrith/router-network-status --details` as root to print a
+On hardware-ownership and VPP profiles with root administration enabled, run
+`/usr/lib/lanrith/router-network-status --details` as root to print a
 timestamped JSON sample. It includes Linux port drivers and MTUs, the configured
 hugepage size and its persistent, free and reserved page counts. For a dormant
 reservation it also shows the PCI driver, IOMMU members, netdevs and any Linux
@@ -897,6 +911,17 @@ also needs pinned package and vulnerability evidence; a configuration flag is
 not package approval. The public base already includes the supported core
 package universe, so ordinary configuration changes do not rebuild packages.
 
+To give a router a specific SSH identity, set
+`administration.host_key_credential: router_ssh` and supply
+`credentials.router_ssh.file` to the private build. Use an unencrypted
+Ed25519 private key dedicated to that router. Assembly checks the key and any
+configured SHA256 fingerprint, then installs it at
+`/etc/ssh/ssh_host_ed25519_key` with mode `0600`. Each slot serves its own
+supplied key. Distribute the candidate fingerprint before rotating it.
+
+Without a supplied key, the following settings control the identity on
+encrypted state.
+
 `administration.host_key_state` selects the protected persistent SSH identity directory.
 The default is `/var/lib/lanrith/ssh-host-keys`; an owner migrating existing state
 can select its existing root-owned directory. Every parent must be root-owned
@@ -906,9 +931,8 @@ and protected from writes by other users. An update keeps an existing key.
 generates one Ed25519 key on empty state. If a public key or provisioning
 record survives without the private key, SSH waits for recovery. Restore the
 device's private key from its encrypted backup and compare the served
-fingerprint with the device record held outside the router. An intact pair
-starts on full state. A missing or stale public half is repaired from the
-private key when space is available.
+fingerprint with the device record held outside the router. OpenSSH reads the private key directly. Obtain its public half with
+`ssh-keygen -y -f /var/lib/lanrith/ssh-host-keys/ssh_host_ed25519_key`.
 
 To rotate after recovery, set `host_key_rotation` in the signed build input to a
 fresh, unpredictable 32-digit lowercase hexadecimal generation. First install
@@ -948,8 +972,9 @@ readiness gate. Add entries only for authentication used by enabled integrations
 
 | Integration | When a credential is required |
 | --- | --- |
-| Authoritative DNS | Each configured signed-update writer; static zones need none |
+| Authoritative DNS | Each configured TSIG identity used for updates or transfers |
 | BGP | Each peer group configured with password authentication |
+| SSH | The per-router Ed25519 key when `administration.host_key_credential` is set |
 | Directory policy | The directory selected by the enabled policy; unused directories need none |
 | RADIUS | Shared secrets for configured UDP NAS clients and a UDP upstream proxy; a directory bind is separate and optional |
 | Remote logging | Only `authentication: basic`; `authentication: none` needs no credential |

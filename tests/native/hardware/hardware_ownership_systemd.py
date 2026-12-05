@@ -12,8 +12,8 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from lanrith.build import assembly as build
 from lanrith.compiler import render as config
-from lanrith.runtime.boot import boot_health
 from lanrith.runtime.hardware import hardware
+from tests.native.boot import boot_health
 from tests.native.host_access.ssh_listeners_systemd import run, write
 from tests.native.host_access.ssh_listeners_systemd import stage as stage_ssh
 from tests.support.checks import check_fixture

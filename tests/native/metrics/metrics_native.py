@@ -29,6 +29,7 @@ from tests.support.metrics.metrics_scrape_fixture import (
     tcp_probe,
 )
 from tests.support.network.intent import minimal
+from tests.support.network.service_plane import stage_network_commands
 
 PROBE_DENIED = 10
 
@@ -692,6 +693,7 @@ def main() -> None:
         _configure_metrics_network(root)
         started = False
         try:
+            stage_network_commands(plane)
             service_runtime.start(plane)
             started = True
             # The root collector observes the host while the public proxy joins

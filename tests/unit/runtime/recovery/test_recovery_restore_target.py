@@ -34,8 +34,8 @@ class TargetClaimTests(unittest.TestCase):
         mock(target.recovery_authority, 'permits', return_value=False)
         mock(target.os, 'geteuid', return_value=0)
         mock(target.Path, 'is_file', return_value=True)
-        mock(target.factory, 'secure_boot')
-        mock(target.factory, 'verified_root', return_value=('/dev/vda', None))
+        mock(target.boot_device, 'secure_boot')
+        mock(target.boot_device, 'verified_root', return_value=('/dev/vda', None))
         mock(
             target.recovery_inputs,
             'canonical_disk',

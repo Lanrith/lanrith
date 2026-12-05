@@ -1,14 +1,18 @@
 """Sample the configured ports and VFIO character devices during privileged maintenance."""
 
+import argparse
 import hashlib
+import json
 import os
 import stat
+import subprocess
+import sys
 import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import ParamSpec, TypedDict, TypeVar, Unpack
 
-from lanrith.contracts.release.release import canonical, require
+from lanrith.contracts.release.release import ReleaseError, canonical, read, require
 from lanrith.runtime.hardware import hardware
 
 _Params = ParamSpec('_Params')
@@ -210,9 +214,9 @@ def collect(value: dict, manifest: dict | None, **paths: Unpack[DiagnosticPaths]
     selected = []
     digest = None
     if manifest is not None:
-        ownership = hardware.check_ownership_manifest(manifest)
+        ownership = manifest['ownership']
         bindings = {item['pci']: item for item in ownership['bindings']}
-        digest = hashlib.sha256(canonical(manifest)).hexdigest()
+        digest = manifest['manifest_sha256']
         selected = list(bindings)
         result['mode'] = 'dormant-reservation'
         result['hugepages'] = page_counts(ownership['hugepages'], sysfs)
@@ -250,3 +254,28 @@ def collect(value: dict, manifest: dict | None, **paths: Unpack[DiagnosticPaths]
     for row in result['pci']:
         row['vfio_descriptors'] = consumers.get(row['pci'])
     return result
+
+
+def main() -> int:
+    """Report declared hardware status on routers with privileged administration."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--details', action='store_true')
+    args = parser.parse_args()
+    try:
+        value = json.loads(read(Path('/usr/share/lanrith/hardware.json'), 1024 * 1024))
+        path = Path('/usr/share/lanrith/ownership.json')
+        manifest = json.loads(read(path, 1024 * 1024)) if path.exists() else None
+        if args.details:
+            sys.stdout.write(json.dumps(collect(value, manifest), sort_keys=True) + '\n')
+        hardware.network_status(value)
+        if manifest is not None:
+            hardware.ownership_status(manifest)
+        if not args.details:
+            sys.stdout.write('Declared router hardware verified.\n')
+    except ReleaseError as error:
+        sys.stderr.write(str(error) + '\n')
+        return 1
+    except (OSError, ValueError, subprocess.SubprocessError):
+        sys.stderr.write('Declared router hardware verification failed.\n')
+        return 1
+    return 0

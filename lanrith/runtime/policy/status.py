@@ -4,65 +4,35 @@ import argparse
 import json
 import os
 import pwd
-import socket
-import stat
-import struct
+import subprocess
 import sys
 import time
-from pathlib import Path
-from socket import SocketType
 
-OBSERVATION_SOCKET_MODE = 0o660
 MAX_DIRECTORY_AGE_MS = 90_000
 
 
-def receive(connection: SocketType, length: int) -> bytearray:
-    """Read exactly the requested number of bytes from the status connection."""
-    data = bytearray()
-    while len(data) < length:
-        part = connection.recv(length - len(data))
-        if not part:
-            msg = 'Incomplete policy status response'
-            raise ValueError(msg)
-        data.extend(part)
-    return data
-
-
 def query() -> dict:
-    """Request the policy status report and validate the response envelope."""
-    path = Path('/run/router-policy-ipc/status.sock')
-    info = path.lstat()
-    if (
-        not stat.S_ISSOCK(info.st_mode)
-        or info.st_uid
-        or stat.S_IMODE(info.st_mode) != OBSERVATION_SOCKET_MODE
-    ):
-        msg = 'Policy status endpoint metadata differs'
-        raise ValueError(msg)
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
-        connection.settimeout(5)
-        connection.connect(str(path))
-        _, uid, _ = struct.unpack(
-            '3i', connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12)
-        )
-        if uid:
-            msg = 'Policy status peer is not the root helper'
-            raise ValueError(msg)
-        data = b'{"schema_version":1,"operation":"status"}'
-        connection.sendall(struct.pack('!I', len(data)) + data)
-        (length,) = struct.unpack('!I', receive(connection, 4))
-        if not 1 <= length <= 1024 * 1024:
-            msg = 'Policy status response exceeds its bound'
-            raise ValueError(msg)
-        result = json.loads(receive(connection, length))
-    if (
-        result.get('schema_version') != 1
-        or result.get('code')
-        or not isinstance(result.get('report'), dict)
-    ):
+    """Use the packaged client to authenticate the helper and decode its bounded report."""
+    result = subprocess.run(
+        [
+            '/usr/bin/router-policy-status',
+            '-socket',
+            '/run/router-policy-ipc/status.sock',
+            '-server-uid',
+            '0',
+            '-timeout',
+            '5s',
+        ],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        timeout=6,
+        check=False,
+    )
+    if result.returncode:
         msg = 'Policy status failed'
         raise ValueError(msg)
-    return result['report']
+    return json.loads(result.stdout)
 
 
 def main() -> int | None:
@@ -88,7 +58,7 @@ def main() -> int | None:
             if valid or not wait:
                 sys.stdout.write(json.dumps(report, sort_keys=True) + '\n')
                 return 0 if valid else 1
-        except (OSError, ValueError, KeyError, TypeError):
+        except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired):
             if not wait:
                 raise
         if time.monotonic() >= deadline:

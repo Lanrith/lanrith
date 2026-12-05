@@ -111,7 +111,7 @@ def verify_payload_mount(mount: Path, device: str) -> None:
 
 def verify(target: str | Path, root: Path, certificate: str | Path, manifest: dict) -> None:
     """Verify the written media against its signed image contents and release metadata."""
-    image = root / next(a['name'] for a in manifest['artifacts'] if a['role'] == 'disk')
+    image = root / next(a['name'] for a in manifest['artifacts'] if a['role'] == 'provisioner')
     original = json.loads(command('sfdisk', '--json', str(image)))['partitiontable']
     written = json.loads(command('sfdisk', '--json', target))['partitiontable']
     before, payload = partitions(original, written)
