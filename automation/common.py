@@ -197,6 +197,12 @@ def api(
         (
             endpoint.startswith(('repos/', 'orgs/', 'users/', 'app/'))
             or (endpoint == 'graphql' and method == 'POST')
+            or (
+                method == 'GET'
+                and payload is None
+                and not paginate
+                and re.fullmatch(r'advisories/GHSA-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}', endpoint)
+            )
         )
         and not any(c in endpoint for c in ('\n', '\r', '#')),
         'Invalid GitHub API endpoint.',
@@ -282,6 +288,7 @@ def fetch(url: str, *, data: dict | None = None, maximum: int = 8 * 1024 * 1024)
         and parsed.hostname
         in {
             'api.osv.dev',
+            'api.github.com',
             'go.dev',
             'nodejs.org',
             'registry.npmjs.org',
@@ -296,18 +303,30 @@ def fetch(url: str, *, data: dict | None = None, maximum: int = 8 * 1024 * 1024)
         },
         'Unapproved maintenance metadata origin.',
     )
-    request = HTTPSRequest(
-        url,
-        data=canonical(data) if data is not None else None,
-        headers={'Content-Type': 'application/json'},
-    )
-    with request.open(timeout=90, same_origin=True) as response:
-        redirected = urllib.parse.urlsplit(response.url)
+    if parsed.hostname == 'api.github.com':
         require(
-            redirected.scheme == 'https' and redirected.hostname == parsed.hostname,
-            'Metadata redirected away from its approved HTTPS origin.',
+            re.fullmatch(
+                r'https://api\.github\.com/advisories/GHSA-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}', url
+            )
+            and data is None,
+            'Only public GitHub advisory reads may be archived as metadata.',
         )
-        raw = response.read(maximum + 1)
+        # Use the existing read-only GitHub transport and its retry handling.
+        # Keep runner credentials out of urllib, response archives and diagnostics.
+        raw = canonical(api(parsed.path.lstrip('/')))
+    else:
+        request = HTTPSRequest(
+            url,
+            data=canonical(data) if data is not None else None,
+            headers={'Content-Type': 'application/json'},
+        )
+        with request.open(timeout=90, same_origin=True) as response:
+            redirected = urllib.parse.urlsplit(response.url)
+            require(
+                redirected.scheme == 'https' and redirected.hostname == parsed.hostname,
+                'Metadata redirected away from its approved HTTPS origin.',
+            )
+            raw = response.read(maximum + 1)
     require(0 < len(raw) <= maximum, 'Maintenance metadata exceeds its bound.')
     # Archive only public upstream inputs. In particular, never retain registry
     # bearer-token responses, request headers, App tokens or private keys.

@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 sys.path.insert(0, str(ROOT := Path(__file__).resolve().parents[2]))
-from lanrith.build.packages import advisories, embedded
+from lanrith.build.packages import advisories, embedded, npm_advisories
 from lanrith.build.release import archive as handoff
 from lanrith.contracts.release.release import ReleaseError, canonical, file_record, require
 
@@ -65,11 +65,17 @@ def retained_binary_names(components: dict) -> set:
 
 
 def dependency_scan(
-    queries: list, name: str, destination: Path, failures: list[str], scanner_errors: list[str]
+    queries: list,
+    name: str,
+    destination: Path,
+    failures: list[str],
+    scanner_errors: list[str],
 ) -> None:
     """Run the dependency advisory queries and retain diagnostics and scanner errors."""
     try:
-        value = advisories.report(queries, diagnostic=destination / (name + '-diagnostic.json'))
+        diagnostic = destination / (name + '-diagnostic.json')
+        scanner = npm_advisories.report if name == 'alloy-ui-dependencies' else advisories.report
+        value = scanner(queries, diagnostic=diagnostic)
         (destination / (name + '-advisories.json')).write_bytes(canonical(value))
         if value['findings']:
             sys.stdout.write(json.dumps(value['findings'], sort_keys=True) + '\n')
@@ -378,7 +384,7 @@ def _dependency_advisories(
         scanner_errors,
     )
     dependency_scan(
-        advisories.npm_queries(old['custom']['components']['alloy']['npm_modules']),
+        old['custom']['components']['alloy']['npm_modules'],
         'alloy-ui-dependencies',
         destination,
         failures,

@@ -31,6 +31,7 @@ from automation.dependencies import (
 )
 from automation.review import proposal
 from lanrith.build.https import HTTPSRequest
+from lanrith.build.packages import npm_advisories
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection
@@ -189,8 +190,63 @@ def node_security_update(
     ]
 
 
+def npm_reason(identity: str, package: str, installed: str, fixed: str) -> dict:
+    """Bind an npm fix to reviewed GitHub evidence and fresh registry applicability."""
+    advisory = npm_advisories.github_advisory(identity, request=fetch)
+    old_version, new_version = version(installed), version(fixed)
+    require(
+        old_version < new_version and old_version[0] == new_version[0],
+        'npm security fixes must advance within the installed major version.',
+    )
+    require(
+        any(
+            version(boundary)[0] == new_version[0] and version(boundary) <= new_version
+            for boundary in npm_advisories.fixed_versions(advisory, package)
+        ),
+        'The GitHub advisory does not identify a compatible fixed npm version.',
+    )
+    findings = npm_advisories.bulk(
+        [{'name': package, 'version': value} for value in (installed, fixed)], request=fetch
+    )['findings']
+    require(
+        any(
+            item['query']['version'] == installed and identity in item['advisories']
+            for item in findings
+        )
+        and not any(
+            item['query']['version'] == fixed and identity in item['advisories']
+            for item in findings
+        ),
+        'The recorded npm version change does not resolve this advisory.',
+    )
+    # Daily exploit-probability scores and discussion metadata do not change the
+    # affected/fixed versions. Retain the full response, but bind approval to the
+    # advisory itself so those independent updates cannot churn a qualified PR.
+    security_evidence = {
+        key: value for key, value in advisory.items() if key not in {'epss', 'comments', 'credits'}
+    }
+    return {
+        'id': identity,
+        'type': 'security-fix',
+        'ecosystem': 'npm',
+        'package': package,
+        'installed': installed,
+        'fixed': fixed,
+        'source': npm_advisories.GITHUB_URL + identity,
+        'evidence_sha256': digest(canonical(security_evidence)),
+    }
+
+
 def validate_reason(record: dict) -> None:
     """Recheck a proposed security fix against current advisory metadata."""
+    if (
+        record['type'] == 'security-fix'
+        and record['ecosystem'] == 'npm'
+        and record['source'] == npm_advisories.GITHUB_URL + record['id']
+    ):
+        fresh = npm_reason(record['id'], record['package'], record['installed'], record['fixed'])
+        require(fresh == record, 'Advisory evidence changed since this candidate was proposed.')
+        return
     require(
         record['type'] == 'security-fix'
         and record['source'] == 'https://api.osv.dev/v1/vulns/' + record['id']

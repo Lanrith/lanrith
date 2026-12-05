@@ -1,10 +1,15 @@
 """Retain policy outcomes when extracting the existing Debian evaluator."""
 
+import contextlib
 import copy
 import importlib.util
+import io
+import runpy
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[4]
 specification = importlib.util.spec_from_file_location(
@@ -51,8 +56,41 @@ class DebianPolicyTests(unittest.TestCase):
     def test_unknown_advisory_status_and_urgency_fail_closed(self) -> None:
         """Unknown advisory status and urgency fail closed."""
         for status, urgency in (('unknown', 'low'), ('open', 'invented')):
-            with self.subTest(status=status, urgency=urgency), self.assertRaises(SystemExit):
+            with (
+                self.subTest(status=status, urgency=urgency),
+                self.assertRaises(gate.DebianAuditError),
+            ):
                 self.evaluate(status, urgency)
+
+    def test_cli_keeps_its_data_error_status_and_diagnostic(self) -> None:
+        """Command callers still receive status 65 and the original failure message."""
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            arguments = [str(ROOT / 'scripts/security/audit_debian_vulnerabilities.py')]
+            for name in ('manifest', 'policy', 'tracker', 'source-map', 'status'):
+                arguments.extend(['--' + name, str(root / name)])
+            arguments.extend(
+                [
+                    '--release',
+                    'v0.1.46',
+                    '--suite',
+                    'trixie',
+                    '--tracker-url',
+                    'https://security-tracker.debian.org/tracker/data/json',
+                ]
+            )
+            diagnostic = io.StringIO()
+
+            with (
+                patch.object(sys, 'argv', arguments),
+                contextlib.redirect_stderr(diagnostic),
+                self.assertRaises(SystemExit) as stopped,
+            ):
+                runpy.run_path(arguments[0], run_name='__main__')
+
+            self.assertEqual(stopped.exception.code, 65)
+            self.assertIn('Debian vulnerability gate failed: missing file:', diagnostic.getvalue())
+            self.assertFalse((root / 'status').exists())
 
 
 class SensorBackportTests(unittest.TestCase):
@@ -76,9 +114,9 @@ class SensorBackportTests(unittest.TestCase):
 
         self.assertEqual(len(gate.sensor_backport_assessment([record], tracker)[0]), 1)
         for missing in [{}, {'suricata': {}}, {'suricata': {'CVE-example': {'releases': {}}}}]:
-            with self.subTest(feed=missing), self.assertRaises(SystemExit):
+            with self.subTest(feed=missing), self.assertRaises(gate.DebianAuditError):
                 gate.sensor_backport_assessment([record], missing)
-        with self.assertRaises(SystemExit):
+        with self.assertRaises(gate.DebianAuditError):
             gate.sensor_backport_assessment([dict(record, provenance='local-policy')], tracker)
 
 
@@ -169,12 +207,12 @@ class SignedKernelTests(unittest.TestCase):
             'linux (= 6.12.113-1), linux (= 6.12.114-1)',
             'linux (>= 6.12.113-1)',
         ):
-            with self.subTest(value=value), self.assertRaises(SystemExit):
+            with self.subTest(value=value), self.assertRaises(gate.DebianAuditError):
                 gate.source_from_record(dict(self.metadata, **{'Built-Using': value}))
         missing = dict(self.metadata)
         del missing['Source']
 
-        with self.assertRaises(SystemExit):
+        with self.assertRaises(gate.DebianAuditError):
             gate.source_from_record(missing)
 
     def test_binary_only_rebuild_revision_is_not_a_kernel_source_version(self) -> None:
@@ -195,7 +233,10 @@ class SignedKernelTests(unittest.TestCase):
         ):
             record = dict(self.record, source=source, version=version)
 
-            with self.subTest(source=source, version=version), self.assertRaises(SystemExit):
+            with (
+                self.subTest(source=source, version=version),
+                self.assertRaises(gate.DebianAuditError),
+            ):
                 gate.evaluate([record], self.tracker, 'trixie')
 
     def test_folded_built_using_is_read_and_duplicate_fields_are_rejected(self) -> None:
@@ -215,13 +256,13 @@ class SignedKernelTests(unittest.TestCase):
                 text + 'Built-Using: linux (= 6.12.113-1)\nBuilt-Using: linux (= 6.12.114-1)\n'
             )
 
-            with self.assertRaises(SystemExit):
+            with self.assertRaises(gate.DebianAuditError):
                 gate.deb822_records(path)
 
     def test_missing_kernel_feed_cannot_report_a_successful_scan(self) -> None:
         """Missing kernel feed cannot report a successful scan."""
         for tracker in ({}, {'linux': {}}):
-            with self.subTest(tracker=tracker), self.assertRaises(SystemExit):
+            with self.subTest(tracker=tracker), self.assertRaises(gate.DebianAuditError):
                 gate.evaluate([self.record], tracker, 'trixie')
 
 

@@ -233,7 +233,20 @@ class NpmReviewTests(unittest.TestCase):
                 side_effect=lambda _repo, path, _sha: upstream[path.rsplit('/', 1)[-1]],
             ),
             patch.object(
-                proposal, 'osv_queries', return_value=[{}, {'vulns': [{'id': self.reason['id']}]}]
+                proposal.npm_advisories,
+                'report',
+                side_effect=[
+                    {
+                        'findings': [
+                            {
+                                'query': {'package': {'name': 'undici'}, 'version': '7.29.1'},
+                                'advisories': [self.reason['id']],
+                                'source': 'osv',
+                            }
+                        ]
+                    },
+                    {'findings': []},
+                ],
             ),
             patch.object(proposal, 'fetch_json', return_value=advisory),
             patch.object(inputs, 'reason', return_value=self.reason),
