@@ -15,6 +15,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from lanrith.runtime.policy import policy_runtime as runtime
 from tests.support.checks import check_fixture
+from tests.support.policy import profile_fixture
 
 check_fixture(os.geteuid() == 0)
 if '--isolated' not in sys.argv:
@@ -66,8 +67,8 @@ def expiry(objects: list[dict]) -> int:
 with tempfile.TemporaryDirectory(prefix='lanrith-guards.') as temporary:
     with mock.patch.object(runtime.time, 'monotonic', side_effect=(0, 46)):
         try:
-            runtime.wait_interfaces({'guard_interfaces': ['lo', 'absent1', 'absent2']})
-        except runtime.GuardReadinessError as error:
+            profile_fixture.wait_interfaces({'guard_interfaces': ['lo', 'absent1', 'absent2']})
+        except profile_fixture.GuardReadinessError as error:
             if str(error) != 'Missing policy guard interfaces: absent1, absent2':
                 raise AssertionError from error
         else:
@@ -87,11 +88,11 @@ with tempfile.TemporaryDirectory(prefix='lanrith-guards.') as temporary:
     contract = {'nft_executable': nft, 'profile_directory': temporary, 'guard_interfaces': ['lo']}
     pins = {'guards_sha256': hashlib.sha256(path.read_bytes()).hexdigest()}
     with (
-        mock.patch.object(runtime, 'load_contract', return_value=contract),
-        mock.patch.object(runtime, 'metadata', return_value=pins),
-        mock.patch.object(runtime, 'wait_interfaces'),
+        mock.patch.object(profile_fixture, 'load_contract', return_value=contract),
+        mock.patch.object(profile_fixture, 'metadata', return_value=pins),
+        mock.patch.object(profile_fixture, 'wait_interfaces'),
     ):
-        runtime.install_guards()
+        profile_fixture.install_guards()
         apply(
             'table inet unrelated {\n chain untouched {\n counter\n }\n}\n'
             'add element netdev lanrith_identity tp_bound4 { 192.0.2.7 timeout 60s }\n'
@@ -102,8 +103,8 @@ with tempfile.TemporaryDirectory(prefix='lanrith-guards.') as temporary:
             and 0 < expiry(before) <= MAX_BINDING_LIFETIME_SECONDS
         )
         try:
-            runtime.verify_guard_hooks({**contract, 'guard_interfaces': ['another']})
-        except runtime.GuardReadinessError as error:
+            profile_fixture.verify_guard_hooks({**contract, 'guard_interfaces': ['another']})
+        except profile_fixture.GuardReadinessError as error:
             if 'another' not in str(error):
                 raise AssertionError from error
         else:
@@ -113,24 +114,24 @@ with tempfile.TemporaryDirectory(prefix='lanrith-guards.') as temporary:
         apply(guards)
         check_fixture(len(rules(listing())) == EXPECTED_GUARD_RULES)
         try:
-            runtime.verify_guard_hooks(contract)
-        except runtime.GuardReadinessError:
+            profile_fixture.verify_guard_hooks(contract)
+        except profile_fixture.GuardReadinessError:
             pass
         else:
             msg = 'Duplicate guard jump passed readiness.'
             raise AssertionError(msg)
         time.sleep(1)
-        runtime.install_guards()
+        profile_fixture.install_guards()
         repaired = listing()
         check_fixture(rules(repaired) == rules(before))
         check_fixture(0 < expiry(repaired) < expiry(before))
-        runtime.install_guards()
+        profile_fixture.install_guards()
         check_fixture(rules(listing()) == rules(before))
         # A failed replacement must not expose the flushed intermediate state.
         path.write_text(guards + 'add rule netdev lanrith_identity tp_identity jump absent_chain\n')
         pins['guards_sha256'] = hashlib.sha256(path.read_bytes()).hexdigest()
         try:
-            runtime.install_guards()
+            profile_fixture.install_guards()
         except runtime.PolicyRuntimeError:
             pass
         else:

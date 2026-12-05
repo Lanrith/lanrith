@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-from lanrith.runtime.ids.ids_observer import alert
+from lanrith.runtime.observations.ids_observer import alert
 from tests.native.logs.logs_native import SECRET, unauthenticated_delivery
 from tests.support.checks import check_fixture
 

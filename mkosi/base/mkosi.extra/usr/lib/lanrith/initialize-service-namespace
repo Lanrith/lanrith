@@ -1,7 +1,0 @@
-#!/bin/sh
-# Use the shared owner for service namespace creation and cleanup.
-set -eu
-set -a
-. /etc/lanrith/integrations/network-profile.sh
-set +a
-exec python3 /usr/lib/lanrith/service_namespace.py start

@@ -2,14 +2,10 @@
 
 import copy
 import json
-import os
-import tempfile
 import unittest
-from pathlib import Path
 
 from lanrith.compiler import render as config
 from lanrith.contracts.release.release import ReleaseError
-from lanrith.runtime.routing import routing_runtime
 from tests.support.routing.declarations import declaration
 
 
@@ -141,10 +137,8 @@ class RoutingTests(unittest.TestCase):
                 [line for line in service.splitlines() if line.startswith('ExecReload=')],
                 ['ExecReload='],
             )
-            self.assertEqual('BindReadOnlyPaths=' in service, credentialed)
-            self.assertEqual(
-                'usr/lib/systemd/system/lanrith-routing-credentials.service' in files, credentialed
-            )
+            self.assertNotIn('BindReadOnlyPaths=', service)
+            self.assertNotIn('usr/lib/systemd/system/lanrith-routing-credentials.service', files)
 
     def test_ipv4_direct_routes_keep_link_scope(self) -> None:
         """Give directly attached IPv4 routes link scope in the generated networkd configuration."""
@@ -247,55 +241,10 @@ class RoutingTests(unittest.TestCase):
             config.render(value)
 
     def test_credentials_are_references_not_build_inputs(self) -> None:
-        """Render a credential reference for FRR to resolve when the router starts."""
+        """Render a credential reference for the private image builder."""
         value = config.normalize(declaration())
         files = config.render(value)
         manifest = json.loads(files['usr/share/lanrith/routing.json'])
 
         self.assertEqual(manifest['credentials'], {'@LANRITH_BGP_1@': 'vpn_bgp'})
-        self.assertIn(
-            'LoadCredential=vpn_bgp:/var/lib/lanrith/credentials/vpn_bgp',
-            files['usr/lib/systemd/system/lanrith-routing-credentials.service'],
-        )
-        self.assertIn(
-            'BindReadOnlyPaths=/run/lanrith-routing/frr.conf:/etc/frr/frr.conf',
-            files['etc/systemd/system/frr.service.d/60-lanrith-routing.conf'],
-        )
-
-    @unittest.skipUnless(os.geteuid() == 0, 'systemd credentials require root ownership')
-    def test_credential_materialization_is_atomic_and_rejects_injection(self) -> None:
-        """Preserve the last valid FRR configuration when the replacement credential is invalid."""
-        manifest = json.loads(config.render(declaration())['usr/share/lanrith/routing.json'])
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            source, target = root / 'vpn_bgp', root / 'frr.conf'
-            source.write_text('synthetic-test-password\n')
-            source.chmod(0o600)
-            routing_runtime.materialize(manifest, root, target)
-            original = target.read_bytes()
-
-            self.assertIn(b'neighbor LR1 password synthetic-test-password\n', original)
-            self.assertEqual(target.stat().st_mode & 0o777, 0o640)
-            for bad in (
-                'bad\nrouter bgp 1',
-                'bad password',
-                'bad;password',
-                '@unresolved@',
-                'x' * 81,
-            ):
-                source.write_text(bad)
-
-                with self.subTest(bad=bad), self.assertRaises(ValueError):
-                    routing_runtime.materialize(manifest, root, target)
-                self.assertEqual(target.read_bytes(), original)
-            source.write_text('safe')
-            source.chmod(0o644)
-
-            with self.assertRaises(ValueError):
-                routing_runtime.materialize(manifest, root, target)
-            source.unlink()
-            source.symlink_to(target)
-
-            with self.assertRaises(OSError):
-                routing_runtime.materialize(manifest, root, target)
-            self.assertEqual(target.read_bytes(), original)
+        self.assertNotIn('usr/lib/systemd/system/lanrith-routing-credentials.service', files)

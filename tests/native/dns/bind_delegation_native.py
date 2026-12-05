@@ -16,7 +16,7 @@ from lanrith.compiler import render as config
 from lanrith.compiler.discovery import discovery
 from lanrith.compiler.dns import authoritative
 from lanrith.compiler.network import service_plane
-from tests.native.dns.dns_migration_native import install, install_dns_commands, run
+from tests.native.dns.dns_migration_native import install, run
 from tests.support.checks import check_fixture
 from tests.support.dns.authoritative import declaration
 
@@ -65,7 +65,6 @@ def _delegation_configuration() -> tuple[dict, str]:
 
 def _install_authority_service(value: dict) -> None:
     install(authoritative.render(value))
-    install_dns_commands(Path('/usr/lib/lanrith/lanrith'))
     for unit in ('lanrith-services', 'nftables'):
         install(
             {

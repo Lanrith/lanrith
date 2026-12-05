@@ -16,9 +16,9 @@ from lanrith.build.boot import boot_policy
 from lanrith.build.executables import build_tool
 from lanrith.compiler import render as config
 from lanrith.contracts.release import image_contract, release
-from lanrith.runtime.boot import early_unlock
-from lanrith.runtime.update import state_contract, steady_recovery
+from lanrith.runtime.update import state_contract
 from tests.support.credentials.certificates import self_signed_rsa
+from tests.support.legacy import early_unlock, fallback_state
 
 
 class BootPolicyTests(unittest.TestCase):
@@ -73,13 +73,12 @@ class BootPolicyTests(unittest.TestCase):
                 (output / 'mkosi.conf').read_text(),
             )
 
-            unit = (
-                output
-                / 'mkosi.images/initrd/mkosi.extra/usr/lib/systemd/system/lanrith-factory.service'
-            ).read_text()
-
-            self.assertIn('TimeoutStartSec=300s\n', unit)
-            self.assertIn('Type=notify\nNotifyAccess=main\nRemainAfterExit=yes\n', unit)
+            native = output / 'mkosi.images/initrd/mkosi.extra'
+            self.assertIn('headless=yes', (native / 'etc/crypttab').read_text())
+            close = (native / 'etc/systemd/system/lanrith-close-unlock.service').read_text()
+            self.assertIn('AssertSecurity=measured-uki', close)
+            self.assertIn('--bank=sha256 --pcr=15', close)
+            self.assertIn('enter-initrd', (output / 'signing-tools/ukify').read_text())
 
             secret = self.key.read_bytes()
             for tree in (output / 'mkosi.extra', output / 'mkosi.images/initrd/mkosi.extra'):
@@ -305,7 +304,7 @@ class BootPolicyTests(unittest.TestCase):
         }
 
         with self.assertRaisesRegex(release.ReleaseError, 'PCR authority'):
-            steady_recovery.validate(value)
+            fallback_state.validate(value)
 
     def test_fallback_runtime_must_match_the_signed_state_and_default_tpm_policy(self) -> None:
         """Fallback runtime must match the signed state and default TPM policy."""
@@ -337,7 +336,7 @@ class BootPolicyTests(unittest.TestCase):
             'fallback_binding': {'release': {'sequence': 9, 'uki_name': 'router_9.efi'}},
         }
         previous = {
-            'layout': 'ab-verity-v1',
+            'layout': 'ab-verity-v3',
             'image_id': 'router',
             'deployment_sequence': 9,
             'uki_name': 'router_9.efi',
@@ -348,13 +347,13 @@ class BootPolicyTests(unittest.TestCase):
             'boot': {},
         }
         with patch.object(
-            steady_recovery.factory,
+            fallback_state.factory,
             'enrollment_tokens',
             return_value=['systemd-tpm2', 'systemd-recovery'],
         ) as tokens:
-            self.assertFalse(steady_recovery.compare(installed, previous, {})['authorized_to_boot'])
+            self.assertFalse(fallback_state.compare(installed, previous, {})['authorized_to_boot'])
             tokens.assert_called_once_with({}, tpm_required=True, policy=policy)
             previous['tpm_policy']['direct_pcrs'] = [7]
 
             with self.assertRaises(release.ReleaseError):
-                steady_recovery.compare(installed, previous, {})
+                fallback_state.compare(installed, previous, {})

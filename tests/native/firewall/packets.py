@@ -136,6 +136,12 @@ def ns(name: str, *arguments: str) -> subprocess.CompletedProcess:
     return run('nsenter', '--net=/run/netns/' + name, '--', *arguments)
 
 
+def load_router_policy(path: Path, policy: str) -> None:
+    """Start each image policy with empty nftables in the fixture's private router namespace."""
+    path.write_text('flush ruleset\n' + policy)
+    ns('router', 'nft', '--file', str(path))
+
+
 def ipv6_ready(attachments: Iterable[tuple[str, str]], seconds: int = 5) -> None:
     """Wait for kernel DAD before starting a fixture's packet deadlines."""
     deadline = time.monotonic() + seconds
@@ -635,11 +641,10 @@ def exercise_extensions() -> None:
                 activation['usr/lib/lanrith/firewall-forwarding.conf'] + firewall.sysctls()
             )
             host_rules, peer_rules = work / 'host.nft', work / 'peer.nft'
-            host_rules.write_text(firewall.render(value, extension_rules=plan))
+            load_router_policy(host_rules, firewall.render(value, extension_rules=plan))
             peer_rules.write_text(
                 service_plane.namespace_firewall(value, plane, extension_rules=plan)
             )
-            ns('router', 'nft', '--file', str(host_rules))
             ns('router', '/usr/lib/systemd/systemd-sysctl', str(sysctls))
             ns('services', 'nft', '--file', str(peer_rules))
             processes.append(server('router', work, uid=1801))
@@ -650,9 +655,8 @@ def exercise_extensions() -> None:
             _check_extension_egress(uplink, client, work)
             # Removing the declarations removes every new listener/dependency;
             # fresh connections cannot inherit their previous permission.
-            host_rules.write_text(firewall.render(value))
+            load_router_policy(host_rules, firewall.render(value))
             peer_rules.write_text(service_plane.namespace_firewall(value, plane))
-            ns('router', 'nft', '--file', str(host_rules))
             ns('router', '/usr/lib/systemd/systemd-sysctl', str(sysctls))
             ns('services', 'nft', '--file', str(peer_rules))
             for gateway, _, _ in client:
@@ -772,8 +776,7 @@ def _check_inter_network_access(first: tuple, second: tuple, value: dict, rules:
             'ports': [8888],
         }
     ]
-    rules.write_text(config.render(value)['etc/nftables.conf'])
-    ns('router', 'nft', '--file', str(rules))
+    load_router_policy(rules, config.render(value)['etc/nftables.conf'])
     for _, address, family in second[2]:
         probe(
             first[0],
@@ -799,16 +802,14 @@ def _check_host_port_selection(first: tuple, second: tuple, value: dict, rules: 
         'ports': [8888],
     }
     value['access']['rules'].insert(0, scoped)
-    rules.write_text(config.render(value)['etc/nftables.conf'])
-    ns('router', 'nft', '--file', str(rules))
+    load_router_policy(rules, config.render(value)['etc/nftables.conf'])
     probe(first[0], target, 8888, allowed=False)
     for _, address, version in second[2]:
         if version == intent.IPV6:
             probe(first[0], address, 8888, allowed=True)
     value['access']['rules'][0]['action'] = 'allow'
     value['access']['rules'].pop()
-    rules.write_text(config.render(value)['etc/nftables.conf'])
-    ns('router', 'nft', '--file', str(rules))
+    load_router_policy(rules, config.render(value)['etc/nftables.conf'])
     probe(first[0], target, 8888, allowed=True)
     probe(first[0], target, 8888, allowed=False, traffic=ProbeTraffic(protocol='udp'))
     probe(first[0], target, 8889, allowed=False)
@@ -948,8 +949,7 @@ def _check_upstream_routes(uplink: list, first_client: tuple, value: dict, rules
     client6 = next(peer for _, peer, family in first_client[2] if family == intent.IPV6)
     network = value['networks'][first_client[1]]
     network['ipv6_upstream_routes'] = [remote6 + '/128']
-    rules.write_text(config.render(value)['etc/nftables.conf'])
-    ns('router', 'nft', '--file', str(rules))
+    load_router_policy(rules, config.render(value)['etc/nftables.conf'])
     for protocol in ('tcp', 'udp'):
         probe(
             first_client[0],
@@ -959,8 +959,7 @@ def _check_upstream_routes(uplink: list, first_client: tuple, value: dict, rules
             traffic=ProbeTraffic(protocol=protocol, peer=client6),
         )
     del network['ipv6_upstream_routes']
-    rules.write_text(config.render(value)['etc/nftables.conf'])
-    ns('router', 'nft', '--file', str(rules))
+    load_router_policy(rules, config.render(value)['etc/nftables.conf'])
     return remote6
 
 
@@ -999,8 +998,7 @@ def exercise(example: str) -> None:
         try:
             uplink, wan, clients, sysctls = _configure_packet_network(work, value, namespaces)
             rules = work / 'policy.nft'
-            rules.write_text(config.render(value)['etc/nftables.conf'])
-            ns('router', 'nft', '--file', str(rules))
+            load_router_policy(rules, config.render(value)['etc/nftables.conf'])
             ns('router', '/usr/lib/systemd/systemd-sysctl', str(sysctls))
             processes.extend(server(namespace, work) for namespace in namespaces)
             first_client = clients[0]
@@ -1039,8 +1037,7 @@ def exercise(example: str) -> None:
                 value['networks'][first[1]]['ipv6_upstream_routes'] = [remote6 + '/128']
                 value['networks'][second[1]]['forwarding'] = False
                 value['access'] = {'rules': [{'action': 'allow', 'from': 'any', 'to': 'any'}]}
-                rules.write_text(config.render(value)['etc/nftables.conf'])
-                ns('router', 'nft', '--file', str(rules))
+                load_router_policy(rules, config.render(value)['etc/nftables.conf'])
                 _check_client_forwarding(first, value, wan, work)
                 _check_disabled_forwarding(second, first, uplink, value, work)
             # Host output uses generated service permissions, not the access list.
@@ -1052,8 +1049,7 @@ def exercise(example: str) -> None:
             value['access'] = {
                 'rules': [{'action': 'allow', 'from': 'any', 'to': 'any', 'authorization': 'owner'}]
             }
-            rules.write_text(config.render(value)['etc/nftables.conf'])
-            ns('router', 'nft', '--file', str(rules))
+            load_router_policy(rules, config.render(value)['etc/nftables.conf'])
             for _, address, family in first_client[2]:
                 remote = next(peer for _, peer, version in uplink if version == family)
                 reject_forgery(

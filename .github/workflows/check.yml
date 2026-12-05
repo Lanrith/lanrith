@@ -16,12 +16,21 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: .go-version
+          cache: false
       - name: Install test tools
         run: |
           sudo apt-get update -qq
           sudo apt-get install --yes python3-yaml python3-venv nftables unbound kea-dhcp4-server chrony
           python3 -m venv "$RUNNER_TEMP/test-env"
           "$RUNNER_TEMP/test-env/bin/pip" install --only-binary=:all: --require-hashes -r requirements.txt -r requirements-dev.txt
+      - name: Install the pinned exporter for the native Chrony test
+        run: |
+          revision=$(jq -er '.commit' builders/chrony-exporter/source.json)
+          GOBIN="$RUNNER_TEMP/ntp-tools" go install "github.com/superq/chrony_exporter@$revision"
+          sudo install -m 0755 "$RUNNER_TEMP/ntp-tools/chrony_exporter" /usr/bin/prometheus-chrony-exporter
       - name: Python formatting, lint, package boundaries and unit tests
         run: make -k check-python PYTHON="$RUNNER_TEMP/test-env/bin/python" RUFF="$RUNNER_TEMP/test-env/bin/ruff"
       - name: Source checks and native service parsers

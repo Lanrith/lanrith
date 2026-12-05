@@ -63,11 +63,14 @@ def main() -> None:
     alloy = json.loads(alloy_path.read_text())
     exporter_path = ROOT / 'builders/node-exporter/source.json'
     exporter = json.loads(exporter_path.read_text())
+    chrony_path = ROOT / 'builders/chrony-exporter/source.json'
+    chrony = json.loads(chrony_path.read_text())
     releases = json.loads(fetch('https://go.dev/dl/?mode=json'))
     supported = [item['version'].removeprefix('go') for item in releases if item.get('stable')]
     for data, key, image_key, prefix in (
         (alloy, 'go_version', 'go_image', ''),
         (exporter, 'go_version', 'builder', 'go'),
+        (chrony, 'go_version', 'builder', 'go'),
     ):
         current = data[key].removeprefix('go')
         choices = [value for value in supported if version(value)[:2] == version(current)[:2]]
@@ -112,6 +115,7 @@ def main() -> None:
         'alloy': 'grafana/alloy',
         'beyla': 'grafana/beyla',
         'node-exporter': 'prometheus/node_exporter',
+        'chrony-exporter': 'SuperQ/chrony_exporter',
         'unbound': 'NLnetLabs/unbound',
         'vpp': 'FDio/vpp',
         'tayga': 'apalrd/tayga',
@@ -151,6 +155,7 @@ def main() -> None:
     for path, value in (
         (alloy_path, alloy),
         (exporter_path, exporter),
+        (chrony_path, chrony),
         (ROOT / 'docs/upstream-proposals.json', {'schema': 1, 'candidates': proposals}),
     ):
         path.write_text(json.dumps(value, sort_keys=True, indent=2) + '\n')

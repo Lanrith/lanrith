@@ -17,8 +17,10 @@ from typing import Concatenate, ParamSpec, TypeVar
 from unittest.mock import patch
 
 from tests.support.credentials.certificates import self_signed_rsa
+from tests.support.network.intent import minimal
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
+from lanrith.build.boot import boot_policy
 from lanrith.build.release.signing import sign
 from lanrith.contracts.release import release
 from lanrith.runtime.update import image_operation as operation
@@ -57,7 +59,11 @@ class AdmissionTests(unittest.TestCase):
         self.addCleanup(self.stack.close)
         self.stack.enter_context(patch.object(update, 'IMAGE_LOCK_DIR', self.lockdir))
         self.stack.enter_context(patch.object(runtime, 'BOOT_OBSERVATION', self.root / 'boot.json'))
+        base = self.root / 'base.tar'
+        base.write_bytes(b'synthetic-base')
+        contract = boot_policy.contract(minimal(), base, self.authorities[0][1], None, {})
         self.value = {
+            'image_contract': contract,
             'image_id': 'lanrith',
             'update_image_id': 'lanrith',
             'deployment_sequence': 10,
@@ -84,6 +90,7 @@ class AdmissionTests(unittest.TestCase):
                 purpose='update', version='0.1.0', sequence=11, configuration_sha256='b' * 64
             ),
             files=self.files,
+            image_contract=contract,
         )
         (self.source / 'release.json').write_bytes(release.canonical(self.manifest))
         sign(self.source, self.authorities[0][0])
@@ -97,7 +104,7 @@ class AdmissionTests(unittest.TestCase):
             patch.object(update, 'root_disk', return_value=('/dev/fixture', {1, 2}))
         )
         self.stack.enter_context(patch.object(update, 'geometry', return_value=[]))
-        self.stack.enter_context(patch.object(update, 'upload_limits'))
+        self.stack.enter_context(patch.object(update, 'plan'))
         self.stack.enter_context(patch.dict(os.environ, {'INVOCATION_ID': 'c' * 32}))
 
     def test_signature_identity_and_payload_before_publication(self) -> None:

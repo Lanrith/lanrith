@@ -18,7 +18,7 @@ from lanrith.compiler import render as config
 from lanrith.compiler.dns import observations as generation
 from lanrith.compiler.extensions import extension_observations
 from lanrith.contracts.release.release import ReleaseError
-from lanrith.runtime.dns import dns_observations_runtime as runtime
+from lanrith.runtime.observations import dns_observations_runtime as runtime
 from tests.support.extensions.extension_network import IDENTITIES, manifest
 from tests.unit.compiler.extensions.test_extension_network import settings
 
@@ -97,6 +97,9 @@ class DnsObservationAdmissionTests(unittest.TestCase):
 
         with self.assertRaises(ReleaseError):
             extension_observations.resolve(value, [declarations], service='dns')
+        for reader in ({**OBSERVER, 'gid': True}, {**OBSERVER, 'user': 'invalid account'}):
+            with self.subTest(reader=reader), self.assertRaises(ReleaseError):
+                generation.render(reader)
         for kind in ('users', 'groups'):
             identities = copy.deepcopy(IDENTITIES)
             identities[kind][0]['name'] = 'lanrith-dns-observer'
@@ -157,7 +160,8 @@ class DnsObservationAdmissionTests(unittest.TestCase):
             self.assertTrue((overlay / 'usr/lib/lanrith/dns-observations-runtime').is_file())
             self.assertTrue(
                 (
-                    overlay / 'usr/lib/lanrith/lanrith/runtime/dns/dns_observations_runtime.py'
+                    overlay
+                    / 'usr/lib/lanrith/lanrith/runtime/observations/dns_observations_runtime.py'
                 ).is_file()
             )
             self.assertNotIn(

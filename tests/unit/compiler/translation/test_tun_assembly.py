@@ -2,7 +2,6 @@
 
 import io
 import json
-import os
 import tarfile
 import tempfile
 import unittest
@@ -14,14 +13,12 @@ from lanrith.build import credential_image, owner_inputs
 from lanrith.compiler import render as config
 from lanrith.compiler.policy import policy_agent
 from lanrith.contracts.release.release import ReleaseError
-from lanrith.runtime.boot import boot_health
-from lanrith.runtime.policy import policy_runtime
-from lanrith.runtime.translation import translation_runtime
+from tests.native.boot import boot_health
 from tests.support.credentials import credential_image as credential_image_module
 from tests.support.extensions.extension_network import manifest
 from tests.support.extensions.extension_observations import settings
 from tests.support.network.intent import minimal
-from tests.support.translation import nat64_runtime
+from tests.support.translation import nat64_runtime, routes
 
 
 class TunAssemblyTests(unittest.TestCase):
@@ -196,14 +193,9 @@ class TunAssemblyTests(unittest.TestCase):
         contract = policy_agent.runtime_contract(config.normalize(settings()))
 
         self.assertEqual(contract['backend'], 'tun')
-        with tempfile.TemporaryDirectory() as temporary:
-            path = Path(temporary) / 'runtime.json'
-            for mutation in ({'backend': 'legacy'}, {'backend': None}, {'guard_interfaces': []}):
-                path.write_text(json.dumps({**contract, **mutation}))
-                path.chmod(0o600)
-
-                with self.assertRaises(policy_runtime.PolicyRuntimeError):
-                    policy_runtime.load_contract(path, owner=os.getuid())
+        for mutation in ({'backend': 'legacy'}, {'backend': None}, {'guard_interfaces': []}):
+            with self.subTest(mutation=mutation), self.assertRaises(ReleaseError):
+                policy_agent.validate_runtime_contract({**contract, **mutation})
 
     def test_native_boot_probes_do_not_require_legacy_allocation_supervisor(self) -> None:
         """Native boot probes do not require legacy allocation supervisor."""
@@ -221,7 +213,7 @@ class TunAssemblyTests(unittest.TestCase):
             patch.object(boot_health, 'command', return_value='active'),
             patch.object(boot_health, 'check_interface'),
             patch.object(boot_health, 'check_dns'),
-            patch.object(translation_runtime, 'status') as native,
+            patch.object(routes, 'status') as native,
             patch.object(nat64_runtime, 'status') as legacy,
         ):
             boot_health.check(plan)

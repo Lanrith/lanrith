@@ -177,9 +177,12 @@ def normalize(hardware: dict) -> set[str]:
             'machine_id',
             'watchdog',
             'fancontrol',
+            'diagnostics',
         },
         {'interfaces'},
     )
+    if 'diagnostics' in hardware:
+        require(type(hardware['diagnostics']) is bool, 'Hardware diagnostics requires a boolean.')
     if 'machine_id' in hardware:
         require(
             isinstance(hardware['machine_id'], str)

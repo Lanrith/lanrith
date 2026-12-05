@@ -1,0 +1,443 @@
+# Full schema-1 owner configuration for a fictional router. Validate from the repository root with
+#   python3 -m lanrith validate examples/full.yaml
+# Two client VLANs share a trunk with a lab VLAN. SSH uses a separate management port.
+# Supply your own hardware selectors, machine ID, SSH key, trust and credential files for a build.
+schema: 1
+hostname: reference-router
+
+hardware:
+  architecture: x86-64
+  machine_id: 'a1b2c3d4e5f60718293a4b5c6d7e8f90'  # Generate once per router.
+  interfaces:
+    # Each physical interface takes one selector. The driver here matches only the management NIC.
+    wan:
+      match: {mac: '02:00:00:00:01:01'}
+      name: wan0
+      owner: linux
+      state: up
+      mtu: 1500
+    trunk:
+      match: {path: 'pci-0000:03:00.0'}
+      name: trunk0
+    admin:
+      match: {driver: igc}
+      name: mgmt0
+  boot:
+    secure_boot: true
+    tpm: required                  # disabled selects passphrase-based state encryption.
+    console: ttyS0,115200n8
+    recovery_console: ttyS0
+  storage:
+    target: /dev/disk/by-id/ata-EXAMPLE_ROUTER_DISK
+    esp_mib: 1024
+    root_mib: 4096                 # Per root slot. The router has two slots.
+    state_mib: 65536
+  watchdog:
+    mode: auto                     # auto, required or disabled. Scalar shorthand is watchdog: auto.
+    device: /dev/watchdog0
+    timeout_seconds: 60
+  acceleration:
+    pci: ['0000:05:00.0']          # Dedicated function for the VPP provider.
+    hugepages_mib: 2048
+  # For a dormant VPP port, remove acceleration and disable the VPP provider. Set
+  # trunk.match to {mac: '02:00:00:00:03:01'} and add this entry under interfaces.
+  # Pass --hardware-facts and --hardware-facts-sha256 when validating or rendering.
+  # spare:
+  #   match: {mac: '02:00:00:00:05:01'}
+  #   name: spare0
+  #   owner: vpp
+  #   state: down
+  # Firmware supplies cooling. Software cooling requires a qualified board profile.
+  fancontrol: {enabled: false}
+
+addressing:
+  ula_prefix: 'fd42:1234:5678::/48'
+  services:
+    ipv4: 10.250.254.0/24
+    ipv6: 'fd42:1234:5678:fe02::/64'
+
+uplink:
+  interface: wan
+  # Directory policy with this NAT setup needs static WAN addresses. minimal.yaml shows DHCP and IPv6 RA.
+  ipv4: static                     # Also accepts dhcp or disabled.
+  ipv6: static                     # Also accepts ra or disabled.
+  addresses: [192.0.2.2/24, '2001:db8:100::2/64']
+  gateways: [192.0.2.1, '2001:db8:100::1']
+  downstream_prefix: '2001:db8:200::/48'
+  delivery: routed                 # Use on_link when the provider places the /48 on the WAN link.
+  private_services: [10.99.0.53]
+  masquerade: true
+  upload_shaping: {mbps: 100}
+  # Equivalent static shorthand replaces ipv4, ipv6, addresses, gateways, downstream_prefix and delivery.
+  # ipv4: {address: 192.0.2.2/24, gateway: 192.0.2.1}
+  # ipv6:
+  #   address: '2001:db8:100::2/64'
+  #   gateway: '2001:db8:100::1'
+  #   downstream_prefix: '2001:db8:200::/48'
+  #   delivery: routed
+  # upload_mbps: 100               # Replaces upload_shaping.
+
+networks:
+  home:
+    interface: trunk
+    name: trunk0.10
+    vlan: 10
+    role: lan
+    ipv4: {subnet: 10.20.10.0/24, address: 10.20.10.1}
+    ipv6: {subnet_id: 0x10, ra: true, gua: true}  # Subnet 10 (hex) of the ULA and provider /48s.
+    additional_subnets: [10.20.11.0/24]           # Adds an on-link gateway at 10.20.11.1.
+    routed_prefixes: [10.20.30.0/24]               # See the matching route under routing.static_routes.
+    forwarding: true
+    dns: true
+    ntp: true
+    dhcp4:
+      enabled: true
+      id: 1010                     # Retain this ID when migrating Kea leases.
+      pools: [10.20.10.100-10.20.10.149, 10.20.10.160-10.20.10.199]
+      reservations:
+        - mac: '02:00:00:20:10:25'
+          address: 10.20.10.25
+          hostname: workstation
+  devices:
+    interface: trunk
+    vlan: 20
+    # Explicit gateway addresses are an alternative to the ipv4/ipv6 shorthand on home.
+    addresses: [10.20.20.1/24, 'fd42:1234:5678:20::1/64']
+    ra: true
+    dns: true
+    ntp: true
+    dhcp4:
+      id: 1020
+      pool: [10.20.20.100, 10.20.20.199]          # Two endpoints for a single inclusive pool.
+  management:
+    interface: admin               # Untagged management on its own port.
+    role: management
+    ipv4: 10.20.99.0/24
+    forwarding: false
+    ra: false
+    dns: false
+    ntp: false
+  lab:
+    interface: trunk
+    vlan: 40
+    ipv4: 10.20.40.0/24
+    # Boot health looks for the gateway here. The example-lab extension must create the
+    # namespace and place trunk0.40 and its gateway address in it.
+    namespace: example-lab
+    forwarding: false
+    dns: false
+    ntp: false
+
+groups:
+  workstation: [10.20.10.25, 'fd42:1234:5678:10::25']
+  monitors: ['fd42:1234:5678:10::50-fd42:1234:5678:10::53']
+  branch: ['fd42:1234:5678:300::/64']
+  service-vips: ['fd42:1234:5678:400::/120']
+
+translation:
+  nat64:
+    enabled: true
+    internet_pool: 10.250.224.0/20
+    private_pool: 10.250.208.0/20
+  nat46:
+    enabled: true
+    pool: 10.250.200.0/24
+    mappings:
+      portal: {ipv4: 10.250.200.10, ipv6: 'fd42:1234:5678:400::80'}  # A service VIP learned over BGP.
+
+access:
+  default: deny
+  rules:
+    # Endpoints accept a network name, uplink, any, an address or a selector.
+    # Protocols are any, tcp, udp, sctp, icmp, icmpv6, gre, esp and ah. TCP, UDP and SCTP take ports.
+    - name: Block the retired upstream host
+      action: deny
+      from: [home, devices]
+      to: {interface: wan0, addresses: 203.0.113.99}
+    - name: Workstation web access
+      description: Permit HTTPS and HTTP/3 from the reserved workstation on the home VLAN.
+      action: allow
+      authorization: owner
+      from: {network: home, group: workstation, mac: '02:00:00:20:10:25'}
+      to: uplink
+      protocol: [tcp, udp]
+      ports: [443]
+      states: [new, established, related]
+    - name: Admitted devices may reach the portal
+      action: allow
+      authorization: directory
+      from: devices
+      to: {network: home, alias_target: portal}
+      protocol: tcp
+      ports: [443]
+    - name: Workstation HTTPS through NAT64
+      action: allow
+      authorization: inherit
+      from: {network: home, addresses: 'fd42:1234:5678:10::25'}
+      to: {translation: nat64}     # {translation: nat46} selects the IPv4 alias pool.
+      family: ipv6
+      protocol: tcp
+      ports: [443]
+  delegation_limits:
+    # These ranges and endpoints are protected from directory-issued grants.
+    networks: [{group: branch}]
+    endpoints:
+      - name: Directory TLS
+        addresses: [10.20.10.30, 'fd42:1234:5678:10::30']
+        protocol: tcp
+        ports: [636]
+
+# Packet-specific matches require a profile without directory policy. For example,
+# this block can replace access in examples/simple.yaml.
+# access:
+#   default: deny
+#   rules:
+#     - action: deny
+#       from: home
+#       to: {network: uplink, addresses: 203.0.113.99}
+#       protocol: tcp
+#       ports: [443]
+#       states: [new]
+#       direction: original
+#       tcp_flags: [syn]
+#     - {action: allow, from: home, to: uplink, protocol: tcp, ports: [443]}
+#     - action: allow
+#       from: home
+#       to: uplink
+#       family: ipv4
+#       protocol: icmp
+#       icmp_types: [echo-request]
+#       icmp_codes: [0]
+#
+# Older owner files can replace the entire access section with this shorthand.
+# access:
+#   internet: [home]
+#   between_networks:
+#     - {from: home, to: devices, protocol: tcp, ports: [443]}
+
+routing:
+  static_routes:
+    - {to: 10.20.30.0/24, network: home, on_link: true}
+  bgp:
+    enabled: true
+    asn: 64512
+    network: home
+    # Check actual import filters against the expected origins of selected allocations.
+    import_ownership:
+      - {prefix: 'fd42:1234:5678:300::/64', origins: ['fd42:1234:5678:10::2', 'fd42:1234:5678:10::200/124']}
+      - {prefix: 'fd42:1234:5678:301::/64', origins: []}
+    peer_groups:
+      fabric:
+        network: home
+        remote_asn: 64513
+        peers: {node-a: 'fd42:1234:5678:10::2'}
+        dynamic:
+          enabled: true
+          range: 'fd42:1234:5678:10::200/124'
+          maximum_peers: 8
+        credential: bgp_fabric
+        hold_seconds: 90
+        maximum_prefixes: 32
+        import:
+          - {group: branch, exact: true, purpose: network, fallback: bgp_only}
+          # routing_table (the default) follows the remaining routes after withdrawal.
+          - {group: service-vips, prefix_length: 128, purpose: service, reply_mode: dsr}
+        services: [dns, ntp]
+  asymmetric_replies:
+    - name: Direct server return from a service address
+      mode: tcp_dsr                # icmp_echo_reply matches IPv6 echo replies.
+      from: {network: home, addresses: 'fd42:1234:5678:400::80'}
+      to: {network: devices, addresses: 'fd42:1234:5678:20::/64'}
+
+services:
+  dns:
+    enabled: true
+    # configuration: example-platform  # Select an extension that implements DNS.
+    domain: site.example.test
+    upstreams: [10.99.0.53, '2001:db8:100::53']
+    blocked_domains: [blocked.example.test]
+    authoritative:
+      enabled: true
+      primary_zone: site.example.test
+      zones:
+        site.example.test:
+          persistent: true
+          records:
+            devices-gateway: {A: {network: devices}, AAAA: {network: devices}}
+            portal: {A: {alias: portal}, AAAA: {alias: portal}}
+            directory: {A: 10.20.10.30, AAAA: 'fd42:1234:5678:10::30'}
+            www: {CNAME: portal.site.example.test.}
+          records_from:
+            - {bgp_peers: fabric, suffix: peers}
+      writers:
+        updater:
+          zone: site.example.test
+          sources: {network: home, addresses: 10.20.10.21}
+          grants:
+            - {subtree: apps, types: [A, AAAA, CNAME, SRV, TXT]}
+          key_name: zone-updater
+          credential: dns_tsig
+          zone_transfer: true
+  dhcp4:
+    enabled: true
+    # configuration: example-platform
+  ntp:
+    enabled: true
+    # configuration: example-platform
+    upstreams: [192.0.2.123, '2001:db8:100::123']
+  discovery:
+    enabled: true
+    # configuration: example-platform
+    domain: discovery.site.example.test
+    alias_prefix: lab-
+    networks: [home, devices]
+    additional_sources:
+      - {network: home, addresses: 10.20.11.0/24}
+    browse: [_ipp._tcp, _https._tcp]
+    external_publishers:
+      fabric:
+        network: home
+        clients: {group: branch}
+        addresses: {group: service-vips}
+    exclude: [10.20.99.0/24]
+    views: {house: home, devices: devices}
+    default_view: house
+  # Provider switches select features in an admitted extension. This example uses
+  # one for VPP. The other features use the built-in settings elsewhere in this file.
+  vpp:     {enabled: true,  configuration: example-platform}
+  bgp:     {enabled: false, configuration: example-platform}
+  nat64:   {enabled: false, configuration: example-platform}
+  nat46:   {enabled: false, configuration: example-platform}
+  radius:  {enabled: false, configuration: example-platform}
+  policy:  {enabled: false, configuration: example-platform}
+  metrics: {enabled: false, configuration: example-platform}
+  snmp:    {enabled: false, configuration: example-platform}
+  logs:    {enabled: false, configuration: example-platform}
+  ids:     {enabled: false, configuration: example-platform}
+
+identity:
+  directories:
+    inventory:
+      enabled: true
+      url: ldaps://directory.site.example.test:636     # Also accepts ldap+starttls.
+      addresses: [10.20.10.30, 'fd42:1234:5678:10::30']
+      base_dn: dc=example,dc=test
+      bind_dn: cn=router-reader,dc=example,dc=test
+      credential: directory_bind
+      ca_file: trust/directory.pem
+      source_service: radius       # The server needs a return route to the RADIUS service address.
+  policy:
+    enabled: true
+    directory: inventory
+    networks: [devices]
+  radius:
+    enabled: true
+    network: home                  # The NAS clients and upstream proxy are on home.
+    clients:
+      switch:
+        address: 10.20.10.40
+        kind: wired_mab
+        port: 7                    # NAS port used for wired fallback.
+        transport: udp
+        credential: radius_switch
+      wifi:
+        address: 10.20.10.41
+        kind: wireless_mac
+        transport: udp
+        credential: radius_wifi
+    admission:
+      directory: inventory
+      group_dn: cn=devices,ou=groups,dc=example,dc=test
+      provider_policy:             # Example provider export. Supply the measured release binding.
+        provider: inventory-admission
+        revision: dd52b60035b0ac6fcec270348aac7b4e2a524d22d39b17042a16199191ee1a74
+        binding_sha256: 264bbf998e9232d5fda324494ffb93745313b0262633a11b14505f67b4d34b1f
+      network: devices             # Successful admission selects VLAN 20.
+    proxy: {address: 10.20.10.32, transport: udp, credential: radius_upstream}
+    fallback:
+      enabled: true
+      clients: [switch]
+      provider_response_seconds: 2
+      nas_retry_seconds: 6
+
+observability:
+  metrics:
+    enabled: true
+    clients: [{network: home, group: monitors}]
+  snmp:
+    enabled: true
+    clients: [{network: home, group: monitors}]     # SNMPv3 collectors use IPv6.
+    username: reference-monitor
+    credential: snmp_user
+  logs:
+    enabled: true
+    endpoint: 'https://10.20.10.31/otlp'
+    tls_server_name: logs.site.example.test
+    authentication: basic          # For none, omit username and credential.
+    username: reference-router
+    credential: logs_password
+  ids:
+    enabled: true
+
+administration:
+  networks: [management]
+  username: operator
+  ssh_port: 2222
+  authorized_keys:
+    - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFhpcHJoRXhhbXBsZU9ubHlOb3RBVXNlcklkZW50aXR5 example-only
+  host_key_state: /var/lib/lanrith/ssh-host-keys
+  host_key_rotation: retain        # A fresh 32-digit lowercase hex generation rotates the host key.
+  root_access: enabled             # disabled requires serial.enabled to be false.
+  serial:
+    enabled: true                  # Assembly takes a separate --serial-passphrase-hash.
+    tty: ttyS0
+    timeout_seconds: 300
+
+extensions:
+  # The integration lock pins each enabled extension's manifest for assembly.
+  - {id: example-platform, enabled: true}
+  - {id: example-lab, enabled: true}       # Standalone extension for the lab namespace and account.
+  - {id: example-dashboard, enabled: false}
+  # The equivalent list of active IDs is extensions: [example-platform, example-lab].
+
+# Absolute paths on the build host. Supply private files (0400 or 0600) for the active consumers.
+credentials:
+  dns_tsig:        {file: /run/private-build/dns-tsig}
+  bgp_fabric:      {file: /run/private-build/bgp-fabric}
+  directory_bind:  {file: /run/private-build/directory-bind}
+  radius_switch:   {file: /run/private-build/radius-switch}
+  radius_wifi:     {file: /run/private-build/radius-wifi}
+  radius_upstream: {file: /run/private-build/radius-upstream}
+  logs_password:   {file: /run/private-build/logs-password}
+  snmp_user:       {file: /run/private-build/snmpd.conf}
+  example-lab/bootstrap: {file: /run/private-build/lab-bootstrap.json}
+
+runtime:
+  # Older images used runtime credential paths. This example of that syntax
+  # requires omitting the top-level credentials map. New builds take image credentials.
+  # credentials:
+  #   directory_bind: /var/lib/lanrith/credentials/directory_bind
+  credential_headers:
+    snmp_user: |
+      # Example SNMPv3 credential file
+  service_identities:
+    # Assert an existing account supplied by example-lab.
+    example-agent: {uid: 2400, gid: 2400, home: /var/lib/example-agent, shell: /usr/sbin/nologin}
+  trust:
+    # Replace this example public CA with the CA that signs the directory server certificate.
+    trust/directory.pem: |
+      -----BEGIN CERTIFICATE-----
+      MIIBojCCAUmgAwIBAgIBATAKBggqhkjOPQQDAjAnMSUwIwYDVQQDDBxMYW5yaXRo
+      IEV4YW1wbGUgRGlyZWN0b3J5IENBMB4XDTI2MTEyNzEwNDAzMFoXDTM2MTEyNDEw
+      NDAzMFowJzElMCMGA1UEAwwcTGFucml0aCBFeGFtcGxlIERpcmVjdG9yeSBDQTBZ
+      MBMGByqGSM49AgEGCCqGSM49AwEHA0IABPAgQ3cPL0ldonJwxROf0Iy3WtfG8s/j
+      uoFHUZrGr9Z7w8B45hgisgSUaU6dTaYpGYn+PGkZbP5kdRFsYDpml+qjZjBkMB0G
+      A1UdDgQWBBRJvcTrybeCdi0kSAA0oZ4gL7aq8DAfBgNVHSMEGDAWgBRJvcTrybeC
+      di0kSAA0oZ4gL7aq8DASBgNVHRMBAf8ECDAGAQH/AgEAMA4GA1UdDwEB/wQEAwIB
+      BjAKBggqhkjOPQQDAgNHADBEAiBhEFuO4rGwl1YRgo6G1YWPEr3giUinT5PHPAvU
+      rLj28wIgd6ThdUfHDwLFNrnwc5x+A9PugQhJYceU43aGXUeqLWs=
+      -----END CERTIFICATE-----
+
+release:
+  image_id: example-router
+  sequence_floor: 1

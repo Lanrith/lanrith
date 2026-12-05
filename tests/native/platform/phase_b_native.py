@@ -24,6 +24,7 @@ from lanrith.compiler.translation import tun_policy
 from lanrith.runtime.network import service_runtime
 from tests.support.checks import check_fixture
 from tests.support.network.intent import minimal
+from tests.support.network.service_plane import stage_network_commands
 
 if TYPE_CHECKING:
     from typing import Unpack
@@ -412,16 +413,18 @@ assert not any(
     name in sys.modules
     for name in ('lanrith.compiler.render', 'lanrith.compiler.intent', 'lanrith.build.assembly')
 )
-from lanrith.runtime.boot import boot_health
+import runpy
+probe = runpy.run_path(sys.argv[3])
 
 # This preliminary stage has only built the interfaces. The systemd guest
 # exercises the complete acceptance decision with named, Unbound and Kea.
 plan = json.loads(pathlib.Path(sys.argv[2]).read_bytes())
 for interface in plan['interfaces']:
-    boot_health.check_interface(interface, lambda args, label: boot_health.command(args))
+    probe['check_interface'](interface, lambda args, label: probe['command'](args))
 """,
         str(compiled / 'usr/lib/lanrith'),
         str(compiled / 'usr/share/lanrith/health.json'),
+        str(Path(__file__).resolve().parents[1] / 'boot/boot_health.py'),
     )
     checks.append(
         'installed boot runtime imports and inspects real gateways without source YAML or compiler'
@@ -695,6 +698,7 @@ def main() -> None:
         plane = json.loads(files['usr/share/lanrith/service-plane.json'])
         started = False
         try:
+            stage_network_commands(plane)
             service_runtime.start(plane)
             started = True
             checks.append('generated namespace and host firewalls loaded')

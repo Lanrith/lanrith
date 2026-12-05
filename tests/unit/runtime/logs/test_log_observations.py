@@ -108,27 +108,23 @@ class LogObservationContractTests(unittest.TestCase):
         native = json.loads(
             logs.render(settings(), observer=OBSERVER)['usr/share/lanrith/logs.json']
         )
-        with tempfile.TemporaryDirectory() as temporary:
-            path = Path(temporary) / 'logs.json'
-            for observer in (
-                OBSERVER,
-                None,
-                {},
-                {**OBSERVER, 'uid': True},
-                {**OBSERVER, 'uid': 0},
-                {**OBSERVER, 'gid': 60000},
-                {**OBSERVER, 'path': '/outside/events'},
-                {**OBSERVER, 'user': 'bad\nname'},
-            ):
-                path.write_text(json.dumps({**native, 'observer': observer}))
-                path.chmod(0o600)
+        for observer in (
+            OBSERVER,
+            None,
+            {},
+            {**OBSERVER, 'uid': True},
+            {**OBSERVER, 'uid': 0},
+            {**OBSERVER, 'gid': 60000},
+            {**OBSERVER, 'path': '/outside/events'},
+            {**OBSERVER, 'user': 'bad\nname'},
+        ):
+            with self.subTest(observer=observer):
+                policy = {**native, 'observer': observer}
                 if observer == OBSERVER:
-                    self.assertEqual(
-                        logs_runtime.load(path, owner=os.getuid())['observer'], OBSERVER
-                    )
+                    self.assertEqual(logs.validate_manifest(policy)['observer'], OBSERVER)
                 else:
                     with self.assertRaises(ValueError):
-                        logs_runtime.load(path, owner=os.getuid())
+                        logs.validate_manifest(policy)
 
 
 @unittest.skipUnless(os.geteuid() == 0, 'Native group custody requires isolated root.')

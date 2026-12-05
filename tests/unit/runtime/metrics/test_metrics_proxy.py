@@ -66,6 +66,7 @@ class ProxyTests(unittest.IsolatedAsyncioTestCase):
             'listeners': ['10.15.0.2'],
             'source': '10.15.0.2',
             'backend': '10.15.0.1',
+            'chrony': True,
         }
         ready = asyncio.Event()
 
@@ -103,6 +104,26 @@ class ProxyTests(unittest.IsolatedAsyncioTestCase):
         response = HTTPResponse(sock)
         response.begin()
         return response
+
+    async def test_chrony_scrape_uses_only_the_selected_loopback_destination(self) -> None:
+        """Exercise the request allowlist, upstream path and bounded response on the NTP profile."""
+        request = b'GET /chrony HTTP/1.1\r\n\r\n'
+        self.assertFalse(relay.valid_request(request))
+        self.assertTrue(relay.valid_request(request, chrony=True))
+        self.assertFalse(
+            relay.valid_request(request.replace(b'/chrony', b'/chrony?debug'), chrony=True)
+        )
+
+        upstream = Writer()
+        self.backend.return_value = (reader(HEADER + b'Content-Length: 2\r\n\r\nok'), upstream)
+        client = Writer()
+        await self.proxy(reader(request), client)
+
+        self.backend.assert_awaited_once_with(
+            '127.0.0.1', 9123, local_addr=None, limit=relay.BLOCK_BYTES
+        )
+        self.assertTrue(upstream.data.getvalue().startswith(b'GET /metrics HTTP/1.1\r\n'))
+        self.assertTrue(client.data.getvalue().endswith(b'\r\n\r\nok'))
 
     async def test_each_request_version_gets_identical_complete_bytes_and_explicit_framing(
         self,

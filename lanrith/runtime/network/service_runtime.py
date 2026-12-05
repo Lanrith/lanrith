@@ -4,7 +4,6 @@ import ctypes
 import fcntl
 import json
 import os
-import secrets
 import stat
 import subprocess
 import sys
@@ -113,13 +112,21 @@ def save(state: dict) -> None:
     stage.replace(STATE)
 
 
+def attachments(plane: dict) -> list[dict]:
+    """Return the image's service pair and any VPP attachments."""
+    return [
+        {'names': [plane['host_link'], plane['service_link']], 'macs': plane['macs']},
+        *plane.get('additional_pairs', []),
+    ]
+
+
 def provenance(plane: dict) -> dict:
     """Record the current boot, parent namespace and selected service link identities."""
     return {
         'schema': 1,
         'boot': Path('/proc/sys/kernel/random/boot_id').read_text().strip(),
         'parent': identity(CURRENT.stat()),
-        'names': [plane[key] for key in ('namespace', 'host_link', 'service_link')],
+        'names': [plane['namespace'], *[p['names'] for p in attachments(plane)]],
     }
 
 
@@ -141,6 +148,8 @@ def read_state(plane: dict) -> dict | None:
         state = json.load(stream)
     require(
         all(state.get(k) == v for k, v in provenance(plane).items())
+        and [{k: pair[k] for k in ('names', 'macs')} for pair in state['pairs']]
+        == attachments(plane)
         and state['ns'] != state['parent'],
         'Service ownership belongs to a different lifecycle',
     )
@@ -176,8 +185,7 @@ def create(plane: dict) -> dict:
         state.update(
             ns=identity(CURRENT.stat()),
             slots=[identity(os.fstat(pin_slot)), identity(os.fstat(public_slot))],
-            macs=['02:' + secrets.token_bytes(5).hex(':') for _ in range(2)],
-            indices=None,
+            pairs=[{**pair, 'indices': None} for pair in attachments(plane)],
             ready=False,
         )
         save(state)
@@ -187,29 +195,32 @@ def create(plane: dict) -> dict:
         run(['mount', '--no-canonicalize', '--bind', str(CURRENT), str(PIN)])
         os.link(f'/proc/self/fd/{public_slot}', public, src_dir_fd=public_slot)
         run(['mount', '--no-canonicalize', '--bind', str(PIN), str(public)])
-    host, peer = plane['host_link'], plane['service_link']
-    run(
-        [
-            'ip',
-            'link',
-            'add',
-            host,
-            'address',
-            state['macs'][0],
-            'type',
-            'veth',
-            'peer',
-            'name',
-            peer,
-            'address',
-            state['macs'][1],
-            'netns',
-            str(PIN),
-        ]
-    )
-    state['indices'] = [links()[host]['ifindex'], links(PIN)[peer]['ifindex']]
-    save(state)
+    for pair in state['pairs']:
+        attach_peer(state, pair)
     return state
+
+
+def attach_peer(state: dict, pair: dict) -> None:
+    """Move a down networkd peer only after its reciprocal link identity is durable."""
+    host, peer = pair['names']
+    devices = links()
+    if host not in devices and peer not in devices:
+        # Deleting an owned pair on stop removes networkd's netdev. A reload recreates it.
+        run(['systemctl', 'reload', 'systemd-networkd.service'])
+    deadline = time.monotonic() + 8
+    while True:
+        devices = links()
+        left, right = devices.get(host), devices.get(peer)
+        if left or right:
+            require(verified_pair(pair, left, right), 'Conflicting namespace attachment')
+            require(all('UP' not in row['flags'] for row in (left, right)), 'Active attachment')
+            break
+        require(time.monotonic() < deadline, 'Timed out waiting for the configured networkd veth')
+        time.sleep(0.1)
+    pair['indices'] = [left['ifindex'], right['ifindex']]
+    save(state)
+    run(['ip', 'link', 'set', 'dev', peer, 'netns', str(PIN)])
+    require(verified_pair(pair, links().get(host), links(PIN).get(peer)), 'Attachment changed')
 
 
 def links(namespace: Path | None = None) -> dict:
@@ -228,7 +239,11 @@ def verified_pair(state: dict, host: dict | None, peer: dict | None) -> bool:
     return (
         all(row.get('linkinfo', {}).get('info_kind') == 'veth' for row in pair)
         and [row.get('address') for row in pair] == state['macs']
-        and [row.get('link_index') for row in pair] == indices[::-1]
+        and all(
+            row.get('link_index') == other['ifindex']
+            or (row.get('link_index') is None and row.get('link') == other['ifname'])
+            for row, other in ((host, peer), (peer, host))
+        )
         and (state['indices'] is None or state['indices'] == indices)
     )
 
@@ -244,16 +259,48 @@ def remove_handle(path: Path, namespace: list[int] | None, slot: list[int] | Non
         path.unlink(missing_ok=True)
 
 
+def check_unclaimed(public: Path, plane: dict, root_links: dict) -> None:
+    """Allow only a clean networkd pair before taking namespace ownership."""
+    require(file_id(public) is None and file_id(PIN) is None, 'Unexpected namespace handle')
+    for pair in attachments(plane):
+        host, peer = pair['names']
+        if host in root_links or peer in root_links:
+            require(
+                verified_pair(
+                    {**pair, 'indices': None}, root_links.get(host), root_links.get(peer)
+                ),
+                'Service attachment exists without an ownership record',
+            )
+
+
+def release_pair(pair: dict, roots: dict, peers: dict, namespace: Path | None) -> str | None:
+    """Remove a moved peer by its verified identity and preserve a pre-move networkd pair."""
+    host, peer = pair['names']
+    left, right = roots.get(host), peers.get(peer)
+    if verified_pair(pair, left, right):
+        try:
+            run(['nsenter', '--net=' + str(namespace), '--', 'ip', 'link', 'del', 'dev', peer])
+        except (OSError, subprocess.SubprocessError) as error:
+            if peer in links(namespace):
+                return str(error)
+    elif (left or right) and (right or not verified_pair(pair, left, roots.get(peer))):
+        return 'foreign or unverified service veth peer'
+    return None
+
+
+def pair_ready(pair: dict, roots: dict, peers: dict) -> bool:
+    """Check the two live endpoints against the activated pair."""
+    host, peer = pair['names']
+    left, right = roots.get(host), peers.get(peer)
+    return verified_pair(pair, left, right) and 'UP' in left['flags'] and 'UP' in right['flags']
+
+
 def reconcile(plane: dict, state: dict, *, keep_ready: bool = False) -> bool:
     """Reconcile the service namespace state and optionally retain a ready instance."""
     public = NETNS / plane['namespace']
-    host, peer = plane['host_link'], plane['service_link']
     root_links = links()
     if state is None:
-        require(
-            file_id(public) is None and file_id(PIN) is None and host not in root_links,
-            'Service attachment exists without an ownership record',
-        )
+        check_unclaimed(public, plane, root_links)
         return False
 
     handles = [PIN, public]
@@ -263,34 +310,24 @@ def reconcile(plane: dict, state: dict, *, keep_ready: bool = False) -> bool:
         None,
     )
     service_links = links(namespace) if namespace else {}
-    left, right = root_links.get(host), service_links.get(peer)
-    verified = verified_pair(state, left, right)
-    foreign_devices = set(service_links) - {'lo', peer}
+    pairs = state['pairs']
+    declared = {pair['names'][1] for pair in pairs}
+    foreign_devices = service_links.keys() - {'lo'} - declared
     if (
         keep_ready
         and state['ready']
-        and verified
         and not foreign_devices
         and handle_ids == [state['ns'], state['ns']]
-        and 'UP' in left['flags']
-        and 'UP' in right['flags']
+        and all(pair_ready(pair, root_links, service_links) for pair in pairs)
     ):
         return True
 
-    problems = []
-    if verified:
-        # Use our peer in the pinned namespace. A concurrent replacement of
-        # the public host name cannot cause us to delete the replacement.
-        try:
-            run(['nsenter', '--net=' + str(namespace), '--', 'ip', 'link', 'del', 'dev', peer])
-        except (OSError, subprocess.SubprocessError) as error:
-            if peer in links(namespace):
-                problems.append(str(error))
-    elif left or right:
-        problems.append('foreign or unverified service veth peer')
-    # Dropping the last nsfs reference may destroy resident devices. Keep the
-    # handles if a peer could not be removed or a foreign device remains.
-    if foreign_devices or (right and problems):
+    problems = [
+        reason
+        for pair in pairs
+        if (reason := release_pair(pair, root_links, service_links, namespace))
+    ]
+    if foreign_devices or (problems and declared.intersection(service_links)):
         problems.append('unexpected or unremoved interface in owned service namespace')
     else:
         for path, slot in reversed(list(zip(handles, state['slots'], strict=True))):
@@ -304,67 +341,34 @@ def reconcile(plane: dict, state: dict, *, keep_ready: bool = False) -> bool:
 
 
 def configure(plane: dict) -> None:
-    """Apply service link addresses, defaults and routing in the selected namespace."""
-    host, peer = plane['host_link'], plane['service_link']
+    """Install the namespace firewall before either batch can bring up a link."""
     namespace = ['nsenter', '--net=' + str(PIN), '--']
-    local_ip = [*namespace, 'ip']
-    # Deterministic link-local addresses avoid a DAD delay on the private pair.
-    run(['ip', 'link', 'set', 'dev', host, 'addrgenmode', 'none'])
-    run([*local_ip, 'link', 'set', 'dev', peer, 'addrgenmode', 'none'])
-    run(['ip', '-6', 'address', 'add', 'fe80::1/64', 'dev', host, 'nodad'])
-    run([*local_ip, '-6', 'address', 'add', 'fe80::2/64', 'dev', peer, 'nodad'])
-    run([*local_ip, 'link', 'set', 'lo', 'up'])
-    for endpoint in plane['host_addresses']:
-        run(
-            ['ip', 'address', 'add', endpoint, 'dev', host, *(['nodad'] if ':' in endpoint else [])]
-        )
-    for endpoint in plane['peer_addresses'] + [
-        a + ('/128' if ':' in a else '/32')
-        for addresses in plane['endpoints'].values()
-        for a in addresses
-    ]:
-        run(
-            [
-                *local_ip,
-                'address',
-                'add',
-                endpoint,
-                'dev',
-                peer,
-                *(['nodad'] if ':' in endpoint else []),
-            ]
-        )
-    run([*namespace, 'nft', '-f', '/etc/lanrith/services.nft'])
-    run(['ip', 'link', 'set', host, 'up'])
-    run([*local_ip, 'link', 'set', peer, 'up'])
-    for gateway, source in zip(plane['defaults'], plane['default_sources'], strict=True):
-        run(
-            [
-                *local_ip,
-                '-6' if ':' in gateway else '-4',
-                'route',
-                'add',
-                'default',
-                'via',
-                gateway,
-                'src',
-                source,
-            ]
-        )
-    for route in plane.get('dependency_routes', []):
-        run(
-            [
-                *local_ip,
-                '-6' if ':' in route['via'] else '-4',
-                'route',
-                'add',
-                route['to'],
-                'via',
-                route['via'],
-                'src',
-                route['source'],
-            ]
-        )
+    network = plane.get('network_directory', '/etc/lanrith/service-network') + '/'
+    if 'additional_pairs' in plane:
+        run([*namespace, 'sysctl', '-q', '-p', network + 'sysctl.conf'])
+    run([*namespace, 'nft', '-f', plane.get('firewall', '/etc/lanrith/services.nft')])
+    run(['ip', '-batch', network + 'host.ip'])
+    run([*namespace, 'ip', '-batch', network + 'peer.ip'])
+
+
+def await_addresses(expected: list) -> None:
+    """Wait for duplicate address detection on the VPP attachment's public addresses."""
+    deadline = time.monotonic() + 5
+    for namespace, interface, addresses in expected:
+        args = ['nsenter', '--net=' + str(PIN), '--'] if namespace else []
+        while addresses:
+            (link,) = json.loads(
+                run([*args, 'ip', '-j', '-6', 'address', 'show', 'dev', interface])
+            )
+            observed = {v['local']: v for v in link['addr_info']}
+            require(
+                all(ip in observed and not observed[ip].get('dadfailed') for ip in addresses),
+                'VPP service address absent or duplicate',
+            )
+            if not any(observed[ip].get('tentative') for ip in addresses):
+                break
+            require(time.monotonic() < deadline, 'VPP service address readiness timed out')
+            time.sleep(0.05)
 
 
 def start(plane: dict) -> None:
@@ -375,6 +379,8 @@ def start(plane: dict) -> None:
         try:
             state = create(plane)
             configure(plane)
+            if plane.get('dad'):
+                await_addresses(plane['dad'])
             state['ready'] = True
             save(state)
         except BaseException:
@@ -389,10 +395,17 @@ def stop(plane: dict) -> None:
 
 
 if __name__ == '__main__':
-    plane = json.loads(Path('/usr/share/lanrith/service-plane.json').read_text())
-    if sys.argv[1:] == ['start']:
+    arguments = sys.argv[1:]
+    manifest = 'service-plane.json'
+    if arguments[:1] == ['vpp']:
+        manifest = 'vpp-service-plane.json'
+        DIRECTORY = Path('/run/lanrith-vpp-services')
+        PIN, STATE = DIRECTORY / 'netns', DIRECTORY / 'owner.json'
+        arguments = arguments[1:]
+    plane = json.loads((Path('/usr/share/lanrith') / manifest).read_text())
+    if arguments == ['start']:
         start(plane)
-    elif sys.argv[1:] == ['stop']:
+    elif arguments == ['stop']:
         stop(plane)
     else:
         msg = 'Expected start or stop.'

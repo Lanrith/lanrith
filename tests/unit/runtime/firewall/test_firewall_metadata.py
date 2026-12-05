@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 
 from lanrith.compiler import render as config
 from lanrith.compiler.firewall.instrumentation import instrument
-from lanrith.runtime.firewall import firewall_metadata as wire
+from lanrith.runtime.observations import firewall_metadata as wire
 from tests.support.network.intent import minimal
 
 RULE = {'hook': 'forward', 'id': 'native-default-drop:' + 'a' * 24, 'revision': 'a' * 64}

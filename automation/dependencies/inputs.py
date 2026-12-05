@@ -858,7 +858,11 @@ class _DependencyReview:
                 validate_go(
                     old_raw.decode().strip(), new_raw.decode().strip(), self.reasons, self.policy
                 )
-            elif path in ('builders/alloy/source.json', 'builders/node-exporter/source.json'):
+            elif path in (
+                'builders/alloy/source.json',
+                'builders/node-exporter/source.json',
+                'builders/chrony-exporter/source.json',
+            ):
                 self._component(path, old_raw, new_raw)
             elif path == 'builders/alloy/ui-dependencies.patch':
                 pin = document(self.before.read('builders/alloy/source.json'))

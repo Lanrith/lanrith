@@ -96,32 +96,6 @@ vppctl_bounded() {
   timeout --foreground --kill-after=1s "${maximum_seconds}s" vppctl "$@"
 }
 
-require_wan_upload_shaping() {
-  [ "$#" -eq 2 ] || return 64
-  python3 - "$1" "$2" <<'PY'
-import json
-import subprocess
-import sys
-
-try:
-    rate = int(sys.argv[2]) * 1000000 // 8
-    queues = json.loads(subprocess.check_output(
-        ['tc', '-j', 'qdisc', 'show', 'dev', sys.argv[1]], timeout=5))
-    roots = [queue for queue in queues if queue.get('root') is True]
-    if len(roots) != 1 or roots[0]['kind'] != 'cake':
-        raise ValueError('missing single root CAKE queue')
-    options = roots[0]['options']
-    expected = {'bandwidth': rate, 'diffserv': 'besteffort', 'flowmode': 'dual-srchost',
-                'nat': True, 'split_gso': True, 'ingress': False, 'overhead': 0, 'raw': False}
-    if any(type(options.get(key)) is not type(value) or options[key] != value
-           for key, value in expected.items()):
-        raise ValueError('upload queue differs from signed policy')
-except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError) as error:
-    print(f'WAN upload shaping: {error}', file=sys.stderr)
-    raise SystemExit(1)
-PY
-}
-
 require_translation_tun() {
   [ "$#" -eq 1 ] || return 64
   # Netlink follows the caller's network namespace; tuntap's sysfs view can
@@ -139,48 +113,6 @@ try:
     if info['info_kind'] != 'tun' or info['info_data']['type'] != 'tun' or not info['info_data']['persist']:
         raise ValueError('expected a persistent TUN')
 except (ValueError, KeyError, OSError, subprocess.SubprocessError):
-    raise SystemExit(1)
-PY
-}
-
-require_translation_pool() {
-  [ "$#" -eq 3 ] || return 64
-  python3 - "$1" "$2" "$3" <<'PY'
-import ipaddress
-import json
-import subprocess
-import sys
-
-try:
-    pool = ipaddress.IPv4Network(sys.argv[1])
-    endpoint = ipaddress.IPv4Interface(sys.argv[2])
-    interface = sys.argv[3]
-    if endpoint.network.prefixlen != 32 or endpoint.ip not in pool:
-        raise ValueError('translation endpoint must be a /32 inside its pool')
-    def inspect(*arguments):
-        return json.loads(subprocess.check_output(['ip', '-4', '-j', *arguments], timeout=5))
-    addresses = inspect('address', 'show', 'dev', interface)
-    if len(addresses) != 1 or {(entry['local'], entry['prefixlen']) for entry in addresses[0]['addr_info']} != {(str(endpoint.ip), 32)}:
-        raise ValueError('unexpected IPv4 address or prefix length on translation TUN')
-    found = False
-    for route in inspect('route', 'show', 'table', 'all'):
-        if route.get('dst', 'default') == 'default':
-            continue
-        prefix = ipaddress.IPv4Network(route['dst'])
-        if not prefix.subnet_of(pool):
-            continue
-        kind = route.get('type', 'unicast')
-        if kind == 'local' and prefix == endpoint.network and route.get('dev') == interface:
-            continue
-        if (kind != 'unicast' or route.get('dev') != interface or
-                any(key in route for key in ('gateway', 'nexthops', 'multipath'))):
-            raise ValueError(f'{prefix} diverts part of the translation pool')
-        if prefix == pool and route.get('table', 'main') in ('main', 254):
-            found = True
-    if not found:
-        raise ValueError('missing explicit translation pool route in main table')
-except (ValueError, KeyError, OSError, subprocess.SubprocessError) as error:
-    print(f'translation routing: {error}', file=sys.stderr)
     raise SystemExit(1)
 PY
 }

@@ -52,6 +52,8 @@ def retained_binary_names(components: dict) -> set:
         'router-policy-status',
         'router-policy-recover',
     }
+    if 'chrony-exporter' in components:
+        names.add('prometheus-chrony-exporter')
     # Published inventories predate the Phase B profile compiler. Require it
     # precisely when the authenticated component evidence includes that binary.
     if any(

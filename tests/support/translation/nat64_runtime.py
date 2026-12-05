@@ -20,6 +20,7 @@ from lanrith.compiler.translation import nat64_allocations as allocations
 from lanrith.compiler.translation import nat64_packets
 from lanrith.contracts.release.release import ReleaseError, canonical, read, require
 from lanrith.runtime.translation import translation_runtime
+from tests.support.translation import routes
 
 MAX_OBSERVATION_AGE_SECONDS = 4
 MAX_COMPONENTS = 4
@@ -286,7 +287,7 @@ def process_identity(child: subprocess.Popen, account: pwd.struct_passwd) -> dic
 def status(manifest: dict, component: dict | None = None) -> None:
     """Check the running translator and its published allocation state against the manifest."""
     component = runtime_contract(manifest) if component is None else component
-    translation_runtime.status(manifest)
+    routes.status(manifest)
     directory = Path(manifest['state_directory'])
     allocations.secure_state_directory(directory)
     current = allocations.load(manifest, directory)
@@ -361,7 +362,6 @@ def status(manifest: dict, component: dict | None = None) -> None:
 
 def supervise(manifest: dict, *, stop: Callable[[], bool] | None = None) -> None:
     """Supervise the NAT64 allocator under its exclusive lock until shutdown."""
-    translation_runtime.validate(manifest)
     name = manifest['interface']
     require(name in ('nat64', 'nat64-internal'), 'Not a NAT64 translator.')
     account = pwd.getpwnam('lanrith-' + name)

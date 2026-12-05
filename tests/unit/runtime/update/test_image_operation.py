@@ -17,11 +17,9 @@ from lanrith.build import assembly as build
 from lanrith.compiler import render as config
 from lanrith.contracts.release import release
 from lanrith.contracts.release.release import ReleaseError
-from lanrith.runtime.boot.boot_health import LocalRequirementError
-from lanrith.runtime.credentials import credential_operation
-from lanrith.runtime.factory import factory
 from lanrith.runtime.update import image_operation as operation
 from lanrith.runtime.update import operations as runtime
+from tests.support.legacy import factory
 
 
 def minimal() -> dict:
@@ -44,11 +42,7 @@ class OperatorTests(unittest.TestCase):
             },
         ]
         with (
-            patch.object(
-                factory,
-                'state_metadata',
-                return_value=('/dev/vda', '/dev/vda8', {'tokens': 'never-return-this'}),
-            ),
+            patch.object(operation.update, 'root_disk', return_value=('/dev/vda', {2, 3})),
             patch.object(operation.update, 'geometry', return_value=rows),
             patch.object(operation.update, 'command', return_value=uuid),
             patch.object(Path, 'glob', return_value=[Path('/dev/disk/by-id/synthetic-disk')]),
@@ -226,14 +220,14 @@ class OperatorTests(unittest.TestCase):
             self.assertRaisesRegex(ReleaseError, 'deadline'),
         ):
             operation.complete()
-        fallback.assert_called_once_with(current)
+        fallback.assert_called_once_with(current, None)
 
-    def test_completion_only_logs_distinct_local_requirements(self) -> None:
-        """Log each distinct local completion requirement once."""
+    def test_completion_keeps_failed_native_job_diagnostics_private(self) -> None:
+        """Leave service diagnostics in the native journal when a readiness job fails."""
         value, record = self.fixture()
         current = {**value, **record['candidate']}
 
-        missing = LocalRequirementError('Required SSH management listeners failed.')
+        missing = ReleaseError('Required SSH management listeners failed.')
         errors = [missing, missing, ReleaseError('synthetic confidential command detail')]
 
         with (
@@ -248,48 +242,7 @@ class OperatorTests(unittest.TestCase):
             self.assertRaisesRegex(ReleaseError, 'deadline'),
         ):
             operation.complete()
-        self.assertEqual(logged.getvalue(), f'{missing}\n')
-
-    def test_unprovisioned_candidate_exhausts_bounded_setup_then_takes_automatic_fallback(
-        self,
-    ) -> None:
-        """Fall back after the unprovisioned candidate exhausts its setup allowance."""
-        value, record = self.fixture()
-        current = {**value, **record['candidate']}
-
-        with (
-            patch.object(operation, 'policy', return_value=current),
-            patch.object(operation, 'load', return_value=record),
-            patch.object(operation, 'operation_lock'),
-            patch.object(credential_operation, 'wait_ready', return_value=False) as wait,
-            patch.object(operation, 'rollback_running') as fallback,
-            patch.object(operation, 'promote_running') as accept,
-            self.assertRaisesRegex(ReleaseError, 'deadline'),
-        ):
-            operation.complete()
-        wait.assert_called_once_with(current)
-        accept.assert_not_called()
-        fallback.assert_called_once_with(current)
-
-    def test_expired_initial_provisioning_stays_unaccepted_and_completion_can_be_started_again(
-        self,
-    ) -> None:
-        """Expired initial provisioning stays unaccepted and completion can be started again."""
-        value, _ = self.fixture()
-        with (
-            patch.object(operation, 'policy', return_value=value),
-            patch.object(operation, 'load', return_value=None),
-            patch.object(operation, 'accepted_identity', return_value=None),
-            patch.object(operation, 'operation_lock'),
-            patch.object(credential_operation, 'wait_ready', side_effect=[False, True]),
-            patch.object(operation, 'rollback_running') as fallback,
-            patch.object(operation, 'promote_running') as accept,
-        ):
-            with self.assertRaisesRegex(ReleaseError, 'deadline'):
-                operation.complete()
-            operation.complete()
-        fallback.assert_not_called()
-        accept.assert_called_once_with(value)
+        self.assertEqual(logged.getvalue(), '')
 
     def test_unqualified_fallback_cannot_change_boot_selectors_or_reboot(self) -> None:
         """Unqualified fallback cannot change boot selectors or reboot."""
@@ -349,7 +302,7 @@ class OperatorTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             manifest = {
-                'schema': release.SCHEMA,
+                'schema': release.IMAGE_SCHEMA,
                 'purpose': 'update',
                 'image_id': 'lanrith',
                 'deployment_sequence': 11,

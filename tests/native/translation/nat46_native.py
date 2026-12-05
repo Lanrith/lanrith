@@ -25,6 +25,8 @@ from lanrith.runtime.network import service_runtime
 from lanrith.runtime.translation import translation_runtime
 from tests.native.firewall.packets import RAW, SERVER, ProbeTraffic, ipv6_ready, ns, probe, run
 from tests.support.checks import check_fixture
+from tests.support.network.service_plane import stage_network_commands
+from tests.support.translation import routes
 from tests.support.translation.nat46 import declaration
 
 TAYGA_UID = 61_000
@@ -331,6 +333,7 @@ def _check_service_isolation(value: dict, nft: Path, mappings: list, checks: lis
     Path('/etc/lanrith/services.nft').write_text(isolated_files['etc/lanrith/services.nft'])
     nft.write_text(isolated_files['etc/nftables.conf'])
     run('nft', '-f', str(nft))
+    stage_network_commands(plane)
     service_runtime.start(plane)
     try:
         probe(
@@ -659,9 +662,9 @@ def main() -> None:
         nft.write_text(firewall.render(value))
         run('nft', '--check', '-f', str(nft))
         run('nft', '-f', str(nft))
-        translation_runtime.configure(manifest, 'start')
-        translation_runtime.configure(manifest, 'start')
-        translation_runtime.status(manifest)
+        routes.start_packet_fixture(manifest)
+        routes.start_packet_fixture(manifest)
+        routes.status(manifest)
         check_fixture(Path('/proc/sys/net/ipv4/conf/lan/accept_local').read_text().strip() == '0')
 
         # Start TAYGA under the service account, with no supplementary groups.

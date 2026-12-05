@@ -97,6 +97,8 @@ def _observability_units(value: dict) -> list[str]:
         units.append('snmpd.service')
     if value.get('observability', {}).get('logs', {}).get('enabled'):
         units.append('alloy.service')
+        if value['observability'].get('metrics', {}).get('enabled'):
+            units.append('lanrith-log-health.service')
     return units
 
 
@@ -121,7 +123,7 @@ def required_units(
         for name in {n['pref64'] for n in value['networks'].values() if 'pref64' in n}
     ]
     if fancontrol_config.active(value):
-        units.append('lanrith-fancontrol.service')
+        units.append('fancontrol.service')
     for feature, unit in (
         ('dns', 'unbound.service'),
         ('dhcp4', 'kea-dhcp4-server.service'),
@@ -163,8 +165,6 @@ def advisory_timers(value: dict) -> list:
         timers.append('lanrith-ids-rotate.timer')
     if observability.get('metrics', {}).get('enabled'):
         timers.append('lanrith-router-metrics.timer')
-        if value['services']['ntp']['enabled']:
-            timers.append('lanrith-ntp-health.timer')
         if value.get('identity', {}).get('policy', {}).get('enabled'):
             timers.append('lanrith-directory-health.timer')
     if observability.get('logs', {}).get('enabled'):

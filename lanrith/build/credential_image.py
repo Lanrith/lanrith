@@ -4,13 +4,19 @@ import base64
 import hashlib
 import json
 import os
+import re
 import stat
+import subprocess
 from collections.abc import Collection
 from pathlib import Path
 
 from lanrith.build import extensions
 from lanrith.compiler.credentials import credential_config
 from lanrith.compiler.credentials.sources import sources
+from lanrith.compiler.dns import authoritative
+from lanrith.compiler.radius import native as radius_native
+from lanrith.compiler.radius import radius
+from lanrith.compiler.routing import routing
 from lanrith.contracts.credentials import credential_values, extension_credential_values
 from lanrith.contracts.release.release import ReleaseError, canonical, require, unique
 from lanrith.contracts.snmp import credentials as snmp_credentials
@@ -30,9 +36,16 @@ def inventory(value: dict, integrations: dict) -> dict:
     require(
         set(integrations) == set(value['extensions']), 'Credential extension selections differ.'
     )
+    admin = value['administration']
+    if 'host_key_credential' in admin:
+        name = admin['host_key_credential']
+        require(name not in result, 'SSH host key must have a dedicated credential reference.')
+        result[name] = (admin, validate_ssh_key)
     for name, (directory, digest) in integrations.items():
         declaration = extensions.admit(directory, digest)
         require(declaration['id'] == name, 'Credential extension identity differs.')
+        if reference := declaration.get('frr_password_credential'):
+            result[name + '/' + reference] = ({}, validate_headscale_password)
         active = any(
             settings.get('enabled') and settings.get('configuration') == name
             for settings in value['services'].values()
@@ -41,6 +54,12 @@ def inventory(value: dict, integrations: dict) -> dict:
             catalog = extension_credential_values.declarations(
                 name, declaration.get('credentials', []), declaration['files']
             )
+            require(
+                not any(
+                    name + '/' + item['reference'] in result for item in catalog['credentials']
+                ),
+                'Extension build credential must have a dedicated reference.',
+            )
             result.update(
                 {
                     name + '/' + item['reference']: (item, extension_credential_values.validate)
@@ -48,6 +67,40 @@ def inventory(value: dict, integrations: dict) -> dict:
                 }
             )
     return result
+
+
+def validate_headscale_password(_item: dict, raw: bytes) -> bytes:
+    """Check the password before embedding it in the extension's FRR file."""
+    body = raw.removesuffix(b'\n')
+    require(re.fullmatch(rb'[0-9a-f]{64}', body), 'Invalid Headscale BGP password.')
+    return body
+
+
+def validate_ssh_key(admin: dict, raw: bytes) -> bytes:
+    """Have OpenSSH decode the private key and match its optional public fingerprint."""
+    result = subprocess.run(
+        ['/usr/bin/ssh-keygen', '-y', '-P', '', '-f', '/dev/stdin'],
+        input=raw,
+        capture_output=True,
+        timeout=10,
+        check=False,
+    )
+    key = result.stdout.split()
+    require(
+        result.returncode == 0 and bool(key[1:]) and key[0] == b'ssh-ed25519',
+        'Build SSH host key must be an unencrypted Ed25519 private key.',
+    )
+    fingerprint = (
+        base64.b64encode(hashlib.sha256(base64.b64decode(key[1], validate=True)).digest())
+        .decode()
+        .rstrip('=')
+    )
+    if 'host_key_pin' in admin:
+        require(
+            admin['host_key_pin']['fingerprint'] == 'SHA256:' + fingerprint,
+            'Build SSH host key does not match its configured pin.',
+        )
+    return raw
 
 
 def private_read(path: Path, maximum: int) -> bytes:
@@ -174,10 +227,27 @@ def load(path: Path, value: dict, integrations: dict) -> dict:
 
 
 def install(
-    overlay: Path, value: dict, supplied: dict[str, bytes], extension_catalogs: dict
+    overlay: Path,
+    value: dict,
+    supplied: dict[str, bytes],
+    extension_catalogs: dict,
+    *,
+    frr_password: str | None = None,
 ) -> None:
     """Install native and extension credential bytes at their declared image paths."""
-    catalogs = [(None, credential_config.catalog(value))]
+    core = credential_config.catalog(value)
+    native = {
+        item['reference']: validate_native(item, supplied[item['reference']])
+        for item in core['credentials']
+    }
+    if 'host_key_credential' in value['administration']:
+        target = overlay / 'etc/ssh/ssh_host_ed25519_key'
+        with target.open('xb') as stream:
+            os.fchmod(stream.fileno(), 0o600)
+            stream.write(supplied[value['administration']['host_key_credential']])
+    _install_native_configs(overlay, value, native, supplied.get(frr_password))
+
+    catalogs = [(None, core)]
     for name in extension_catalogs:
         path = overlay / 'usr/share/lanrith/extension-credentials' / (name + '.json')
         catalogs.append((name, json.loads(path.read_bytes(), object_pairs_hook=unique)))
@@ -209,3 +279,77 @@ def validate_native(item: dict, raw: bytes) -> bytes:
         parsed['username'] == item['parameters']['username'], 'SNMP credential username differs.'
     )
     return raw
+
+
+def _install_native_configs(
+    overlay: Path, value: dict, secrets: dict[str, bytes], headscale: bytes | None
+) -> None:
+    """Finish daemon inputs inside the private workspace, before signing either slot."""
+    configs = {}
+    frr = overlay / 'etc/frr/frr.conf'
+    if frr.is_file():
+        content = frr.read_text()
+        markers = routing.frr_config(value)[1] if routing.groups(value) else {}
+        password = validate_headscale_password({}, headscale) if headscale is not None else None
+        content = routing.resolve_passwords(content, markers, secrets, password)
+        if markers or headscale is not None:
+            configs['etc/frr/frr.conf'] = content
+
+    writers = authoritative.writers(value)
+    if writers:
+        configs['etc/bind/lanrith-keys.conf'] = authoritative.key_configuration(value, secrets)
+
+    logs = value.get('observability', {}).get('logs', {})
+    if logs.get('enabled') and 'credential' in logs:
+        private = overlay / 'usr/lib/lanrith/credentials/native'
+        private.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with (private / 'alloy-password').open('xb') as stream:
+            os.fchmod(stream.fileno(), 0o600)
+            stream.write(secrets[logs['credential']])
+
+    _install_directory_reader(overlay, value, secrets)
+
+    if radius.active(value):
+        policy = radius.manifest(value)
+        names = {
+            policy['proxy']['credential_name'],
+            *(c['credential_name'] for c in policy['clients']),
+        }
+        selected = {name: secrets[name].decode('ascii') for name in names}
+        configs['etc/freeradius/3.0/proxy.conf'] = radius_native.clients_configuration(
+            policy, selected
+        ) + radius_native.proxy_configuration(policy, selected)
+
+    for relative, content in configs.items():
+        target = overlay / relative
+        require(
+            target.resolve() == target and target.is_file(),
+            'Missing native configuration destination.',
+        )
+        target.chmod(0o600)
+        target.write_text(content, encoding='ascii')
+
+
+def _install_directory_reader(overlay: Path, value: dict, secrets: dict[str, bytes]) -> None:
+    """Compile private reader configuration using the selected directory and image credential."""
+    policy = value.get('identity', {}).get('policy', {})
+    if policy.get('enabled'):
+        directory = json.loads(
+            (overlay / 'etc/router-policy-agent/runtime/runtime.json').read_bytes()
+        )['directory']
+        reader = overlay / 'etc/router-policy-agent/reader'
+        reader.mkdir(mode=0o700)
+        configuration = {
+            'schema_version': 1,
+            'directory_url': directory['url'],
+            'base_dn': directory['base_dn'],
+            'helper_socket': '/run/router-policy-ipc/requests.sock',
+            'custom_ca': True,
+            **{key: directory[key] for key in ('search_mode', 'mapping') if key in directory},
+        }
+        reference = value['identity']['directories'][policy['directory']]['credential']
+        password = {'bind_dn': directory['bind_dn'], 'password': secrets[reference].decode('utf-8')}
+        for name, data in (('reader.json', configuration), ('credentials.json', password)):
+            with (reader / name).open('xb') as stream:
+                os.fchmod(stream.fileno(), 0o600)
+                stream.write(canonical(data))

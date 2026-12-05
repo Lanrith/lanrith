@@ -11,9 +11,9 @@ import tarfile
 from pathlib import Path
 from typing import NamedTuple
 
+from lanrith.build.recovery import media_policy
 from lanrith.build.runtime_files import PACKAGE, install_modules
 from lanrith.contracts.release import release
-from lanrith.runtime.recovery import recovery_console
 
 PRIVATE_CREDENTIAL_MODE = 0o600
 MAX_CREDENTIAL_BYTES = 512
@@ -23,9 +23,8 @@ ELF_MACHINE_X86_64 = 62
 
 FAILURE_CONSOLE_BUILD_QUALIFIED = False
 MODULES = (
-    'runtime/recovery/recovery_inputs.py',
-    'runtime/recovery/recovery_console.py',
-    'runtime/recovery/recovery_select.py',
+    'contracts/release/release.py',
+    'runtime/recovery/console_auth.py',
     'runtime/recovery/recovery_failure_console.py',
 )
 
@@ -110,7 +109,7 @@ def prepare(
         FAILURE_CONSOLE_BUILD_QUALIFIED or steady is True,
         'Failure console image integration is not qualified.',
     )
-    recovery_console.require_build_terminal(tty)
+    settings_value = media_policy.failure_console({'schema': 1, 'tty': tty})
     release.require(
         isinstance(workspace, Path)
         and workspace.is_absolute()
@@ -161,16 +160,14 @@ def prepare(
             and re.fullmatch(rb'scrypt:32768:8:1:[0-9a-f]{32}:[0-9a-f]{64}\n?', credential_data),
             'Invalid private failure console credential.',
         )
-    bootctl_data = admitted_bootctl(layout.base, layout.initrd_base)
     root = workspace / 'mkosi.images/initrd/mkosi.extra'
     library = root / layout.library_prefix / 'lanrith'
-    emergency = root / 'usr/lib/systemd/system/emergency.service.d' / layout.emergency_dropin
+    emergency = root / 'etc/systemd/system/emergency.service.d' / layout.emergency_dropin
     release.require(
-        library.is_dir()
-        and not library.is_symlink()
+        not library.is_symlink()
         and emergency.is_file()
         and not emergency.is_symlink()
-        and 'ExecStart=/usr/bin/lanrith-factory emergency\n' in emergency.read_text(),
+        and 'ExecStart=/usr/bin/sleep infinity\n' in emergency.read_text(),
         'Failure console requires an assembled initrd.',
     )
     for name in MODULES:
@@ -192,26 +189,19 @@ def prepare(
         'Failure console settings already exist.',
     )
     entry = root / 'usr/bin/lanrith-failure-console'
-    bootctl = root / BOOTCTL
     release.require(
-        not entry.parent.is_symlink()
-        and not entry.exists()
-        and not entry.is_symlink()
-        and not bootctl.exists()
-        and not bootctl.is_symlink(),
+        not entry.parent.is_symlink() and not entry.exists() and not entry.is_symlink(),
         'Failure console entry or directory is unsafe.',
     )
     for name in MODULES:
         install_modules(library, (name,))
-    policy.write_bytes(release.canonical({'schema': 1, 'tty': tty}))
+    policy.write_bytes(release.canonical(settings_value))
     descriptor = os.open(
         digest, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600
     )
     with os.fdopen(descriptor, 'wb') as stream:
         stream.write(credential_data)
     entry.parent.mkdir(parents=True, exist_ok=True)
-    bootctl.write_bytes(bootctl_data)
-    bootctl.chmod(0o755)
     entry.write_text(
         '#!/usr/bin/python3 -I\nimport sys\nsys.path.insert(0,'
         + repr('/' + layout.library_prefix)
@@ -220,7 +210,10 @@ def prepare(
     )
     entry.chmod(0o755)
     emergency.write_text(
-        '[Unit]\nDescription=Authenticated initrd recovery console\n[Service]\nType=exec\n'
+        '[Unit]\nDescription=Authenticated initrd recovery console\n'
+        'AssertSecurity=uefi-secureboot\n'
+        'Wants=lanrith-trial-fallback.service\nAfter=lanrith-trial-fallback.service\n'
+        '[Service]\nType=exec\n'
         'ExecStart=\nExecStart=/usr/bin/lanrith-failure-console\n'
         'StandardInput=tty-force\nStandardOutput=tty\nStandardError=tty\n'
         f'TTYPath=/dev/{tty}\nTTYReset=yes\nTTYVHangup=no\nTimeoutStartSec=infinity\n'

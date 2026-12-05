@@ -1,10 +1,7 @@
 """Observation admission cannot grant mutation or optional boot authority."""
 
 import copy
-import io
 import json
-import os
-import socket
 import stat
 import tempfile
 import unittest
@@ -18,9 +15,9 @@ from lanrith.compiler import render as config
 from lanrith.compiler.extensions import extension_observations
 from lanrith.compiler.policy import policy_agent
 from lanrith.contracts.release.release import ReleaseError
-from lanrith.runtime.policy import policy_runtime
 from tests.support.extensions.extension_network import IDENTITIES, manifest
 from tests.support.extensions.extension_observations import OBSERVER, settings
+from tests.support.policy import profile_fixture
 
 OBSERVER_UID = 1801
 
@@ -52,12 +49,17 @@ class ObservationAdmissionTests(unittest.TestCase):
 
             helper = (output / 'usr/lib/systemd/system/lanrith-policy-helper.service').read_text()
 
-            self.assertIn('ExecStart=/usr/lib/lanrith/policy-runtime serve\n', helper)
-            self.assertIn('SupplementaryGroups=1801\n', helper)
+            self.assertIn('ExecStart=/usr/bin/router-policy-helper ', helper)
+            self.assertNotIn('SupplementaryGroups=', helper)
             self.assertIn('Type=notify\nNotifyAccess=main\nTimeoutStartSec=200s\n', helper)
             self.assertIn('CapabilityBoundingSet=CAP_NET_ADMIN\n', helper)
             self.assertNotIn('CAP_CHOWN', helper)
-            self.assertNotIn('observations.socket', helper)
+            self.assertIn('Wants=lanrith-policy-helper-observations.socket', helper)
+            socket_unit = (
+                output / 'usr/lib/systemd/system/lanrith-policy-helper-observations.socket'
+            )
+            self.assertIn('FileDescriptorName=observations', socket_unit.read_text())
+            self.assertIn('SocketGroup=1801', socket_unit.read_text())
             self.assertEqual(result['health_units'], [])
             self.assertEqual(
                 (output / 'etc/nftables.conf').read_text(), original['etc/nftables.conf']
@@ -72,12 +74,7 @@ class ObservationAdmissionTests(unittest.TestCase):
                 ),
                 0o600,
             )
-            self.assertFalse(
-                any(
-                    'observations' in path.name and path.suffix == '.socket'
-                    for path in output.rglob('*')
-                )
-            )
+            self.assertEqual(list(output.rglob('*observations*.socket')), [socket_unit])
 
     def test_empty_declaration_preserves_core_bytes(self) -> None:
         """Empty declaration preserves core bytes."""
@@ -134,8 +131,8 @@ class ObservationAdmissionTests(unittest.TestCase):
             with self.assertRaises(ReleaseError):
                 extensions.admit(root, pin)
 
-    def test_runtime_rejects_unbounded_or_substituted_observer_contracts(self) -> None:
-        """Runtime rejects unbounded or substituted observer contracts."""
+    def test_compiler_rejects_unbounded_or_substituted_observer_contracts(self) -> None:
+        """Compilation rejects unbounded or substituted observer contracts."""
         contract = policy_agent.runtime_contract(settings())
         for observer in (
             None,
@@ -146,13 +143,8 @@ class ObservationAdmissionTests(unittest.TestCase):
             {**OBSERVER, 'user': 'bad\nname'},
             {**OBSERVER, 'socket': '/outside/any'},
         ):
-            with self.subTest(observer=observer), tempfile.TemporaryDirectory() as temporary:
-                path = Path(temporary) / 'runtime.json'
-                path.write_text(json.dumps({**contract, 'observer': observer}))
-                path.chmod(0o600)
-
-                with self.assertRaises(policy_runtime.PolicyRuntimeError):
-                    policy_runtime.load_contract(path, owner=os.geteuid())
+            with self.subTest(observer=observer), self.assertRaises(ReleaseError):
+                policy_agent.validate_runtime_contract({**contract, 'observer': observer})
 
     def test_runtime_identity_drift_disables_only_optional_fields(self) -> None:
         """Disable only the optional fields when the runtime identity differs."""
@@ -173,11 +165,10 @@ class ObservationAdmissionTests(unittest.TestCase):
 
             with (
                 self.subTest(account=account),
-                patch.object(policy_runtime.pwd, 'getpwnam', side_effect=lookup),
-                patch.object(policy_runtime, 'atomic') as atomic,
-                patch.object(policy_runtime, 'prepare_observation_directory'),
+                patch.object(profile_fixture.pwd, 'getpwnam', side_effect=lookup),
+                patch.object(profile_fixture, 'atomic') as atomic,
             ):
-                policy_runtime.publish_runtime(
+                profile_fixture.publish_runtime(
                     contract, {'floor_sha256': 'a' * 64, 'profile_sha256': 'b' * 64}, 'c' * 64
                 )
                 helper = atomic.call_args_list[0].args[1]
@@ -195,163 +186,38 @@ class ObservationAdmissionTests(unittest.TestCase):
         ):
             check_observer_account(account)
 
-    def test_directory_setup_failure_does_not_fail_core_config_publication(self) -> None:
-        """Directory setup failure does not fail core config publication."""
-        contract = {**policy_agent.runtime_contract(settings()), 'observer': OBSERVER}
-        accounts = {
-            'router-policy-reader': SimpleNamespace(pw_uid=1701),
-            'router-policy-operator': SimpleNamespace(pw_uid=1702),
-            'example-agent': SimpleNamespace(pw_uid=1801, pw_gid=1801),
+    def test_supervisor_owns_optional_socket_and_preserves_required_descriptors(self) -> None:
+        """Give the helper its required sockets when the optional endpoint cannot be created."""
+        observed = policy_agent.render(settings(), observer=OBSERVER)
+        prefix = 'usr/lib/systemd/system/'
+        helper = observed[prefix + 'lanrith-policy-helper.service']
+        optional = 'lanrith-policy-helper-observations.socket'
+        endpoint = '/run/lanrith-policy-observations/observations.sock'
+        required = {'lanrith-policy-helper-requests.socket', 'lanrith-policy-helper-status.socket'}
+        dependencies = {
+            value
+            for line in helper.splitlines()
+            if line.startswith('Requires=')
+            for value in line.removeprefix('Requires=').split()
         }
-        with (
-            patch.object(policy_runtime.pwd, 'getpwnam', side_effect=accounts.__getitem__),
-            patch.object(policy_runtime, 'atomic') as atomic,
-            patch.object(
-                policy_runtime, 'prepare_observation_directory', side_effect=OSError('unavailable')
-            ),
+
+        self.assertTrue(required <= dependencies)
+        self.assertNotIn(optional, dependencies)
+        self.assertIn('After=' + optional, helper)
+        socket = observed[prefix + optional]
+        for directive in (
+            'ListenStream=' + endpoint,
+            'ConditionPathIsSymbolicLink=!' + endpoint,
+            'Service=lanrith-policy-helper.service',
+            'SocketMode=0660',
+            'DirectoryMode=0755',
+            'RemoveOnStop=yes',
         ):
-            policy_runtime.publish_runtime(
-                contract, {'floor_sha256': 'a' * 64, 'profile_sha256': 'b' * 64}, 'c' * 64
-            )
+            self.assertIn(directive, socket.splitlines())
 
-        self.assertNotIn('observer_uid', atomic.call_args_list[0].args[1])
-        self.assertEqual(len(atomic.call_args_list), 2)
-
-
-class ObservationLaunchTests(unittest.TestCase):
-    """Check the supervisor and account requirements for starting observation readers."""
-
-    def test_nonroot_or_invalid_supervisor_cannot_launch_or_prepare_observations(self) -> None:
-        """Nonroot or invalid supervisor cannot launch or prepare observations."""
-        for uid, environment in (
-            (1801, {}),
-            (0, {'LISTEN_FDS': '3'}),
-            (
-                0,
-                {
-                    'LISTEN_PID': str(os.getpid()),
-                    'LISTEN_FDS': '2',
-                    'LISTEN_FDNAMES': 'requests:observations',
-                },
-            ),
-        ):
-            with (
-                self.subTest(uid=uid, environment=environment),
-                patch.object(policy_runtime.os, 'geteuid', return_value=uid),
-                patch.dict(os.environ, environment, clear=True),
-                patch.object(policy_runtime, 'load_contract') as load,
-                patch.object(policy_runtime.os, 'execve') as execute,
-            ):
-                with self.assertRaises(policy_runtime.PolicyRuntimeError):
-                    policy_runtime.serve()
-                load.assert_not_called()
-                execute.assert_not_called()
-
-    def launch(
-        self, *, setup_error: Exception | None = None, occupied: bool = False
-    ) -> tuple | None:
-        """Start the fixture observer with the chosen socket and setup conditions."""
-        contract = {**policy_agent.runtime_contract(settings()), 'observer': OBSERVER}
-        listener = unittest.mock.Mock()
-        listener.fileno.return_value = 6
-        data = json.dumps(
-            {'observer_uid': 1801, 'observations_socket': str(policy_runtime.OBSERVATIONS)}
-        ).encode()
-        with (
-            patch.object(policy_runtime.os, 'geteuid', return_value=0),
-            patch.dict(
-                os.environ,
-                {
-                    'LISTEN_PID': str(os.getpid()),
-                    'LISTEN_FDS': '2',
-                    'LISTEN_FDNAMES': 'status:requests',
-                },
-            ),
-            patch.object(policy_runtime, 'load_contract', return_value=contract),
-            patch.object(policy_runtime, 'read', return_value=data),
-            patch.object(
-                policy_runtime,
-                'observation_listener',
-                side_effect=setup_error,
-                return_value=listener,
-            ),
-            patch.object(
-                policy_runtime.os, 'fstat', side_effect=None if occupied else OSError(9, 'closed')
-            ),
-            patch.object(policy_runtime.os, 'dup2') as dup,
-            patch.object(policy_runtime.os, 'close') as close,
-            patch.object(policy_runtime.os, 'execve') as execute,
-        ):
-            policy_runtime.serve()
-            return execute.call_args, dup.call_args, close.call_args
-
-    def test_launcher_preserves_mandatory_descriptors_and_executes_only_fixed_helper(self) -> None:
-        """Launcher preserves mandatory descriptors and executes only fixed helper."""
-        call, duplicate, close = self.launch()
-
-        self.assertEqual(
-            call.args[:2],
-            (
-                '/usr/bin/router-policy-helper',
-                [
-                    '/usr/bin/router-policy-helper',
-                    '-config-directory',
-                    '/run/lanrith-policy/config',
-                    '-binding-directory',
-                    '/run/lanrith-policy/bindings',
-                ],
-            ),
-        )
-        self.assertEqual(call.args[2]['LISTEN_FDS'], '3')
-        self.assertEqual(call.args[2]['LISTEN_FDNAMES'], 'status:requests:observations')
-        self.assertEqual(duplicate.args, (6, 5))
-        self.assertEqual(close.args, (5,))
-
-    def test_optional_setup_failure_or_occupied_descriptor_keeps_two_socket_enforcement(
-        self,
-    ) -> None:
-        """Optional setup failure or occupied descriptor keeps two socket enforcement."""
-        for arguments in ({'setup_error': OSError('synthetic unavailable')}, {'occupied': True}):
-            with self.subTest(arguments=arguments), patch('sys.stderr', new_callable=io.StringIO):
-                call, duplicate, close = self.launch(**arguments)
-
-                self.assertEqual(call.args[2]['LISTEN_FDS'], '2')
-                self.assertEqual(call.args[2]['LISTEN_FDNAMES'], 'status:requests')
-                self.assertIsNone(duplicate)
-                self.assertIsNone(close)
-
-    @unittest.skipUnless(os.geteuid() == 0, 'native socket ownership requires isolated root')
-    def test_native_socket_owner_group_and_unsafe_path_denial(self) -> None:
-        """Enforce socket ownership, group permissions and safe path selection."""
-        observer = {**OBSERVER, 'gid': os.getegid()}
-        with tempfile.TemporaryDirectory() as temporary:
-            path = Path(temporary) / 'observations/socket'
-            policy_runtime.prepare_observation_directory(path.parent)
-            listener = policy_runtime.observation_listener(observer, path)
-            try:
-                info = path.stat()
-
-                self.assertEqual(
-                    (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)), (0, os.getegid(), 0o660)
-                )
-
-                client = socket.socket(socket.AF_UNIX)
-                try:
-                    client.connect(str(path))
-                    connection, _ = listener.accept()
-                    connection.close()
-                finally:
-                    client.close()
-            finally:
-                listener.close()
-            path.unlink()
-            target = path.parent / 'retained'
-            target.write_text('retain')
-            path.symlink_to(target)
-
-            with self.assertRaises(policy_runtime.PolicyRuntimeError):
-                policy_runtime.observation_listener(observer, path)
-            self.assertEqual(target.read_text(), 'retain')
+        ordinary = policy_agent.render(settings())
+        self.assertNotIn(prefix + optional, ordinary)
+        self.assertNotIn(optional, ordinary[prefix + 'lanrith-policy-helper.service'])
 
 
 if __name__ == '__main__':

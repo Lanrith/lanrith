@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from lanrith.build.runtime_files import install_commands, install_modules
 from lanrith.compiler import render as config
 from lanrith.compiler.ids import ids
-from lanrith.runtime.ids import ids_observer
+from lanrith.runtime.observations import ids_observer
 from tests.native.ids.ids_native import SYN
 from tests.support.checks import check_fixture
 from tests.support.network.intent import minimal
@@ -185,8 +185,11 @@ def _install_sensor() -> None:
         else:
             path.write_text(contents)
     library = Path('/usr/lib/lanrith/lanrith')
-    observer_module = 'runtime/ids/ids_observer.py'
-    install_modules(library, ('contracts/release/release.py', observer_module))
+    observer_module = 'runtime/observations/ids_observer.py'
+    install_modules(
+        library,
+        ('contracts/release/release.py', 'runtime/observations/ids_health.py', observer_module),
+    )
     install_commands(library, (observer_module,))
 
 

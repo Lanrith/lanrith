@@ -117,8 +117,8 @@ try:
         release.require(
             source.stat().st_size == observation['state_size'], 'Synthetic state copy size differs.'
         )
-        good = files.create(directory, source, secret, **binding)
-        bad = files.create(directory, source, secret, **binding)
+        good = create_fixture(directory, source, secret, **binding)
+        bad = create_fixture(directory, source, secret, **binding)
         release.require(
             not files.inspect(directory, good, secret, identity=identity)['authorized_to_restore'],
             'Synthetic backup granted restore authority.',

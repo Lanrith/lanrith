@@ -23,8 +23,7 @@ sys.path.insert(0, str(ROOT := Path(__file__).resolve().parents[3]))
 
 from lanrith.build import assembly as build
 from lanrith.contracts.release.release import canonical
-from lanrith.runtime.dns.dns_metadata import varint
-from lanrith.runtime.logs import logs_runtime
+from lanrith.runtime.observations.dns_metadata import varint
 from lanrith.runtime.update import image_operation
 from lanrith.runtime.update import operations as runtime
 from tests.native.logs import heartbeat_writer
@@ -34,7 +33,7 @@ _Result = TypeVar('_Result')
 
 
 WIRE_LENGTH_DELIMITED = 2
-OWNER_READ_MODE = 0o400
+OWNER_PRIVATE_MODE = 0o600
 MIN_INITIAL_STREAMS = 2
 MIN_RECOVERY_STREAMS = 3
 MAX_HEARTBEAT_RUNTIME_SECONDS = 20
@@ -162,9 +161,8 @@ def _install_services(image: Path) -> dict:
         'etc/systemd/system/alloy.service.d',
     ):
         shutil.copytree(image / name, '/' + name, dirs_exist_ok=True)
-    for name in ('lanrith-runtime', 'lanrith-credentials'):
-        shutil.copy2(image / 'usr/bin' / name, Path('/usr/bin') / name)
-    for name in (UNIT, TIMER, 'lanrith-credential-log-password.service'):
+    shutil.copy2(image / 'usr/bin/lanrith-runtime', '/usr/bin/lanrith-runtime')
+    for name in (UNIT, TIMER):
         shutil.copy2(image / 'usr/lib/systemd/system' / name, UNITS / name)
     platform = Path('/opt/fixture-platform')
     shutil.copy2(platform / 'usr/lib/systemd/system/alloy.service', UNITS / 'alloy.service')
@@ -188,7 +186,7 @@ def _install_services(image: Path) -> dict:
 
 def _configure_route(image: Path, target: str) -> str:
     run('ip', 'link', 'set', 'lo', 'up')
-    source = json.loads(logs_runtime.MANIFEST.read_bytes())['source']
+    source = json.loads((image / 'usr/share/lanrith/logs.json').read_bytes())['source']
     plane = json.loads((image / 'usr/share/lanrith/service-plane.json').read_bytes())
     (route,) = [r for r in plane['dependency_routes'] if r['to'] == target + '/32']
     if route['source'] != source:
@@ -266,13 +264,13 @@ def _collector(source: str, password: Path, streams: list[dict]) -> type[BaseHTT
 def _accept_image(password: Path, installed: dict, streams: list[dict]) -> dict:
     run('systemctl', 'daemon-reload')
     run('systemctl', 'start', 'alloy.service', 'boot-complete.target')
-    staged = logs_runtime.RUNTIME / 'password'
+    credential = Path('/usr/lib/lanrith/credentials/native/alloy-password')
     if not (
-        staged.read_bytes() == password.read_bytes()
-        and staged.stat().st_mode & 0o777 == OWNER_READ_MODE
+        credential.read_bytes() == password.read_bytes()
+        and credential.stat().st_mode & 0o777 == OWNER_PRIVATE_MODE
     ):
         raise AssertionError
-    if staged.stat().st_uid != pwd.getpwnam('alloy').pw_uid:
+    if credential.stat().st_uid != 0:
         raise AssertionError
     selected = Path(installed['uki_name'])
     runtime.publish_boot(installed, selected)

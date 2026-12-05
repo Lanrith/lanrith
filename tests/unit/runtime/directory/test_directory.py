@@ -3,7 +3,6 @@
 import hashlib
 import json
 import os
-import socket
 import ssl
 import subprocess
 import tempfile
@@ -14,15 +13,18 @@ from types import SimpleNamespace
 from unittest import mock
 
 from lanrith.build import assembly as build
+from lanrith.build.finalize_image import directory_trust_metadata
 from lanrith.compiler import render as config
 from lanrith.compiler.directory import directory_config
 from lanrith.compiler.metrics import metrics
 from lanrith.contracts.release.release import ReleaseError
 from lanrith.runtime.directory import directory_runtime as runtime
 from lanrith.runtime.metrics import router_metrics_runtime
+from lanrith.runtime.observations import directory_health
 from lanrith.runtime.policy import policy_runtime
 from tests.support.credentials import credential_image
 from tests.support.directory.declarations import fixture
+from tests.support.policy import profile_fixture
 from tests.support.radius.declarations import declaration as with_radius
 from tests.support.radius.declarations import provider_export
 
@@ -64,25 +66,25 @@ class DirectoryTests(unittest.TestCase):
             contract_path.chmod(0o600)
             contract = policy_runtime.load_contract(contract_path, owner=os.getuid())
             with (
-                mock.patch.object(policy_runtime, 'READER', root),
+                mock.patch.object(profile_fixture, 'READER', root),
                 mock.patch.object(
-                    policy_runtime.pwd,
+                    profile_fixture.pwd,
                     'getpwnam',
                     return_value=SimpleNamespace(pw_uid=400, pw_gid=400),
                 ),
-                mock.patch.object(policy_runtime, 'private_directory'),
-                mock.patch.object(policy_runtime, 'read', return_value=b'fixture CA'),
-                mock.patch.object(policy_runtime, 'atomic') as publish,
+                mock.patch.object(profile_fixture, 'private_directory'),
+                mock.patch.object(profile_fixture, 'read', return_value=b'fixture CA'),
+                mock.patch.object(profile_fixture, 'atomic') as publish,
             ):
-                policy_runtime.prepare_reader(contract, 'fixture only')
+                profile_fixture.prepare_reader(contract, 'fixture only')
             outputs = {call.args[0].name: call.args[1] for call in publish.call_args_list}
 
             self.assertEqual(outputs['reader.json']['mapping'], source['mapping'])
             self.assertEqual(outputs['reader.json']['search_mode'], 'unpaged')
             self.assertNotIn('fixture only', json.dumps(outputs['reader.json']))
             self.assertEqual(outputs['credentials.json']['bind_dn'], source['bind_dn'])
-            with mock.patch.object(policy_runtime.subprocess, 'run') as check:
-                policy_runtime.check_reader_configuration(contract['directory'])
+            with mock.patch.object(subprocess, 'run') as check:
+                profile_fixture.check_reader_configuration(contract['directory'])
 
             self.assertEqual(
                 check.call_args.args[0],
@@ -137,8 +139,8 @@ class DirectoryTests(unittest.TestCase):
 
         self.assertNotIn('mapping', directory)
         self.assertNotIn('search_mode', directory)
-        with mock.patch.object(policy_runtime.subprocess, 'run') as check:
-            policy_runtime.check_reader_configuration(directory)
+        with mock.patch.object(subprocess, 'run') as check:
+            profile_fixture.check_reader_configuration(directory)
         check.assert_not_called()
 
     def test_shared_radius_source_is_opt_in_and_limited_to_the_directory_tuple(self) -> None:
@@ -224,7 +226,7 @@ class DirectoryTests(unittest.TestCase):
         )
         collector = files['usr/lib/systemd/system/lanrith-router-metrics.service']
 
-        self.assertIn('SupplementaryGroups=lanrith-directory-health _chrony\n', collector)
+        self.assertIn('SupplementaryGroups=lanrith-directory-health\n', collector)
         self.assertIn('CapabilityBoundingSet=CAP_NET_ADMIN\n', collector)
 
     def test_metrics_off_removes_probe_but_retains_only_reader_connectivity(self) -> None:
@@ -343,53 +345,27 @@ class DirectoryTests(unittest.TestCase):
             path.write_text(json.dumps(policy))
 
             self.assertEqual(runtime.load(path, owner=os.getuid()), policy)
-            for change in (
-                {'schema': True},
-                {'port': True},
-                {'mode': 'ldap'},
-                {'password': 'disallowed'},
-                {'addresses': []},
-                {'addresses': ['::1']},
-                {'addresses': [True]},
-                {'addresses': policy['addresses'] * 2},
-                {'ca_file': '/outside/authority.pem'},
-                {'host': 'other.example.test\n192.0.2.1'},
-            ):
-                path.write_text(json.dumps({**policy, **change}))
+            path.chmod(0o666)
+            with self.assertRaises(ValueError):
+                runtime.load(path, owner=os.getuid())
 
-                with self.subTest(change=change), self.assertRaises(ValueError):
-                    runtime.load(path, owner=os.getuid())
-
-    def test_starttls_accepts_only_bounded_correlated_success_before_tls(self) -> None:
-        """StartTLS accepts only bounded correlated success before TLS."""
-        responses = [
-            SUCCESS,
-            b'\x30\x24\x02\x01\x01\x78\x1f' + SUCCESS[7:] + b'\x8a\x16' + runtime.STARTTLS_OID,
-        ]
-        for response in responses:
-            client, server = socket.socketpair()
-            with client, server:
-                server.sendall(response)
-                runtime.starttls(client, time.monotonic() + 1)
-
-                self.assertEqual(server.recv(1024), runtime.STARTTLS_REQUEST)
-        for response in (
-            SUCCESS.replace(b'\x02\x01\x01', b'\x02\x01\x02'),
-            SUCCESS.replace(b'\x0a\x01\x00', b'\x0a\x01\x34'),
-            b'\x30\x80',
-            b'\x30\x83\xff\xff\xff',
-            SUCCESS[:-1],
-            b'HTTP/1.1 200 OK\r\n',
-            b'\x30\x82\x20\x00',
-            b'\x30\x0e\x02\x01\x01\x78\x09' + SUCCESS[7:] + b'\x8b\x00',
+    def test_starttls_uses_pinned_ca_identity_and_a_bounded_verified_leaf(self) -> None:
+        """The same verified OpenSSL connection supplies the certificate observation."""
+        policy = {'mode': 'starttls', 'port': 389, 'host': 'directory.test', 'ca_file': '/ca'}
+        with (
+            mock.patch.object(runtime, 'command', return_value='no peer certificate') as command,
+            self.assertRaises(ValueError),
         ):
-            client, server = socket.socketpair()
-            with client, server:
-                server.sendall(response)
-                server.shutdown(socket.SHUT_WR)
+            runtime.peer_expiry(policy, '::1', time.monotonic() + 2)
 
-                with self.subTest(response=response), self.assertRaises(ValueError):
-                    runtime.starttls(client, time.monotonic() + 1)
+        arguments = command.call_args.args[0]
+        self.assertIn('[::1]:389', arguments)
+        self.assertIn('-verify_return_error', arguments)
+        self.assertIn('-no-CApath', arguments)
+        self.assertIn('-no-CAstore', arguments)
+        self.assertEqual(arguments[arguments.index('-CAfile') + 1], '/ca')
+        self.assertEqual(arguments[arguments.index('-verify_hostname') + 1], 'directory.test')
+        self.assertEqual(arguments[-2:], ['-starttls', 'ldap'])
 
     def test_observations_reject_replay_unsafe_files_and_inconsistent_results(self) -> None:
         """Observations reject replay unsafe files and inconsistent results."""
@@ -516,31 +492,12 @@ class DirectoryTests(unittest.TestCase):
                 stderr=subprocess.DEVNULL,
             )
         fingerprint = hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert.decode())).hexdigest()
-        deadline = time.monotonic() + 10
-        with (
-            mock.patch.object(
-                runtime, 'load', return_value={'ca_file': '/usr/share/lanrith/trust/test.pem'}
-            ),
-            mock.patch.object(runtime, 'read', return_value=cert + cert) as read,
-        ):
-            summary = runtime.trust_expiries(deadline)
-
-            self.assertEqual(list(summary), [fingerprint])
-            self.assertTrue(time.time() < summary[fingerprint] <= time.time() + 3 * 86400)
-            for invalid in (
-                b'',
-                cert * 17,
-                cert + b'unexpected',
-                cert + cert.replace(b'MI', b'!!'),
-            ):
-                read.return_value = invalid
-
-                with self.assertRaises(ValueError):
-                    runtime.trust_expiries(deadline)
-            read.side_effect = PermissionError
-
-            with self.assertRaises(OSError):
-                runtime.trust_expiries(deadline)
+        summary = directory_trust_metadata(cert + cert)
+        self.assertEqual(list(summary), [fingerprint])
+        self.assertTrue(time.time() < summary[fingerprint] <= time.time() + 3 * 86400)
+        for invalid in (b'', cert * 17, cert + b'unexpected', cert.replace(b'MI', b'!!')):
+            with self.subTest(size=len(invalid)), self.assertRaises(ValueError):
+                directory_trust_metadata(invalid)
 
     def test_metrics_distinguish_verified_failure_and_unavailable_or_disabled(self) -> None:
         """Distinguish a verified directory failure from unavailable or disabled observations."""
@@ -555,7 +512,7 @@ class DirectoryTests(unittest.TestCase):
         with (
             mock.patch.object(router_metrics_runtime, 'command', side_effect=ValueError),
             mock.patch.object(router_metrics_runtime, 'read', side_effect=ValueError),
-            mock.patch.object(runtime, 'read_observation', return_value=state),
+            mock.patch.object(directory_health, 'read_observation', return_value=state),
         ):
             text = router_metrics_runtime.collect(policy)
 
@@ -564,7 +521,9 @@ class DirectoryTests(unittest.TestCase):
         with (
             mock.patch.object(router_metrics_runtime, 'command', side_effect=ValueError),
             mock.patch.object(router_metrics_runtime, 'read', side_effect=ValueError),
-            mock.patch.object(runtime, 'read_observation', side_effect=ValueError) as query,
+            mock.patch.object(
+                directory_health, 'read_observation', side_effect=ValueError
+            ) as query,
         ):
             text = router_metrics_runtime.collect(policy)
 

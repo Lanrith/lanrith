@@ -23,7 +23,7 @@ from lanrith.build.qualification import firewall_qualification as gate
 from lanrith.compiler import render as config
 from lanrith.compiler.firewall.instrumentation import instrument
 from lanrith.contracts.release import release
-from lanrith.runtime.firewall import firewall_metadata as wire
+from lanrith.runtime.observations import firewall_metadata as wire
 from tests.native.firewall.firewall_service_native import Receiver
 from tests.native.firewall.firewall_userspace import stage
 from tests.support.checks import check_fixture
@@ -149,7 +149,7 @@ def _metadata_firewall_rules(root: Path) -> tuple[dict, str, str]:
     return value, baseline, observed
 
 
-def _configure_packet_network(spaces: list, observed: str) -> None:
+def _configure_packet_network(spaces: list) -> None:
     run('ip', 'link', 'set', 'lo', 'up')
     for space, interface, host4, peer4, host6, peer6 in (
         (
@@ -190,8 +190,6 @@ def _configure_packet_network(spaces: list, observed: str) -> None:
         ):
             run('nsenter', '--net=/run/netns/' + space, '--', 'ip', *command)
     run('sysctl', '-w', 'net.ipv4.ip_forward=1', 'net.ipv6.conf.all.forwarding=1')
-    run('nft', '-c', '-f', '-', payload=observed.encode())
-    run('nft', '-f', '-', payload=observed.encode())
 
 
 def _check_receiver_permissions(receiver: Receiver | subprocess.Popen, root: Path) -> dict:
@@ -237,7 +235,7 @@ def _check_listener_ownership(root: Path, children: list) -> None:
         '-I',
         '-c',
         'import sys;sys.path.insert(0,"/source");from '
-        'lanrith.runtime.firewall.firewall_metadata import '
+        'lanrith.runtime.observations.firewall_metadata import '
         'kernel_listener;kernel_listener()',
         check=False,
     )
@@ -435,7 +433,11 @@ def _check_default_drop_counter(baseline: str) -> dict:
     nft = json.loads(run('nft', '-j', 'list', 'chain', 'inet', 'lanrith', default_chain).stdout)
     default = nft['nftables'][-1]['rule']
     counter = next(item['counter'] for item in default['expr'] if 'counter' in item)
-    check_fixture(counter['packets'] >= MIN_COUNTED_PACKETS)
+    check_fixture(
+        counter['packets'] >= MIN_COUNTED_PACKETS,
+        f'{default_chain} terminal drop counted {counter["packets"]} packets, '
+        f'expected at least {MIN_COUNTED_PACKETS}.',
+    )
     check_fixture(any('drop' in item for item in default['expr']))
     return counter
 
@@ -478,10 +480,13 @@ def main() -> None:
             _stop_observation_services(children, spaces)
 
     with observation_services():
-        _configure_packet_network(spaces, observed)
+        _configure_packet_network(spaces)
+        run('nft', '-c', '-f', '-', payload=observed.encode())
         if args.service:
+            # Starting nftables.service loads the assembled rules into this namespace.
             receiver = Receiver(value, baseline, root)
         else:
+            run('nft', '-f', '-', payload=observed.encode())
             receiver = subprocess.Popen(
                 [
                     '/usr/bin/setpriv',
@@ -517,8 +522,8 @@ def main() -> None:
             'result': 'pass',
             'scope': 'NFLOG codec and unchanged generated default-deny proof only',
             'implementation_sha256': {
-                'lanrith/runtime/firewall/firewall_metadata.py': hashlib.sha256(
-                    (SOURCE / 'lanrith/runtime/firewall/firewall_metadata.py').read_bytes()
+                'lanrith/runtime/observations/firewall_metadata.py': hashlib.sha256(
+                    (SOURCE / 'lanrith/runtime/observations/firewall_metadata.py').read_bytes()
                 ).hexdigest(),
                 'tests/native/firewall/firewall_metadata_native.py': hashlib.sha256(
                     Path(__file__).read_bytes()

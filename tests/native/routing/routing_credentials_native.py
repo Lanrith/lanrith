@@ -19,6 +19,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from lanrith.build import assembly as build
+from lanrith.build import credential_image
+from lanrith.contracts.release.release import ReleaseError
 from tests.native.routing.routing_native import (
     PEERS,
     VPN,
@@ -34,16 +36,13 @@ from tests.native.routing.routing_native import (
 )
 from tests.support.checks import check_fixture
 
-SERVICE_DIRECTORY_MODE = 0o750
 GROUP_READ_FILE_MODE = 0o640
 IP_ROUTE_UNREACHABLE = 2
 
 
 FRR = 'frr.service'
-PREPARE = 'lanrith-routing-credentials.service'
-GATE = 'lanrith-credential-bgp-token.service'
-CONFIG = Path('/run/lanrith-routing/frr.conf')
-IMAGE_DIRS = ['usr/share/lanrith', 'usr/lib/lanrith']
+CONFIG = Path('/etc/frr/frr.conf')
+IMAGE_INPUTS = ['usr/share/lanrith', 'etc/frr/frr.conf']
 
 
 def copy(source: Path, dest: Path) -> None:
@@ -86,7 +85,7 @@ def setup_manager(package: Path, tree: Path) -> None:
     for directory in [Path('/run/frr'), package / 'run/frr']:
         directory.mkdir(mode=0o755)
         os.chown(directory, int(run('chroot', str(package), 'id', '-u', 'frr')), int(group))
-    for rel in ['usr/bin/lanrith-credentials', 'etc/frr/daemons', 'etc/nftables.conf']:
+    for rel in ['etc/frr/daemons', 'etc/nftables.conf']:
         copy(tree / rel, Path('/') / rel)
     for name in (FRR, 'nftables.service'):
         vendor = package / 'usr/lib/systemd/system' / name
@@ -94,21 +93,18 @@ def setup_manager(package: Path, tree: Path) -> None:
         drop = units / (name + '.d')
         drop.mkdir(exist_ok=True)
         inputs = (
-            'BindPaths=/run/frr\nBindReadOnlyPaths=/etc/frr/daemons\n'
+            'BindPaths=/run/frr\nBindReadOnlyPaths=/etc/frr/daemons /etc/frr/frr.conf\n'
             if name == FRR
             else 'BindReadOnlyPaths=/etc/nftables.conf\n'
         )
         (drop / '90-fixture-package.conf').write_text(
             f'[Service]\nRootDirectory={package}\nMountAPIVFS=yes\nBindLogSockets=yes\n' + inputs
         )
-    for name in (PREPARE, GATE):
-        copy(tree / 'usr/lib/systemd/system' / name, Path('/usr/lib/systemd/system') / name)
-    for name in (PREPARE, FRR):
-        shutil.copytree(
-            tree / 'etc/systemd/system' / (name + '.d'), units / (name + '.d'), dirs_exist_ok=True
-        )
-    for rel in IMAGE_DIRS:
-        (Path('/') / rel).mkdir(parents=True, exist_ok=True)
+    shutil.copytree(
+        tree / 'etc/systemd/system/frr.service.d', units / 'frr.service.d', dirs_exist_ok=True
+    )
+    Path('/usr/share/lanrith').mkdir(parents=True, exist_ok=True)
+    CONFIG.touch(mode=0o600)
     run('systemctl', 'daemon-reload')
     check_fixture(
         run('systemctl', 'show', FRR, '-p', 'FragmentPath', '--value').strip()
@@ -205,13 +201,16 @@ def md5_failures() -> int:
 
 
 def _stop_slot() -> None:
-    run('systemctl', 'stop', FRR, PREPARE, GATE)
-    check_fixture(not CONFIG.parent.exists())
+    run('systemctl', 'stop', FRR)
+    check_fixture(CONFIG.is_file() and not Path('/run/lanrith-routing/frr.conf').exists())
     check_fixture(not (Path('/run/frr') / 'bgpd.pid').exists())
 
 
 def _select_slot(trees: list, slot: int) -> None:
-    for rel in IMAGE_DIRS:
+    private = trees[slot] / 'etc/frr/frr.conf'
+    os.chown(private, 0, grp.getgrnam('frr').gr_gid)
+    private.chmod(GROUP_READ_FILE_MODE)
+    for rel in IMAGE_INPUTS:
         dest = Path('/') / rel
         if (
             subprocess.run(['/usr/bin/mountpoint', '-q', dest], check=False, timeout=5).returncode
@@ -242,10 +241,7 @@ def _check_slot_rotations(trees: list[Path], keys: list[str], package: Path) -> 
         check_fixture(
             CONFIG.stat().st_uid == 0 and CONFIG.stat().st_gid == grp.getgrnam('frr').gr_gid
         )
-        check_fixture(
-            stat.S_IMODE(CONFIG.stat().st_mode) == GROUP_READ_FILE_MODE
-            and stat.S_IMODE(CONFIG.parent.stat().st_mode) == SERVICE_DIRECTORY_MODE
-        )
+        check_fixture(stat.S_IMODE(CONFIG.stat().st_mode) == GROUP_READ_FILE_MODE)
         run(
             'setpriv',
             '--reuid=nobody',
@@ -287,26 +283,20 @@ def _check_slot_rotations(trees: list[Path], keys: list[str], package: Path) -> 
         _stop_slot()
 
 
-def _check_damaged_credentials(trees: list[Path], work: Path) -> None:
-    # Damage only a disposable copy of the selected image's input.
-    _select_slot(trees, 0)
-    target = Path('/usr/lib/lanrith/credentials/core')
-    broken = work / 'invalid'
-    broken.mkdir(mode=0o700)
-    run('mount', '--bind', str(broken), str(target))
+def _check_damaged_credentials(work: Path) -> None:
+    source = work / 'invalid-bgp'
+    value = scenario()
+    value['credentials'] = {'vpn_bgp': {'file': str(source)}}
     for reason in ('missing', 'malformed'):
         if reason == 'malformed':
-            file = broken / 'vpn_bgp'
-            file.touch(mode=0o600)
-            file.write_text('invalid synthetic token')
-        check_fixture(attempt('systemctl', 'start', FRR).returncode)
-        check_fixture(
-            run('systemctl', 'show', GATE, '-p', 'Result', '--value').strip() == 'exit-code'
-        )
-        check_fixture(not (CONFIG.exists() or Path('/run/frr/bgpd.pid').exists()))
-        run('systemctl', 'reset-failed', GATE)
-    sys.stdout.write('Both image inputs failed closed before FRR startup.\n')
-    sys.stdout.flush()
+            source.touch(mode=0o600)
+            source.write_text('invalid synthetic token')
+        try:
+            credential_image.resolve(value, {})
+        except ReleaseError:
+            continue
+        msg = 'Private build accepted a damaged BGP credential.'
+        raise AssertionError(msg)
 
 
 def qualify(package: Path) -> None:
@@ -333,12 +323,10 @@ def qualify(package: Path) -> None:
         try:
             _check_slot_rotations(trees, keys, package)
 
-            _check_damaged_credentials(trees, work)
+            _check_damaged_credentials(work)
         finally:
-            for dest in [
-                Path('/usr/lib/lanrith/credentials/core'),
-                *(Path('/') / rel for rel in IMAGE_DIRS),
-            ]:
+            for relative in IMAGE_INPUTS:
+                dest = Path('/') / relative
                 if (
                     subprocess.run(
                         ['/usr/bin/mountpoint', '-q', dest], check=False, timeout=5
@@ -357,10 +345,6 @@ def qualify(package: Path) -> None:
                             run(
                                 'journalctl',
                                 '-b',
-                                '-u',
-                                GATE,
-                                '-u',
-                                PREPARE,
                                 '-u',
                                 FRR,
                                 '--no-pager',

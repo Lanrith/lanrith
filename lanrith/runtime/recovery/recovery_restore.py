@@ -13,7 +13,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from lanrith.contracts.release import release
-from lanrith.runtime.factory import factory
+from lanrith.runtime.boot import device as boot_device
 from lanrith.runtime.recovery import (
     recovery_authority,
     recovery_backup_files,
@@ -145,9 +145,8 @@ def restore(
         and callable(confirm),
         'Invalid offline restore request.',
     )
-    value = recovery_backup_preflight.policy(value)
     observation = _inspect_target(value, image_id)
-    recovery_disk, _ = factory.verified_root('/sysroot')
+    recovery_disk, _ = boot_device.verified_root('/sysroot')
     disk = recovery_inputs.canonical_disk(value['target_disk_by_id'])
     backup = recovery_inputs.canonical_disk(value['backup_disk_by_id'])
     release.require(
@@ -162,7 +161,7 @@ def restore(
         'Offline restore disks became busy.',
     )
     state = recovery_inputs.partition(
-        target_rows, disk, value['state_partuuid'], factory.VAR_GUID, label='var'
+        target_rows, disk, value['state_partuuid'], boot_device.VAR_GUID, label='var'
     )
     media = recovery_inputs.partition(
         backup_rows,
@@ -183,9 +182,9 @@ def restore(
     with recovery_inputs.mounted(media, 'ext4') as point:
 
         def backup_stable() -> None:
-            factory.secure_boot()
+            boot_device.secure_boot()
             release.require(
-                factory.verified_root('/sysroot')[0] == recovery_disk
+                boot_device.verified_root('/sysroot')[0] == recovery_disk
                 and recovery_inputs.canonical_disk(value['target_disk_by_id']) == disk
                 and recovery_inputs.canonical_disk(value['backup_disk_by_id']) == backup
                 and update.command(['blockdev', '--getro', backup]).strip() == '1'

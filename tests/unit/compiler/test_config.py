@@ -242,19 +242,19 @@ class ConfigTests(unittest.TestCase):
         config_value['administration']['ssh_port'] = 2202
 
         files = config.render(config_value)
-        contract = json.loads(files['usr/share/lanrith/ssh-listeners.json'])
-
+        socket = files['usr/lib/systemd/system/lanrith-ssh.socket']
         self.assertEqual(
-            contract,
-            {'interfaces': {'lan.10': ['192.168.10.1', 'fd42:1000:1000:10::1']}, 'port': 2202},
+            [line for line in socket.splitlines() if line.startswith('ListenStream=')],
+            ['ListenStream=192.168.10.1:2202', 'ListenStream=[fd42:1000:1000:10::1]:2202'],
         )
+        self.assertIn('FreeBind=yes', socket)
         listeners = [
             line.split()[1]
             for line in files['etc/ssh/sshd_config.d/00-lanrith.conf'].splitlines()
             if line.startswith('ListenAddress ')
         ]
 
-        self.assertEqual(listeners, contract['interfaces']['lan.10'])
+        self.assertEqual(listeners, ['192.168.10.1', 'fd42:1000:1000:10::1'])
         self.assertIn('Port 2202\n', files['etc/ssh/sshd_config.d/00-lanrith.conf'])
 
     def test_ssh_limits_and_channel_choices_reject_ambiguous_or_unusable_values(self) -> None:

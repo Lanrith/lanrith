@@ -4,6 +4,8 @@ A source check or passing parser test does not qualify a deployment. Every
 production release needs evidence tied to its exact source, workflow, builder,
 package inventory, artifacts and profile.
 
+The runtime Python review lists the modules in each image role, the native service checks exercised, and the remaining gates for mixed DNS zones, service networking and physical hardware. [Runtime Python review](runtime-python.md)
+
 | Gate | Required evidence |
 | --- | --- |
 | Public boundary | Reviewed source export; no owner topology, policy, identities, secrets, state or private history |
@@ -13,13 +15,13 @@ package inventory, artifacts and profile.
 | Boot | Owner Secure Boot trust, valid dm-verity, encrypted persistent state, acknowledged offline recovery, read-only-at-rest ESP and bounded updater/blessing write windows |
 | Privilege boundary | Direct root login denied; administrator elevation reauthenticated; root-only controls denied to administrator-before-elevation and every service identity |
 | Service confinement | Live Unbound, Kea, Chrony and networkd identities match their capability, no-new-privileges and seccomp contracts; unused cron, hostname and alternate SSH units remain masked |
-| Fan control (when enabled) | CPU/NIC sensor ownership, calibrated PWM/RPM, full-speed fault/crash fallback, unprivileged loop, sandbox and failed-acceptance checks from [fancontrol.md](fancontrol.md) |
+| Fan control (when enabled) | Board-specific native mappings, calibrated PWM/RPM and physical sensor-loss and stall results from [fancontrol.md](fancontrol.md) |
 | Factory | Wrong trust, mismatched payload, ambiguous/mounted target and interrupted installation rejection; read-back |
 | Network | Two unrelated synthetic topologies; explicit administration, default deny, DHCP/RA/DNS, optional services off |
 | Advanced integration | Routing, translation, policy enforcement, discovery, directory, telemetry and acceleration tests for enabled profiles |
 | Updates | Valid upgrade, inactive-slot protection, tamper/replay rejection, interrupted staging and UKI-last publication |
 | Acceptance | Fresh counted boot, health, stable entry, explicit default promotion and automatic failed-candidate fallback |
-| State | Existing leases, journals, credentials, enrollment, SSH identity and owner-specific state survive upgrade and rollback |
+| State | Leases, journals, enrollment, default-generated SSH identity and owner-specific state survive upgrade and rollback. Each slot supplies its own configured service credentials. |
 | Resource and fault handling | Full blocks and inodes, bounded memory/tasks/descriptors and network-state tables, malformed state, service restarts, and backward/forward clock changes |
 | Provenance | Verified file/OCI subjects, exact identities and requirement-by-requirement SLSA v1.2 Build L3 assessment |
 | Automation | Reviewed input proposal, merged build, retained rescan, signing failure and watchdog failure exercised |
@@ -69,7 +71,7 @@ Physical qualification requires a receipt for the intended hardware and traffic 
 The required native parser check also runs `tests/native/dhcp/dhcp_native.py`. In private
 mount/network namespaces it loads an older-schema synthetic Kea lease file with
 an explicit subnet ID, checks native assigned-address counts before renewal,
-receives DHCPACK, restarts Kea and repeats. It verifies that the lease retains
+receives DHCPACK, then switches Kea across read-only A, B and A configurations with different pool sizes. It verifies that the lease retains
 its ID, that canonical owner snapshots preserve it and that Kea accepts the
 supported upper bound. Actual owner lease import and populated-image upgrade/
 rollback still require the corresponding owner artifacts and state.
@@ -392,12 +394,12 @@ withdraws a shared prefix while the prior UDP tuple is still established.
 
 For the signed-boot rehearsal, supply each build with the matching synthetic
 `profile(sequence)` from `tests/native/snmp/snmp_slot_probe.py`, encoded by
-`credential_image.snmp_grammar().configuration`. Enable the `fixture-monitor`
+`lanrith.contracts.snmp.credentials.configuration`. Enable the `fixture-monitor`
 user and boot sequences 9, 10, 9 and 10 against one encrypted state volume.
 Run `python3 snmp_slot_probe.py SEQUENCE INTERFACE` as root inside each boot
-using a temporary copy of the probe. It checks the active generated gate, an
-authenticated interface counter, explicit rejection of the inactive profile,
-and refusal of a runtime credential change. Compare its engine ID and boot
+using a temporary copy of the probe. It checks the image identity, active
+daemon, authenticated interface counter, explicit rejection of the inactive
+profile and removal of the old provisioning command. Compare its engine ID and boot
 count between consecutive boots. The monitoring owner completes the
 [deployment poll](operations.md#snmp-polling-and-fallback) separately.
 

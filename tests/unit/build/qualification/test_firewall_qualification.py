@@ -18,9 +18,12 @@ import tests.unit.build.qualification.test_admission as admission_tests
 import tests.unit.build.qualification.test_qualification as qualification_tests
 from lanrith.build.qualification import admission
 from lanrith.build.qualification import firewall_qualification as gate
+from lanrith.compiler import render as config
+from lanrith.compiler.firewall import observations
 from lanrith.contracts.release.release import ReleaseError, canonical, file_record
 from tests.native.firewall import firewall_userspace
 from tests.support.firewall.firewall_fixture import report, sources
+from tests.support.network.intent import minimal
 
 LIBRARY = 'usr/lib/x86_64-linux-gnu/libnftables.so.1.1.0'
 NOW = admission_tests.NOW
@@ -177,6 +180,15 @@ class FirewallArchiveTests(unittest.TestCase):
 class FirewallEvidenceTests(unittest.TestCase):
     """Require fresh firewall evidence for the exact image and implementation."""
 
+    def test_qualification_covers_all_generated_observer_files(self) -> None:
+        """Bind every generated observer file to the native qualification report."""
+        baseline = config.render(minimal())[observations.RULESET]
+        observer = {'user': 'example-agent', 'uid': 1801, 'gid': 1801}
+
+        files = observations.render(observer, baseline)
+
+        self.assertLessEqual(set(files), gate.ASSEMBLY)
+
     def test_producer_requires_current_complete_cleaned_and_exact_subject_evidence(self) -> None:
         """Producer requires current complete cleaned and exact subject evidence."""
         helper = qualification_tests.QualificationTests()
@@ -201,7 +213,7 @@ class FirewallEvidenceTests(unittest.TestCase):
                     path.unlink()
                 elif alteration.endswith('-source'):
                     selected = {
-                        'runtime-source': 'lanrith/runtime/firewall/'
+                        'runtime-source': 'lanrith/runtime/observations/'
                         'firewall_observations_runtime.py',
                         'test-source': 'tests/native/firewall/firewall_service_native.py',
                         'runner-source': 'scripts/qualify/firewall/qualify_firewall.py',
@@ -313,7 +325,7 @@ def _simulate_execution(
         receipt['checks'] = []
     (stage / 'native.json').write_bytes(canonical(receipt))
     if failure == 'source':
-        (project / 'lanrith/runtime/firewall/firewall_metadata.py').write_text(
+        (project / 'lanrith/runtime/observations/firewall_metadata.py').write_text(
             'changed during execution'
         )
     if failure == 'base':

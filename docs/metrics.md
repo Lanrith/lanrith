@@ -4,7 +4,7 @@ Enabling `observability.metrics` starts a host node_exporter and an HTTP proxy
 on the generated service addresses. Collector selectors restrict the proxy's
 network and source scopes. The proxy opens its backend connection from its
 assigned IPv4 address on the service link and accepts bodyless `GET /metrics`
-requests on port 9100. It requests plain Prometheus text from the exporter.
+requests on port 9100. NTP observation also enables `GET /chrony` on that port. It requests plain Prometheus text from the exporter.
 Content-length or chunk framing lets a scraper detect a lost suffix even when
 the last received sample is complete. The proxy allows 32 clients, 15 seconds
 per request and 16 MiB per exporter response, including framing. For HTTP/1.0 clients, it stages
@@ -57,11 +57,17 @@ interfaces, client attachments, firewall hook declarations, selected DHCP pool I
 YAML, owner groups, access rules or credentials. VPP-owned ports and interfaces
 in another namespace are excluded from host observations.
 
-All router health families use the `lanrith_router_` prefix:
+Load the [router recording rules](../examples/monitoring/router.rules.yml) on the
+Prometheus server to publish `unit_active`, `var_free_bytes` and interface
+counter families. They use node_exporter’s systemd, filesystem and netdev
+collectors. The signed `image.prom` supplies the expected unit and interface
+labels. Other families below come directly from the router scrape.
+
+Router health families use the `lanrith_router_` prefix.
 
 | Family suffix | Observation |
 | --- | --- |
-| `image_info` | Image, version and deployment sequence |
+| `image_info` | Image, version and deployment sequence, served from the signed `/usr/share/lanrith/metrics/image.prom` |
 | `unit_active` | Selected service/timer state, labeled by its full unit name |
 | `mount_read_only`, `var_mounted_rw`, `var_free_bytes` | Root/state mounts and available state capacity |
 | `firewall_hook_present` | Match of a compiled base chain’s family, table, name, type, hook, priority, policy and bound interface in the host or services namespace |
@@ -70,11 +76,11 @@ All router health families use the `lanrith_router_` prefix:
 | `policy_reader_latest_attempt`, `policy_reader_attempt_timestamp_seconds` | Latest current-boot reader outcome and its journal reception time |
 | `dhcp4_pool_assigned_addresses`, `dhcp4_pool_capacity_addresses` | Current occupancy and capacity, labeled by stable `subnet_id` and `pool` |
 | `dhcp4_allocation_failures_total`, `dhcp4_declined_addresses` | Allocation failures since Kea startup and current declined addresses, labeled by `subnet_id` |
-| `secure_boot_enabled`, `ab_slots_initialized`, `recovery_key_enrolled` | Observed firmware state and persistent installation markers |
+| `secure_boot_enabled`, `ab_slots_initialized`, `recovery_key_enrolled` | Firmware state and the external installer’s receipt for completed partitioning and offline key confirmation |
 | `interface_present`, `interface_admin_up`, `interface_carrier_up`, `interface_operational_up`, `interface_up` | Distinct host interface states |
 | `interface_receive_*_total`, `interface_transmit_*_total` | Host interface byte, packet, error and drop counters |
 | `nftables_loaded`, `chrony_synchronised` | Core table presence and Chrony’s reported external synchronisation |
-| `chrony_observation_timestamp_seconds` | Original service-account NTP query time |
+| `chrony_observation_timestamp_seconds` | Time of the successful exporter scrape |
 | `chrony_reference_timestamp_seconds`, `chrony_clock_error_bound_seconds` | Last reference update (Unix seconds) and estimated maximum clock error from that tracking row |
 | `ids_stats_fresh`, `ids_stats_timestamp_seconds`, `ids_interval_valid` | Freshness of the last native AF_PACKET sample, its EVE timestamp and availability of a consecutive interval |
 | `ids_capture_packets_total`, `ids_kernel_drops_total`, `ids_capture_errors_total`, `ids_tcp_reassembly_gaps_total` | Engine counters since sensor startup |
@@ -105,10 +111,7 @@ those bounds marks inventory incomplete. A failed or truncated inventory keeps
 the last complete timestamp. The textfile is limited to 1 MiB, plus 1 MiB when DHCP statistics are
 selected to accommodate up to 4,096 pools.
 
-PID 1 passes the collector a read-only mountinfo descriptor. Each mount query
-requires exactly one matching mount point. Either a read-only mount or a
-read-only superblock makes the filesystem read-only. Missing or ambiguous
-mounts omit the gauge and set its query success to zero.
+The filesystem recording rules select exactly one node_exporter sample for each of `/` and `/var` and require a successful filesystem collector and scrape. The exporter reads PID 1’s mount table and includes both mount and superblock read-only state. A missing or ambiguous mount produces no gauge. Carrier and operational state use the netclass collector and the signed interface inventory. A configured interface confirmed absent has value zero.
 
 The host collector lists nft table and chain metadata. A socket-activated worker
 runs the same fixed queries inside the services network namespace and returns
@@ -164,28 +167,25 @@ no neighbor details. During truncation, subtract the last complete timestamp
 from the evaluation time to display how long a previous complete view has
 been unavailable. A timestamp of zero means no complete view has been recorded.
 
-When NTP and metrics are both enabled, `lanrith-ntp-health.timer` runs a
-capability-empty observer as the packaged `_chrony` account in the service
-network namespace. It executes only the fixed numeric CSV `tracking` query.
-Chrony's control directory remains mode 0700. The observer can create the
-temporary reply socket required by `chronyc` in that directory, as described
-by the [upstream client implementation](https://github.com/mlichvar/chrony/blob/4.6/client.c#L199-L225).
-It shares Chrony's service identity and is trusted within that service boundary.
+When NTP and metrics are both enabled, the packaged Chrony exporter runs as `_chrony` inside the service network namespace. It queries the daemon’s private Unix socket on each scrape. The metrics proxy can reach its loopback listener. A successful query produces `chrony_up 1` and tracking data. A stopped daemon produces `chrony_up 0` and withdraws tracking data.
 
-The observer atomically publishes `/run/lanrith-ntp-health/health.json` with
-mode 0640 in a mode-0750 directory. The host collector receives the `_chrony`
-read group and retains only `CAP_NET_ADMIN`. This does not let it traverse
-Chrony's control directory. It rejects old-boot, wrong-namespace, malformed
-or more than 90-second-old observations. The exported NTP timestamp retains
-the original observation time across later host collections.
+Add a second scrape for the same router address. The example assumes the primary metrics job is named `lanrith`. Relabel only the secondary samples so the primary job keeps its own `up` metric. For service discovery, give both jobs the same final `instance` label.
 
-A successful query with no external synchronization emits
-`chrony_synchronised` zero with `metrics_query_success{collector="chrony"}` one.
-A daemon/query failure emits query success zero. A missing or rejected snapshot
-also omits the synchronization and NTP timestamp families. Disabling NTP removes
-the observer service, timer, query and read-group membership; disabling metrics
-removes the observer while NTP continues independently. No control listener or
-owner configuration source is added.
+```yaml
+scrape_configs:
+  - job_name: lanrith-chrony
+    metrics_path: /chrony
+    static_configs:
+      - targets: [router.example:9100]
+    metric_relabel_configs:
+      - source_labels: [__name__]
+        regex: 'chrony_(up|tracking_.*)'
+        action: keep
+      - target_label: job
+        replacement: lanrith
+```
+
+The recording rules use the active leap-state label, stratum and reference ID for synchronisation. The estimated error bound is the absolute system-time correction plus root dispersion plus half the root delay. The reference-time and error-bound series require an eligible synchronised source. Load the rules alongside the extra scrape. [Recording rules](../examples/monitoring/router.rules.yml)
 
 For a Chrony panel, provision the expected NTP targets independently of the
 scraper. Set the instant query to `lanrith:chrony_state`, label each series
@@ -196,14 +196,7 @@ together. A failed Chrony query, stale observation, lost collector or missing
 scrape changes the affected target to Unknown. An unrelated collector can fail
 while the same router still has a measured clock state.
 
-The example allows 180 seconds from the original Chrony query and 120 seconds
-from collection. The conservative observer-to-display path allows 36 seconds
-for each timer, 15 for the observer, 25 for collection, 30 before the next
-scrape, 10 for that scrape and 15 before evaluation (167 seconds altogether).
-The host independently enforces its 90-second monotonic limit when reading a
-snapshot. Check the configured group interval and scrape deadline before
-installing the rules. Keep the observer, collection and scrape chain within the
-site’s maximum age, including jitter and expected clock skew.
+The rules accept native exporter samples for 90 seconds and exclude samples taken before the router’s current boot. Router collection has its own 120-second window. Choose scrape and evaluation intervals that fit both windows.
 
 To check a site's accuracy objective, set `chrony_accuracy="enabled"` on its
 expected NTP target. Supply one `lanrith_chrony_max_reference_age_seconds`
@@ -221,7 +214,7 @@ Chrony can continue reporting external synchronisation in holdover. Select
 an age limit that allows the configured upstream polling interval and the time
 to observe and scrape a measurement. [Chrony tracking fields](https://chrony-project.org/doc/4.6.1/chronyc.html#tracking)
 
-When logging is enabled, the Alloy supervisor publishes a bounded observation
+On observed logging profiles, systemd runs Alloy directly. A separate `lanrith-log-health.service` checks graph readiness and publishes the queue observation
 in `/run/lanrith-logs/health.json`. The collector reads it through a supplementary
 group without network access or permission to read the exporter credential.
 It requires the expected owner, safe permissions, the current boot and an
@@ -259,7 +252,7 @@ mode 0640. The collector receives only its read group and rejects observations
 older than 90 seconds or from a previous boot. A failed handshake produces
 `directory_tls_verified` zero; an unavailable observation sets
 `metrics_query_success{collector="directory"}` to zero and omits the TLS
-families. Certificate expiry is zero until every selected endpoint verifies.
+families. Prometheus compares the verified count from each fresh group probe with the signed endpoint count. Certificate expiry is zero until every selected endpoint verifies.
 Directory authentication, authoritative policy data and fresh grants need their
 own acceptance checks. A remote outage leaves existing policy failure behavior
 in place; TLS success is not a boot-acceptance probe.
@@ -285,9 +278,7 @@ warning active after recovery until it delivers the new confirmation. Budget
 the reader poll, collection, scrape and evaluation schedules when selecting
 local thresholds.
 
-The collector reads the public trust file selected by the installed manifest
-even when no endpoint verifies. The `directory_trust` query requires metadata
-for the complete bundle of up to 16 certificates. Match the `sha256` label to
+During generation the builder reads the complete trust bundle of up to 16 certificates. The signed `directory.prom` textfile supplies the expected address count and each trust-anchor expiry, including during endpoint outages. Match the `sha256` label to
 the installed certificate during overlapping renewal. An unavailable bundle
 raises the unknown-trust alert. The example uses 180 days for trust renewal
 and 14 days for a verified leaf. To compare issuance to a single endpoint,

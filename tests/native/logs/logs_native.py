@@ -34,8 +34,8 @@ from typing import TYPE_CHECKING, NamedTuple, TypeVar
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from lanrith.compiler import render as config
 from lanrith.compiler.logs import logs
-from lanrith.runtime.dns.dns_metadata import varint
 from lanrith.runtime.logs import logs_runtime
+from lanrith.runtime.observations.dns_metadata import varint
 from tests.support.checks import check_fixture
 from tests.support.network.intent import minimal
 
@@ -91,12 +91,33 @@ UNSELECTED = b'LANRITH_SYNTHETIC_UNSELECTED_FIELD'
 ABSENT_BODY = b'journal message absent'
 REJECTED = 'LANRITH_SYNTHETIC_PERMANENTLY_REJECTED'
 LOCAL_RECOVERY = 'LANRITH_LOCAL_RECOVERY_MARKER'
-RUN = (
-    'import json,sys; from pathlib import Path; from lanrith.runtime.logs.logs_runtime import '
-    'supervise; '
-    'supervise(json.loads(sys.argv[1]), startup_seconds=float(sys.argv[2]), interval=.2, '
-    'observation_path=Path(sys.argv[3]), local=True)'
+ALLOY = (
+    '/usr/bin/alloy',
+    'run',
+    '--stability.level=public-preview',
+    '--disable-reporting',
+    '--server.http.listen-addr=127.0.0.1:12345',
+    '--storage.path=/var/lib/lanrith-alloy/state',
+    '/etc/alloy/config.alloy',
 )
+RUN = """
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+from lanrith.runtime.logs.logs_runtime import observe
+
+child = subprocess.Popen(
+    json.loads(sys.argv[1]), env={k: v for k, v in os.environ.items() if k != "NOTIFY_SOCKET"}
+)
+try:
+    observe(startup_seconds=float(sys.argv[2]), interval=.2,
+            observation_path=Path(sys.argv[3]), local=True)
+finally:
+    child.terminate()
+    child.wait(timeout=10)
+"""
 
 
 def run(
@@ -667,7 +688,7 @@ def _render_log_configuration(
     content = (
         original.replace('/var/log/journal', str(root / 'journal'))
         .replace('/var/lib/lanrith-alloy/queue', str(root / 'queue'))
-        .replace('/run/lanrith-logs/password', str(root / 'password'))
+        .replace('sys.env("LANRITH_LOG_PASSWORD")', json.dumps(str(root / 'password')))
     )
     (root / 'config.alloy').write_text(content)
     (root / 'bad.alloy').write_text(
@@ -1072,7 +1093,7 @@ def _alloy_launcher(
     processes: list,
 ) -> Callable:
     def launch(*, bad: bool = False) -> Popen:
-        command = [str(args.alloy), *logs_runtime.ALLOY[1:-1]]
+        command = [str(args.alloy), *ALLOY[1:-1]]
         command[-1] = '--storage.path=' + str(root / ('bad-state' if bad else 'state'))
         command.append(str(root / ('bad.alloy' if bad else 'config.alloy')))
         log = root / ('bad.log' if bad else 'alloy.log')
@@ -1421,12 +1442,13 @@ def main() -> None:
                         'tests/support/checks.py',
                         'lanrith/compiler/logs/logs.py',
                         'lanrith/runtime/logs/logs_runtime.py',
+                        'lanrith/runtime/observations/log_health.py',
                         'lanrith/compiler/network/service_plane.py',
                         'lanrith/compiler/dns/resolver.py',
                         'lanrith/compiler/ntp/chrony.py',
                         'lanrith/compiler/extensions/extension_observations.py',
                         'lanrith/build/extension_observations.py',
-                        'lanrith/runtime/dns/dns_metadata.py',
+                        'lanrith/runtime/observations/dns_metadata.py',
                     )
                 },
                 'alloy_sha256': digest,

@@ -16,11 +16,13 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(ROOT := Path(__file__).resolve().parents[3]))
 from lanrith.compiler import render as config
+from lanrith.compiler.radius import native
 from lanrith.runtime.network import service_runtime as runtime
-from lanrith.runtime.radius import radius_runtime
 from tests.native.credentials.credentials_native import native_radius_clients
+from tests.native.dhcp import kea_listeners
 from tests.native.dhcp.kea_control_systemd_native import stage as stage_kea
 from tests.native.dns.unbound_native import network, run, write
+from tests.native.host_access.ssh_listeners_systemd import check_banner
 from tests.native.host_access.ssh_listeners_systemd import stage as stage_ssh
 from tests.support.checks import check_fixture
 from tests.support.dns.authoritative import declaration
@@ -68,7 +70,7 @@ def cut(point: str) -> None:
             check_fixture(
                 runtime.STATE.exists()
                 and PUBLIC.exists()
-                and not Path('/sys/class/net/lr-services').exists()
+                and plane['service_link'] not in runtime.links(PUBLIC)
             )
         elif point == 'firewall' and args[-3:] == ['nft', '-f', '/etc/lanrith/services.nft']:
             check_fixture(
@@ -193,7 +195,14 @@ def stage() -> tuple:
             'etc/bind/named.conf',
             'etc/chrony/chrony.conf',
             'etc/systemd/network/20-uplink.network',
-        ] or name.startswith(('usr/share/lanrith/zones/', 'etc/freeradius/3.0/')):
+        ] or name.startswith(
+            (
+                'usr/share/lanrith/zones/',
+                'etc/freeradius/3.0/',
+                'etc/lanrith/service-network/',
+                'etc/systemd/network/05-lanrith-',
+            )
+        ):
             write('/' + name, content)
     write('/etc/unbound/unbound.conf', files['etc/unbound/unbound.conf.d/lanrith.conf'])
     SCRIPT.parent.mkdir(parents=True, exist_ok=True)
@@ -204,8 +213,8 @@ def stage() -> tuple:
         *(client['credential_name'] for client in policy['clients']),
     ]
     secrets = dict.fromkeys(references, 'A' * 32)
-    write('/etc/freeradius/3.0/clients.conf', radius_runtime.clients_configuration(policy, secrets))
-    write('/etc/freeradius/3.0/proxy.conf', radius_runtime.proxy_configuration(policy, secrets))
+    write('/etc/freeradius/3.0/clients.conf', native.clients_configuration(policy, secrets))
+    write('/etc/freeradius/3.0/proxy.conf', native.proxy_configuration(policy, secrets))
     for directory, account in (
         ('/run/named', 'bind'),
         ('/run/chrony', '_chrony'),
@@ -352,7 +361,7 @@ def _check_interrupted_start(plane: dict) -> None:
     )
     dropin.unlink()
     run('systemctl', 'daemon-reload')
-    # Interrupt a direct invocation before veth creation. Only the next start gets to clean this
+    # Interrupt a direct invocation before the peer move. Only the next start gets to clean this
     # one.
     check_fixture(
         run(sys.executable, __file__, '--cut', 'namespace', check=False).returncode
@@ -465,15 +474,31 @@ def _check_guest_environment() -> None:
         sys.stdout.flush()
 
 
+def _check_host_listeners() -> None:
+    check_fixture(kea_listeners.main(['sockets', '--wait']) == 0)
+    port = next(
+        int(line.split()[1])
+        for line in Path('/etc/ssh/sshd_config.d/00-lanrith.conf').read_text().splitlines()
+        if line.startswith('Port ')
+    )
+    check_banner('192.168.10.1', port)
+
+
+def _check_first_attachment(plane: dict) -> None:
+    run('systemctl', 'daemon-reload')
+    run('systemctl', 'start', 'systemd-networkd.service')
+    # The first attachment can have equal numeric ifindices in different namespaces.
+    runtime.start(plane)
+    runtime.stop(plane)
+    _check_foreign_names(plane)
+
+
 def qualify() -> None:
     """Verify namespace ownership and service connectivity through lifecycle interruptions."""
     _check_guest_environment()
     plane, radius, radius_credentials = stage()
     orphaned_command()
-    # The first attachment can have equal numeric ifindices in different namespaces.
-    runtime.start(plane)
-    runtime.stop(plane)
-    _check_foreign_names(plane)
+    _check_first_attachment(plane)
     network(LAN, '192.168.10.1', '192.168.10.20')
     run('ip', '-6', 'address', 'add', 'fd42:1234:5678:10::1/64', 'dev', LAN, 'nodad')
     run('ip', 'netns', 'add', 'upstream')
@@ -517,8 +542,7 @@ def qualify() -> None:
     _check_foreign_replacements(plane)
     _check_failed_unmount(plane)
     check_fixture(proxies('unrelated') == {'2001:db8:bad::1'} and pids(independent) == original)
-    run('/usr/lib/lanrith/verify-kea-sockets')
-    run('/usr/lib/lanrith/verify-ssh-listeners')
+    _check_host_listeners()
     sys.stdout.write(
         'Passed protected ownership, peer loss, foreign collisions, DNS, NTP, RADIUS and '
         'independent DHCP/SSH.\n'

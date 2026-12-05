@@ -15,9 +15,10 @@ from contextlib import contextmanager, redirect_stdout, suppress
 from io import StringIO
 from unittest.mock import patch
 
+from lanrith.build.recovery import media_policy
 from lanrith.contracts.release.release import ReleaseError
-from lanrith.runtime.factory import factory, factory_console
-from lanrith.runtime.recovery import recovery_enrollment as enrollment
+from lanrith.runtime.factory import factory_console, installer
+from tests.support.legacy import recovery_enrollment as enrollment
 from tests.unit.runtime.factory.test_factory import target_fixture
 
 
@@ -70,23 +71,19 @@ class FactoryConsoleTests(unittest.TestCase):
         boot = {'console': 'tty0', 'recovery_console': 'ttyS2'}
 
         self.assertEqual(
-            factory_console.specifications(boot),
+            media_policy.specifications(boot),
             [{'tty': 'tty1', 'baud': None}, {'tty': 'ttyS2', 'baud': 115200}],
         )
         self.assertEqual(
-            factory_console.specifications(
-                {'console': 'ttyS3,57600n8', 'recovery_console': 'ttyS3'}
-            ),
+            media_policy.specifications({'console': 'ttyS3,57600n8', 'recovery_console': 'ttyS3'}),
             [{'tty': 'tty1', 'baud': None}, {'tty': 'ttyS3', 'baud': 57600}],
         )
         self.assertIn(
             {'tty': 'ttyUSB4', 'baud': 115200},
-            factory_console.specifications(
-                {'console': 'tty0'}, {'enabled': True, 'tty': 'ttyUSB4'}
-            ),
+            media_policy.specifications({'console': 'tty0'}, {'enabled': True, 'tty': 'ttyUSB4'}),
         )
         self.assertEqual(
-            factory_console.specifications({'console': 'tty0'}), [{'tty': 'tty1', 'baud': None}]
+            media_policy.specifications({'console': 'tty0'}), [{'tty': 'tty1', 'baud': None}]
         )
 
     def test_paths_duplicates_and_invalid_baud_rates_are_rejected(self) -> None:
@@ -102,7 +99,7 @@ class FactoryConsoleTests(unittest.TestCase):
             [{**valid, 'extra': 'value'}],
         ):
             with self.subTest(values=values), self.assertRaises(ReleaseError):
-                factory_console.allowed({'boot': {}, 'factory_consoles': values})
+                media_policy.allowed({'boot': {}, 'factory_consoles': values})
 
     def test_either_console_can_select_but_the_other_cannot_confirm(self) -> None:
         """Either console can select but the other cannot confirm."""
@@ -142,7 +139,7 @@ class FactoryConsoleTests(unittest.TestCase):
             target_fixture() as (installed, identity, _, command, _, _),
         ):
             monitor, serial = (pair[0] for pair in pairs)
-            future = pool.submit(factory.target, installed, '/dev/boot-disk', console)
+            future = pool.submit(installer.target, installed, '/dev/boot-disk', console)
             receive(serial, b'Enter the complete /dev/disk/by-id identity: ')
             os.write(serial, identity.encode() + b'\r')
             receive(serial, b' to continue: ')
@@ -237,8 +234,9 @@ class FactoryConsoleTests(unittest.TestCase):
         program = r"""
 import json, os, sys
 from unittest.mock import patch
+from lanrith.build.recovery import media_policy
 from lanrith.runtime.factory import factory_console
-from lanrith.runtime.recovery import recovery_enrollment
+from tests.support.legacy import recovery_enrollment
 
 specs = json.loads(sys.argv[1])
 

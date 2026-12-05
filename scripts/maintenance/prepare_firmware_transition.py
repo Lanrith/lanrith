@@ -7,9 +7,9 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from lanrith.build.recovery import media_policy
 from lanrith.contracts.release import release
-from lanrith.runtime.boot import early_unlock
-from lanrith.runtime.recovery import firmware_recovery, recovery_enrollment
+from lanrith.runtime.recovery import token_inspection
 
 MAX_FIRMWARE_TRANSITION_BYTES = 4096
 
@@ -27,9 +27,9 @@ def main() -> None:
     data = sys.stdin.buffer.read(1024**2 + 1)
     release.require(0 < len(data) <= 1024**2, 'Invalid LUKS2 metadata length.')
     luks = json.loads(data, object_pairs_hook=release.unique)
-    ids = early_unlock.tpm_tokens(luks)
+    ids = token_inspection.tpm_tokens(luks)
     release.require(
-        len(ids) == 1 and recovery_enrollment.recovery_slots(luks),
+        len(ids) == 1 and token_inspection.recovery_slots(luks),
         'Firmware maintenance requires one TPM enrollment and a recorded recovery key.',
     )
     token = luks['tokens'][ids[0]]
@@ -39,9 +39,9 @@ def main() -> None:
         'pcr7_sha256': args.approved_pcr7,
         'old_token': ids[0],
         'old_slot': token['keyslots'][0],
-        'inventory': recovery_enrollment.inventory(luks),
+        'inventory': token_inspection.inventory(luks),
     }
-    firmware_recovery.validate(binding)
+    media_policy.validate_transition(binding)
     encoded = release.canonical(binding)
     release.require(
         len(encoded) <= MAX_FIRMWARE_TRANSITION_BYTES,

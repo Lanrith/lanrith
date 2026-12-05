@@ -21,6 +21,7 @@ from lanrith.compiler import render as config
 from lanrith.runtime.network import service_runtime
 from tests.native.dns.unbound_native import network, run, write
 from tests.support.checks import check_fixture
+from tests.support.network.service_plane import stage_network_commands
 
 _Result = TypeVar('_Result')
 
@@ -248,6 +249,7 @@ def _install_clock_services(platform: Path, files: dict, plane: dict) -> Path:
         )
     run('systemctl', 'daemon-reload')
     run('nft', '-f', '/etc/nftables.conf')
+    stage_network_commands(plane)
     service_runtime.start(plane)
     anchor = zone()
     # Use a local DNS64 validator with a trust anchor for the signed isolated zone.

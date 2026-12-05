@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from functools import partial
 from pathlib import Path
+from unittest.mock import patch
 
 from lanrith.build.release.signing import sign
 from lanrith.contracts.release import release
@@ -74,6 +75,16 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaises(release.ReleaseError):
             self.verify(before_hashing=sizes.append)
         self.assertEqual(len(sizes), 1)
+
+    def test_signed_pre_cutover_update_is_refused_before_payload_access(self) -> None:
+        """Reject both old update schemas before the verifier opens any artifact."""
+        for schema in ('lanrith-release-v1', 'lanrith-release-v2'):
+            with self.subTest(schema=schema):
+                # Emulate the earlier producer while keeping the real signature verification.
+                with patch('lanrith.build.release.signing.document'):
+                    self.write_manifest({**self.value, 'schema': schema})
+                with self.assertRaisesRegex(release.ReleaseError, 'Unsupported release schema'):
+                    self.verify(before_hashing=lambda _: self.fail('Opened an old payload.'))
 
     def test_tampering_manifest_artifact_and_signature_is_rejected(self) -> None:
         """Tampering manifest artifact and signature is rejected."""

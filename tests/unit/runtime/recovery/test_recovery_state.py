@@ -12,7 +12,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from lanrith.contracts.release import release
-from lanrith.runtime.factory import factory
+from lanrith.runtime.boot import device as factory
 from lanrith.runtime.recovery import recovery_state as state
 from lanrith.runtime.update import repair, update
 

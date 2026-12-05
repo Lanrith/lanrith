@@ -263,12 +263,13 @@ class QualificationTests(unittest.TestCase):
         for name in (
             'lanrith/compiler/logs/logs.py',
             'lanrith/runtime/logs/logs_runtime.py',
+            'lanrith/runtime/observations/log_health.py',
             'lanrith/compiler/network/service_plane.py',
             'lanrith/compiler/dns/resolver.py',
             'lanrith/compiler/ntp/chrony.py',
             'lanrith/compiler/extensions/extension_observations.py',
             'lanrith/build/extension_observations.py',
-            'lanrith/runtime/dns/dns_metadata.py',
+            'lanrith/runtime/observations/dns_metadata.py',
             'tests/support/checks.py',
             'tests/native/logs/logs_native.py',
         ):
@@ -823,7 +824,7 @@ def _alter_credential_receipt(
         report.update(replacements[alteration])
     elif alteration in ('runtime-source', 'runner-source'):
         selected = (
-            'lanrith/runtime/credentials/credential_operation.py'
+            'lanrith/runtime/update/image_operation.py'
             if alteration == 'runtime-source'
             else 'scripts/qualify/credentials/qualify_credentials.py'
         )

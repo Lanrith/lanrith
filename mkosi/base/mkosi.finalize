@@ -129,6 +129,7 @@ def _disable_optional_units(root: Path) -> None:
     optional = {
         'unbound.service',
         'chrony.service',
+        'fancontrol.service',
         'named.service',
         'freeradius.service',
         'frr.service',

@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from lanrith.build.finalize_image import directory_trust_metadata
 from lanrith.compiler import render as config
 from lanrith.runtime.directory import directory_runtime
 from tests.support.checks import check_fixture
@@ -64,6 +65,10 @@ IMPLEMENTATION = (
     'lanrith/build/release/signing.py',
     'lanrith/compiler/metrics/metrics.py',
     'lanrith/runtime/metrics/router_metrics_runtime.py',
+    'lanrith/runtime/metrics/query.py',
+    'lanrith/runtime/observations/log_health.py',
+    'lanrith/runtime/observations/directory_health.py',
+    'lanrith/runtime/observations/ids_health.py',
     'lanrith/compiler/network/selectors.py',
     'lanrith/compiler/routing/routing.py',
     'lanrith/compiler/dns/records.py',
@@ -75,6 +80,7 @@ IMPLEMENTATION = (
     'lanrith/compiler/credentials/bindings.py',
     'lanrith/compiler/ids/ids.py',
     'lanrith/compiler/logs/logs.py',
+    'lanrith/compiler/extensions/extension_observations.py',
     'lanrith/compiler/snmp/snmp.py',
     'lanrith/compiler/validation.py',
     'lanrith/compiler/ntp/upstreams.py',
@@ -181,10 +187,9 @@ def serve(root: Path) -> None:
                     time.sleep(3)
                     return
                 if control['mode'] in ('starttls', 'plaintext'):
-                    request = directory_runtime.receive(
-                        stream, len(directory_runtime.STARTTLS_REQUEST), time.monotonic() + 2
-                    )
-                    check_fixture(request == directory_runtime.STARTTLS_REQUEST)
+                    request = b'\x30\x1d\x02\x01\x01\x77\x18\x80\x16' + b'1.3.6.1.4.1.1466.20037'
+                    stream.settimeout(2)
+                    check_fixture(stream.recv(len(request), socket.MSG_WAITALL) == request)
                     increment('starttls_requests')
                     stream.sendall(SUCCESS)
                     if control['mode'] == 'plaintext':
@@ -345,7 +350,8 @@ def _install_directory_profile(
         value['access']['rules'] = []
     files = config.render(value)
     Path('/etc/hosts').write_text(files['etc/hosts'])
-    (root / 'rules.nft').write_text(files['etc/nftables.conf'])
+    # Each profile represents a fresh boot. Replace the previous fixture's host table atomically.
+    (root / 'rules.nft').write_text('destroy table inet lanrith\n' + files['etc/nftables.conf'])
     run('nft', '-f', str(root / 'rules.nft'))
     run(
         'nft',
@@ -361,6 +367,8 @@ def _install_directory_profile(
     if profile.metrics and profile.enabled:
         directory_runtime.MANIFEST.write_text(files['usr/share/lanrith/directory-health.json'])
         directory_runtime.MANIFEST.chmod(0o644)
+    else:
+        directory_runtime.MANIFEST.unlink(missing_ok=True)
     return files
 
 
@@ -455,7 +463,7 @@ def _check_directory_endpoints(root: Path, connect: Callable, observe: Callable)
 
 def _check_authority_rotation(root: Path, authority: Path, observe: Callable) -> None:
     def installed_certificates() -> dict:
-        return directory_runtime.trust_expiries(time.monotonic() + 2)
+        return directory_trust_metadata(authority.read_bytes())
 
     retiring = installed_certificates()
     check_fixture(

@@ -2,6 +2,7 @@
 
 import ast
 import json
+import os
 import shutil
 import subprocess
 import tempfile
@@ -11,11 +12,13 @@ from unittest.mock import patch
 
 from lanrith.build import assembly as build
 from lanrith.build.executables import build_tool
+from lanrith.build.finalize_image import verify_compiled_files
 from lanrith.build.recovery import recovery_failure_build
+from lanrith.build.runtime_files import steady_modules
 from lanrith.compiler import render as config
-from lanrith.contracts.release.release import ReleaseError
-from lanrith.runtime.boot import early_failure
+from lanrith.contracts.release.release import ReleaseError, file_record
 from tests.support.discovery.declarations import declaration
+from tests.support.legacy import early_failure
 
 
 class AssemblyTests(unittest.TestCase):
@@ -115,30 +118,33 @@ class AssemblyTests(unittest.TestCase):
                 identity,
                 {'image_id': 'lanrith', 'deployment_sequence': 9, 'uki_name': 'lanrith_9.efi'},
             )
-            units = initrd / 'usr/lib/systemd/system'
+            units = initrd / 'etc/systemd/system'
+            self.assertIn(
+                'ExecStart=/usr/bin/sleep infinity',
+                (units / 'emergency.service.d/60-lanrith-recovery.conf').read_text(),
+            )
+            self.assertEqual(
+                (units / 'lanrith-trial-fallback.service').readlink(), Path('/dev/null')
+            )
+            self.assertEqual(list(initrd.rglob('lanrith-factory*')), [])
+            self.assertEqual(list(initrd.rglob('*.py')), [])
+            rule = (initrd / 'etc/udev/rules.d/99-lanrith-state.rules').read_text()
+            self.assertIn(
+                f'ATTR{{size}}=="{value["hardware"]["storage"]["state_mib"] * 2048}"', rule
+            )
 
-            self.assertIn(
-                'OnFailure=lanrith-initrd-failure.service',
-                (units / 'lanrith-factory.service').read_text(),
-            )
-            self.assertIn(
-                'ExecStart=/usr/bin/lanrith-factory failed',
-                (units / 'lanrith-initrd-failure.service').read_text(),
-            )
-            self.assertIn(
-                'TimeoutStartSec=930s', (units / 'lanrith-initrd-failure.service').read_text()
-            )
-            self.assertIn(
-                'ExecStart=/usr/bin/lanrith-factory emergency',
-                (units / 'emergency.service.d/60-lanrith-recovery.conf').read_text(),
-            )
-            self.assertIn(
-                'Description=Hold for independent recovery media',
-                (units / 'emergency.service.d/60-lanrith-recovery.conf').read_text(),
-            )
-            self.assertTrue(
-                (initrd / 'usr/lib/lanrith/lanrith/runtime/boot/early_failure.py').is_file()
-            )
+            unlock = (units / 'systemd-cryptsetup@var.service.d/50-lanrith.conf').read_text()
+            self.assertIn('After=systemd-pcrphase-initrd.service', unlock)
+            self.assertNotIn('Requires=systemd-pcrphase-initrd.service', unlock)
+            self.assertIn('OnFailure=emergency.target', unlock)
+            gate = (units / 'lanrith-close-unlock.service').read_text()
+            self.assertIn('ExecStart=/usr/lib/systemd/systemd-pcrextend ', gate)
+            self.assertIn('Requires=sysroot-var.mount', gate)
+            for name in ('initrd-fs.target', 'initrd-switch-root.service'):
+                boundary = (units / (name + '.d/60-lanrith-state.conf')).read_text()
+                self.assertIn('Requires=lanrith-close-unlock.service', boundary)
+                self.assertIn('After=lanrith-close-unlock.service', boundary)
+
             self.assertFalse(any(path.suffix in ('.yaml', '.yml') for path in initrd.rglob('*')))
 
     def test_signed_automatic_timeout_and_manager_cleanup_margin(self) -> None:
@@ -156,9 +162,6 @@ class AssemblyTests(unittest.TestCase):
             )
 
             self.assertEqual(identity['fallback_timeout_seconds'], 120)
-            unit = initrd / 'usr/lib/systemd/system/lanrith-initrd-failure.service'
-
-            self.assertIn('TimeoutStartSec=150s', unit.read_text())
             for bad in (True, 0, 86401, '900'):
                 value['hardware']['boot']['fallback_timeout_seconds'] = bad
 
@@ -197,7 +200,7 @@ class AssemblyTests(unittest.TestCase):
             self.assertIn(
                 'Description=Authenticated initrd recovery console',
                 (
-                    initrd / 'usr/lib/systemd/system/emergency.service.d/60-lanrith-recovery.conf'
+                    initrd / 'etc/systemd/system/emergency.service.d/60-lanrith-recovery.conf'
                 ).read_text(),
             )
             self.assertTrue((initrd / 'usr/share/lanrith/failure-console.hash').is_file())
@@ -212,8 +215,8 @@ class AssemblyTests(unittest.TestCase):
                 )
             )
 
-    def test_contract_and_dormant_pcr_support_are_available_in_runtime_and_initrd(self) -> None:
-        """Contract and dormant PCR support are available in runtime and initrd."""
+    def test_only_external_provisioner_contains_factory_and_tpm_code(self) -> None:
+        """Keep provisioning and TPM implementation outside installed images."""
         value = config.load(Path(__file__).resolve().parents[3] / 'examples/minimal.yaml')
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -221,15 +224,19 @@ class AssemblyTests(unittest.TestCase):
             base.write_bytes(b'synthetic-test-input')
             output = root / 'assembly'
             build.assembly(value, base, output, version='0.1.0', sequence=9)
-            for overlay in (output / 'mkosi.extra', output / 'mkosi.images/initrd/mkosi.extra'):
-                for module in (
-                    'contracts/release/image_contract.py',
-                    'runtime/boot/early_unlock.py',
-                    'runtime/boot/tpm_migration.py',
-                    'runtime/boot/measured_boot.py',
-                    'runtime/update/security_profile.py',
-                ):
-                    self.assertTrue((overlay / 'usr/lib/lanrith/lanrith' / module).is_file())
+            for module in (
+                'runtime/boot/early_unlock.py',
+                'runtime/boot/tpm_migration.py',
+                'runtime/boot/measured_boot.py',
+                'runtime/factory/installer.py',
+            ):
+                relative = Path('usr/lib/lanrith/lanrith') / module
+                for overlay in (output / 'mkosi.extra', output / 'mkosi.images/initrd/mkosi.extra'):
+                    self.assertFalse((overlay / relative).exists())
+                self.assertEqual(
+                    (output / 'provisioning.extra' / relative).is_file(),
+                    module.endswith(('installer.py', 'measured_boot.py')),
+                )
 
     def test_watchdog_policy_survives_initrd_handover_and_explicit_disable(self) -> None:
         """Watchdog policy survives initrd handover and explicit disable."""
@@ -290,7 +297,7 @@ class AssemblyTests(unittest.TestCase):
                 unit, (overlay / 'usr/lib/systemd/system/lanrith-health.service').read_text()
             )
             self.assertIn(
-                'After=lanrith-recovery-key.service',
+                'Requires=var.mount',
                 (overlay / 'usr/lib/systemd/system' / unit).read_text(),
             )
 
@@ -328,9 +335,7 @@ class AssemblyTests(unittest.TestCase):
                             units / (template + '.service.d/15-lanrith-notice.conf')
                         ).read_text()
 
-                        self.assertIn(
-                            'ConditionPathExists=/var/lib/lanrith/recovery-key-verified', notice
-                        )
+                        self.assertIn('RequiresMountsFor=/var', notice)
                         self.assertIn('StandardInput=null', notice)
                         self.assertIn('use SSH on the management network', notice)
                         self.assertEqual('or the serial port ' + tty in notice, enabled)
@@ -367,6 +372,23 @@ class AssemblyTests(unittest.TestCase):
                         self.assertIn(f'--8bits --local-line {baud} - ', text)
                         self.assertNotIn('--keep-baud', text)
 
+    def test_hardware_diagnostics_are_opt_in_on_hardware_images(self) -> None:
+        """Select the operator report only for an eligible image with diagnostics enabled."""
+        module = 'runtime/hardware/hardware_diagnostics.py'
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            metadata = root / 'usr/share/lanrith'
+            metadata.mkdir(parents=True)
+            (metadata / 'ownership.json').write_text('{}')
+            hardware = metadata / 'hardware.json'
+            hardware.write_text('{}')
+            self.assertNotIn(module, steady_modules(root))
+
+            hardware.write_text('{"diagnostics":true}')
+            self.assertIn(module, steady_modules(root))
+            (metadata / 'administration.json').write_text('{"root_access":"disabled"}')
+            self.assertNotIn(module, steady_modules(root))
+
     def test_root_access_policy_is_embedded_in_finalizer_not_read_from_owner_yaml(self) -> None:
         """The finalizer receives the selected policy without shipping the owner's YAML."""
         value = config.load(Path(__file__).resolve().parents[3] / 'examples/minimal.yaml')
@@ -383,7 +405,20 @@ class AssemblyTests(unittest.TestCase):
             self.assertIsInstance(entry_point, ast.If)
             self.assertEqual(ast.dump(entry_point.test), ast.dump(expected_guard))
 
-            (statement,) = entry_point.body
+            vpp, statement, verification = entry_point.body
+            self.assertEqual(vpp.value.func.id, 'install_vpp_network')
+            self.assertEqual(verification.value.func.id, 'verify_compiled_files')
+            expected = ast.literal_eval(verification.value.args[1])
+            definitions = workspace / 'mkosi.extra/usr/share/lanrith/sysupdate'
+            for path in definitions.glob('*.transfer'):
+                key = str(path.relative_to(workspace / 'mkosi.extra'))
+                self.assertEqual(expected[key], file_record(path)['sha256'])
+
+            verify_compiled_files(workspace / 'mkosi.extra', expected, owner=os.getuid())
+            (definitions / '53-root.transfer.d').mkdir()
+            with self.assertRaisesRegex(ValueError, 'compiled transfer set'):
+                verify_compiled_files(workspace / 'mkosi.extra', expected, owner=os.getuid())
+
             self.assertIsInstance(statement, ast.Expr)
             call = statement.value
             self.assertIsInstance(call, ast.Call)
@@ -433,10 +468,10 @@ class AssemblyTests(unittest.TestCase):
                 'systemd-boot-random-seed.service.d/10-lanrith-esp.conf'
             )
 
-            self.assertEqual(
-                seed.read_text(),
-                '[Service]\nExecStart=\nExecStart=/usr/bin/lanrith-runtime refresh-boot-seed\n',
-            )
+            seed_policy = seed.read_text()
+            self.assertIn('PrivateMounts=yes', seed_policy)
+            self.assertIn('bootctl --esp-path="$esp" --graceful random-seed', seed_policy)
+            self.assertNotIn('lanrith-runtime', seed_policy)
 
     @unittest.skipUnless(
         shutil.which('mkosi'), 'Run in the matching mkosi builder for native configuration checks.'
@@ -513,7 +548,14 @@ class AssemblyTests(unittest.TestCase):
                     'boot-complete.target.requires/lanrith-health.service'
                 ).is_symlink()
             )
-            initrd_units = workspace / 'mkosi.images/initrd/mkosi.extra/usr/lib/systemd/system'
+            installed_units = workspace / 'mkosi.images/initrd/mkosi.extra/etc/systemd/system'
+            self.assertIn(
+                'Requires=lanrith-close-unlock.service',
+                (
+                    installed_units / 'initrd-switch-root.service.d/60-lanrith-state.conf'
+                ).read_text(),
+            )
+            initrd_units = workspace / 'provisioning.extra/usr/lib/systemd/system'
             boundary = (
                 initrd_units / 'initrd-switch-root.service.d/60-lanrith-provisioning.conf'
             ).read_text()
@@ -553,24 +595,16 @@ class AssemblyTests(unittest.TestCase):
                 installed['factory_consoles'],
                 [{'tty': 'tty1', 'baud': None}, {'tty': 'ttyS2', 'baud': 115200}],
             )
-            for tree, name in (
-                (overlay, 'lanrith-recovery-key.service'),
-                (workspace / 'mkosi.images/initrd/mkosi.extra', 'lanrith-factory.service'),
-            ):
-                unit = (tree / 'usr/lib/systemd/system' / name).read_text()
-
-                self.assertIn('StandardInput=null\n', unit)
-                self.assertNotIn('TTYPath=', unit)
-                self.assertTrue(
-                    (tree / 'usr/lib/lanrith/lanrith/runtime/factory/factory_console.py').is_file()
-                )
-            for getty in ('getty@tty1', 'serial-getty@ttyS2'):
-                text = (
-                    overlay / 'etc/systemd/system' / (getty + '.service.d/10-recovery-gate.conf')
-                ).read_text()
-
-                self.assertIn('After=lanrith-recovery-key.service\n', text)
-                self.assertIn('ConditionPathExists=/var/lib/lanrith/recovery-key-verified\n', text)
+            external = workspace / 'provisioning.extra'
+            unit = (external / 'usr/lib/systemd/system/lanrith-factory.service').read_text()
+            self.assertIn('StandardInput=null', unit)
+            self.assertNotIn('TTYPath=', unit)
+            self.assertFalse(
+                (overlay / 'usr/lib/systemd/system/lanrith-recovery-key.service').exists()
+            )
+            self.assertEqual(
+                list((workspace / 'mkosi.images').rglob('lanrith-factory.service')), []
+            )
 
     def test_missing_declared_integrations_fail_before_mkosi(self) -> None:
         """Missing declared integrations fail before mkosi."""

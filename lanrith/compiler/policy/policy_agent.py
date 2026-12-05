@@ -10,12 +10,12 @@ from collections.abc import Iterable
 from urllib.parse import urlsplit
 
 from lanrith.compiler import intent
-from lanrith.compiler.credentials import bindings
 from lanrith.compiler.dhcp import dhcp4, subnets
 from lanrith.compiler.directory import directory_config
 from lanrith.compiler.firewall import access
 from lanrith.compiler.metrics import metrics
 from lanrith.compiler.network import selectors, service_plane
+from lanrith.compiler.policy.runtime_contract import validate as validate_runtime_contract
 from lanrith.compiler.radius.radius import directory_admission
 from lanrith.compiler.routing import routing
 from lanrith.compiler.translation import translation, tun_policy
@@ -521,6 +521,24 @@ def runtime_contract(value: dict, *, access_backend: str = 'tun') -> dict:
     return contract
 
 
+def _observation_socket(observer: dict | None, units: dict) -> str:
+    """Install the optional named descriptor alongside the two mandatory policy sockets."""
+    observation_unit = 'lanrith-policy-helper-observations.socket'
+    observation_order = ''
+    if observer is not None:
+        units['usr/lib/systemd/system/' + observation_unit] = (
+            '[Unit]\nDescription=Read-only policy observations\n'
+            'ConditionPathIsSymbolicLink=!/run/lanrith-policy-observations\n'
+            'ConditionPathIsSymbolicLink=!/run/lanrith-policy-observations/observations.sock\n'
+            '[Socket]\nListenStream=/run/lanrith-policy-observations/observations.sock\n'
+            'Service=lanrith-policy-helper.service\nFileDescriptorName=observations\n'
+            f'SocketGroup={observer["gid"]}\nSocketMode=0660\nDirectoryMode=0755\n'
+            'Backlog=16\nRemoveOnStop=yes\n'
+        )
+        observation_order = f'Wants={observation_unit}\nAfter={observation_unit}\n'
+    return observation_order
+
+
 def render(value: dict, *, observer: dict | None = None, access_backend: str = 'tun') -> dict:
     """Emit private runtime policy and complete public service ownership."""
     policy = value.get('identity', {}).get('policy', {})
@@ -529,8 +547,8 @@ def render(value: dict, *, observer: dict | None = None, access_backend: str = '
     contract = runtime_contract(value, access_backend=access_backend)
     if observer is not None:
         contract['observer'] = observer
-    reference = contract['directory']['credential_name']
-    credential = bindings.credential_path(value, reference)
+    if access_backend == 'tun':
+        validate_runtime_contract(contract)
     translators = []
     if value.get('translation', {}).get('nat46', {}).get('enabled'):
         translators.append('lanrith-nat46.service')
@@ -577,8 +595,8 @@ def render(value: dict, *, observer: dict | None = None, access_backend: str = '
         'BindsTo=nftables.service\n'
         'Before=lanrith-policy-bootstrap.service' + translation_dependencies + '\n\n'
         '[Service]\nType=oneshot\nRemainAfterExit=yes\nUser=root\nGroup=root\nUMask=0077\n'
-        'ExecStartPre=/usr/bin/systemctl --quiet is-active systemd-networkd.service\n'
-        'ExecStart=/usr/lib/lanrith/policy-runtime install-guards\nTimeoutStartSec=60s\n'
+        'ExecStart=/usr/sbin/nft -f /etc/router-policy-agent/profile/load-guards.nft\n'
+        'TimeoutStartSec=60s\n'
         'ExecStopPost=-/usr/sbin/nft flush set inet lanrith tp_started\n'
         'NoNewPrivileges=yes\nCapabilityBoundingSet=CAP_NET_ADMIN\nProtectSystem=strict\n'
         'ProtectHome=yes\n'
@@ -590,10 +608,12 @@ def render(value: dict, *, observer: dict | None = None, access_backend: str = '
         'After=var.mount lanrith-policy-guards.service' + translation_dependencies + '\n'
         'Before=lanrith-policy-bindings.service lanrith-policy-helper.service\n\n'
         '[Service]\nType=oneshot\nRemainAfterExit=yes\nUser=root\nGroup=root\nUMask=0077\n'
-        'ExecStart=/usr/lib/lanrith/policy-runtime bootstrap\nTimeoutStartSec=60s\n'
+        'ExecStartPre=/usr/lib/lanrith/policy-runtime reset-bindings\n'
+        'ExecStart=/usr/bin/router-policy-recover -config-directory /run/lanrith-policy/config '
+        '-timeout 5s\nTimeoutStartSec=60s\n'
         'NoNewPrivileges=yes\nCapabilityBoundingSet=CAP_NET_ADMIN\n'
         'ProtectSystem=strict\nProtectHome=yes\nPrivateTmp=yes\n'
-        'ReadWritePaths=/run /var/lib/lanrith/policy-agent /var/lib/lanrith/policy-enrollment\n'
+        'ReadWritePaths=/run /var/lib/lanrith/policy-agent\n'
         'RestrictAddressFamilies=AF_UNIX AF_NETLINK\nRestrictNamespaces=yes\n'
     )
     radius = value.get('identity', {}).get('radius', {})
@@ -621,58 +641,59 @@ def render(value: dict, *, observer: dict | None = None, access_backend: str = '
         'RestrictNamespaces=yes\nRestrictRealtime=yes\nRestrictSUIDSGID=yes\nLockPersonality=yes\n'
         'MemoryMax=128M\nMemorySwapMax=0\nTasksMax=32\nLimitNOFILE=1024\n'
     )
-    helper_start = (
-        '/usr/lib/lanrith/policy-runtime serve'
-        if observer is not None
-        else '/usr/bin/router-policy-helper -config-directory /run/lanrith-policy/config '
-        '-binding-directory /run/lanrith-policy/bindings'
-    )
+    observation_order = _observation_socket(observer, device_units)
+    # The helper checks kernel time before it reports READY. A direct restart
+    # keeps dependent start jobs waiting while the clock is still unsynchronized.
     helper = (
         '[Unit]\nDescription=Enforce image-bounded directory policy\n'
         'Wants=lanrith-policy-reader.service\n'
-        'Requires=lanrith-policy-bootstrap.service lanrith-policy-bindings.service '
+        'Wants=time-sync.target\nAfter=time-sync.target\n'
+        + observation_order
+        + 'Requires=lanrith-policy-bootstrap.service lanrith-policy-bindings.service '
         'lanrith-policy-helper-requests.socket lanrith-policy-helper-status.socket\n'
         'After=lanrith-policy-bootstrap.service lanrith-policy-bindings.service '
         'lanrith-policy-helper-requests.socket lanrith-policy-helper-status.socket\n\n'
         '[Service]\nType=notify\nNotifyAccess=main\nTimeoutStartSec=200s\n'
         'Environment=GOMAXPROCS=2 GOMEMLIMIT=400MiB\n'
-        'ExecStartPre=/usr/lib/lanrith/policy-runtime wait-clock\n'
-        'ExecStart=' + helper_start + '\n'
+        'ExecStart=/usr/bin/router-policy-helper -config-directory /run/lanrith-policy/config '
+        '-binding-directory /run/lanrith-policy/bindings\n'
         'ExecStopPost=-/usr/bin/router-policy-recover -config-directory '
         '/run/lanrith-policy/config -timeout 5s\n'
         'Sockets=lanrith-policy-helper-requests.socket lanrith-policy-helper-status.socket\n'
-        'Restart=on-failure\nRestartSec=2s\nTimeoutStopSec=10s\nUser=root\nGroup=root\nUMask=0077\n'
+        'Restart=on-failure\nRestartMode=direct\nRestartSec=2s\n'
+        'TimeoutStopSec=10s\nUser=root\nGroup=root\nUMask=0077\n'
         'NoNewPrivileges=yes\nCapabilityBoundingSet=CAP_NET_ADMIN\nProtectSystem=strict\n'
         'ProtectHome=yes\n'
         'PrivateTmp=yes\nPrivateDevices=yes\nProtectKernelTunables=yes\nProtectKernelModules=yes\n'
         'ProtectKernelLogs=yes\nProtectControlGroups=yes\n'
-        'ReadWritePaths=/run/lanrith-policy /var/lib/lanrith/policy-agent'
-        + (' -/run/lanrith-policy-observations' if observer is not None else '')
-        + '\n'
+        'ReadWritePaths=/run/lanrith-policy /var/lib/lanrith/policy-agent\n'
         'RestrictAddressFamilies=AF_UNIX AF_NETLINK\nRestrictNamespaces=yes\nRestrictRealtime=yes\n'
         'RestrictSUIDSGID=yes\nLockPersonality=yes\nMemoryMax=512M\nMemorySwapMax=0\n'
         'TasksMax=64\nLimitNOFILE=4096\n'
-        + (f'SupplementaryGroups={observer["gid"]}\n' if observer is not None else '')
     )
-    reader_setup = (
-        '[Unit]\nDescription=Prepare private directory reader inputs\n'
-        'Requires=lanrith-policy-bootstrap.service\nAfter=lanrith-policy-bootstrap.service\n\n'
-        '[Service]\nType=oneshot\nUser=root\nGroup=root\nUMask=0077\n'
-        f'LoadCredential={reference}:{credential}\n'
-        'ExecStart=/usr/lib/lanrith/policy-runtime prepare-reader\nTimeoutStartSec=15s\n'
-        'NoNewPrivileges=yes\nCapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE\n'
-        'ProtectSystem=strict\nProtectHome=yes\nPrivateTmp=yes\nPrivateDevices=yes\n'
-        'PrivateNetwork=yes\n'
-        'ReadWritePaths=/run\nRestrictAddressFamilies=AF_UNIX\nRestrictNamespaces=yes\n'
-        'LimitCORE=0\n'
+    mounts = []
+    for name in ('config', 'generation'):
+        unit = r'run-lanrith\x2dpolicy-' + name + '.mount'
+        device_units['usr/lib/systemd/system/' + unit] = (
+            '[Unit]\nDescription=Expose signed policy ' + name + '\n'
+            '[Mount]\nWhat=/etc/router-policy-agent/' + name + '\n'
+            'Where=/run/lanrith-policy/'
+            + name
+            + '\nType=none\nOptions=bind,ro\nDirectoryMode=0700\n'
+        )
+        mounts.append(unit)
+    bootstrap = bootstrap.replace(
+        '[Unit]\n',
+        '[Unit]\nRequires=' + ' '.join(mounts) + '\nAfter=' + ' '.join(mounts) + '\n',
     )
     reader = (
         '[Unit]\nDescription=Read fresh directory policy over verified TLS\n'
-        'Requires=lanrith-policy-helper.service lanrith-policy-reader-setup.service\n'
-        'After=lanrith-policy-helper.service lanrith-policy-reader-setup.service '
+        'Requires=lanrith-policy-helper.service\n'
+        'After=lanrith-policy-helper.service '
         'systemd-networkd.service\n\n'
         '[Service]\nType=exec\nUser=router-policy-reader\nGroup=router-policy-reader\n'
-        'ExecStart=/usr/bin/router-policy-reader -config-directory /run/router-policy-reader\n'
+        'ExecStart=/usr/bin/router-policy-reader -config-directory '
+        '/etc/router-policy-agent/reader\n'
         'StandardError=journal\nRestart=on-failure\nRestartSec=5s\nUMask=0077\n'
         'NoNewPrivileges=yes\nCapabilityBoundingSet=\n'
         'ProtectSystem=strict\nProtectHome=yes\nPrivateTmp=yes\nPrivateDevices=yes\n'
@@ -699,13 +720,9 @@ def render(value: dict, *, observer: dict | None = None, access_backend: str = '
         ),
         # Create at first boot without changing a retained store's ownership
         # or mode before bootstrap checks it.
-        'usr/lib/tmpfiles.d/'
-        '76-router-policy-enrollment.conf': 'd /var/lib/lanrith/policy-agent :0700 :root :root -\n'
-        'd /var/lib/lanrith/policy-enrollment :0700 :root :root -\n',
         'usr/lib/systemd/system/lanrith-policy-guards.service': guards,
         'usr/lib/systemd/system/lanrith-policy-bootstrap.service': bootstrap,
         'usr/lib/systemd/system/lanrith-policy-bindings.service': bindings_unit,
         'usr/lib/systemd/system/lanrith-policy-helper.service': helper,
-        'usr/lib/systemd/system/lanrith-policy-reader-setup.service': reader_setup,
         'usr/lib/systemd/system/lanrith-policy-reader.service': reader,
     }

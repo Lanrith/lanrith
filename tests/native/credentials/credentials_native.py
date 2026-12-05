@@ -37,12 +37,13 @@ from threading import Thread
 import tests.native.extensions.extension_credentials_native as extension_fixture
 from lanrith.build import assembly as build
 from lanrith.build import credential_image
+from lanrith.build.runtime_files import install_modules
 from lanrith.compiler import render as config
 from lanrith.compiler.credentials import credential_config
 from lanrith.compiler.extensions import extension_observations
 from lanrith.compiler.logs import logs
+from lanrith.compiler.radius import radius
 from lanrith.contracts.release import release
-from lanrith.runtime.credentials import credential_operation
 from lanrith.runtime.update import image_operation
 from lanrith.runtime.update import operations as runtime
 from tests.support.checks import check_fixture
@@ -83,12 +84,9 @@ IMPLEMENTATION = {
     'lanrith/compiler/credentials/credential_config.py',
     'lanrith/build/credential_image.py',
     'lanrith/compiler/credentials/sources.py',
-    'lanrith/runtime/credentials/credential_operation.py',
-    'lanrith/runtime/credentials/credential_store.py',
     'lanrith/contracts/credentials/credential_values.py',
     'lanrith/compiler/credentials/units.py',
     'lanrith/compiler/extensions/extension_credential_config.py',
-    'lanrith/runtime/extensions/extension_credential_operation.py',
     'lanrith/contracts/credentials/extension_credential_values.py',
     'lanrith/compiler/extensions/extension_observations.py',
     'lanrith/build/extension_observations.py',
@@ -108,18 +106,19 @@ IMPLEMENTATION = {
     'lanrith/build/local.py',
     'lanrith/compiler/logs/logs.py',
     'lanrith/runtime/logs/logs_runtime.py',
+    'lanrith/runtime/observations/log_health.py',
     'lanrith/compiler/policy/policy_agent.py',
+    'lanrith/runtime/records.py',
     'lanrith/runtime/policy/policy_runtime.py',
     'lanrith/compiler/radius/radius.py',
-    'lanrith/runtime/radius/radius_runtime.py',
     'lanrith/runtime/update/operations.py',
+    'lanrith/runtime/update/slot_state.py',
+    'lanrith/runtime/update/update.py',
     'lanrith/compiler/runtime_plan.py',
     'lanrith/compiler/snmp/snmp.py',
-    'lanrith/runtime/credentials/systemd_credential.py',
-    'lanrith/runtime/credentials/activation.py',
+    'lanrith/compiler/radius/native.py',
+    'lanrith/build/finalize_image.py',
     'lanrith/contracts/snmp/credentials.py',
-    'lanrith/runtime/snmp/service.py',
-    'lanrith/runtime/network/systemd_service.py',
     'scripts/build/assemble_offline.py',
     'scripts/build/consumer.py',
     'lanrith/build/qualification/receipts.py',
@@ -132,7 +131,6 @@ IMPLEMENTATION = {
     'tests/unit/build/test_credential_image.py',
     'tests/support/checks.py',
     'tests/support/credentials/credential_image.py',
-    'tests/unit/runtime/extensions/test_extension_credential_operation.py',
     'tests/unit/compiler/test_intent.py',
     'tests/support/network/intent.py',
     'tests/unit/build/test_local.py',
@@ -194,6 +192,21 @@ def generated_log_staging(units: Path, raw: bytes, value: dict) -> None:
     )
     observer = extension_observations.resolve(config.normalize(value), [selected], service='logs')
     files = logs.render(config.normalize(value), observer=observer)
+    library = Path('/usr/lib/lanrith/lanrith')
+    install_modules(
+        library,
+        (
+            'runtime/logs/logs_runtime.py',
+            'runtime/observations/log_health.py',
+            'runtime/records.py',
+        ),
+    )
+    launcher = Path('/usr/lib/lanrith/logs-runtime')
+    launcher.write_text(
+        '#!/usr/bin/python3 -I\nimport sys\nsys.path.insert(0,"/usr/lib/lanrith")\n'
+        'from lanrith.runtime.logs.logs_runtime import main\nsys.exit(main())\n'
+    )
+    launcher.chmod(0o755)
     Path('/usr/share/lanrith/logs.json').write_text(files['usr/share/lanrith/logs.json'])
     (dropin / '60-lanrith.conf').write_text(
         files['etc/systemd/system/alloy.service.d/60-lanrith.conf']
@@ -214,9 +227,8 @@ def generated_log_staging(units: Path, raw: bytes, value: dict) -> None:
     proof = Path('/usr/lib/lanrith/fixture-log-staging.py')
     proof.write_text(
         'import hashlib,json,os,pathlib,stat\n'
-        'p=pathlib.Path("/run/lanrith-logs/password");s=p.stat()\n'
-        'assert os.geteuid()!=0 and s.st_uid==os.geteuid() and stat.S_IMODE(s.st_mode)==0o400 '
-        'and s.st_nlink==1\n'
+        'p=pathlib.Path(os.environ["LANRITH_LOG_PASSWORD"]);s=p.stat()\n'
+        'assert os.geteuid()!=0 and not s.st_mode & 0o007 and not os.access(p,os.W_OK)\n'
         'status=dict(line.split(":",1) for line in '
         'pathlib.Path("/proc/self/status").read_text().splitlines())\n'
         'assert int(status["CapEff"],16)==0 and status["NoNewPrivs"].strip()=="1"\n'
@@ -228,7 +240,7 @@ def generated_log_staging(units: Path, raw: bytes, value: dict) -> None:
         'pathlib.Path("/run/lanrith-log-observations/events.jsonl").write_text("fixture '
         'metadata only\\n")\n'
         'pathlib.Path("/run/lanrith-logs/staging-proof.json").write_text(json.dumps({'
-        '"uid":os.geteuid(),"sha256":hashlib.sha256(p.read_bytes()).hexdigest()}))\n'
+        '"uid":os.geteuid(),"credential_path":str(p),"sha256":hashlib.sha256(p.read_bytes()).hexdigest()}))\n'
     )
     run('systemctl', 'daemon-reload')
     try:
@@ -247,13 +259,13 @@ def generated_log_staging(units: Path, raw: bytes, value: dict) -> None:
     check_fixture(result['uid'] != 0 and result['sha256'] == hashlib.sha256(raw).hexdigest())
     check_fixture(Path('/run/lanrith-log-observations').stat().st_gid == other.pw_gid)
     probe = (
-        'from pathlib import Path; assert '
+        'import sys; from pathlib import Path; assert '
         'Path("/run/lanrith-log-observations/events.jsonl").read_text(); '
-        '\ntry: Path("/run/lanrith-logs/password").read_bytes()'
-        '\nexcept PermissionError: pass'
+        '\ntry: Path(sys.argv[1]).read_bytes()'
+        '\nexcept (FileNotFoundError, PermissionError): pass'
         '\nelse: raise AssertionError("observer can read log credential")'
     )
-    run('runuser', '-u', 'fixture-other', '--', 'python3', '-c', probe)
+    run('runuser', '-u', 'fixture-other', '--', 'python3', '-c', probe, result['credential_path'])
     denied = subprocess.run(
         [
             '/usr/sbin/runuser',
@@ -261,7 +273,7 @@ def generated_log_staging(units: Path, raw: bytes, value: dict) -> None:
             'fixture-other',
             '--',
             '/usr/lib/lanrith/logs-runtime',
-            'stage',
+            'prepare-local',
         ],
         check=False,
         capture_output=True,
@@ -281,7 +293,6 @@ def generated_log_staging(units: Path, raw: bytes, value: dict) -> None:
     (dropin / '60-lanrith.conf').write_text(
         files['etc/systemd/system/alloy.service.d/60-lanrith.conf']
     )
-    (dropin / '50-credentials.conf').unlink()
     proof.write_text(
         'import os,pathlib\n'
         'assert os.geteuid()!=0 and not os.environ.get("CREDENTIALS_DIRECTORY")\n'
@@ -365,69 +376,6 @@ def log_peer(
         finally:
             server.shutdown()
             worker.join(timeout=3)
-
-
-def independent_readers(tree: Path, units: Path, catalog: dict) -> None:
-    """Start ordinary service jobs with the image gates and actual PID1 transport."""
-    script = Path('/usr/lib/lanrith/fixture-scoped-reader.py')
-    script.write_text(
-        'import os,pathlib,sys\n'
-        'credentials=pathlib.Path(os.environ["CREDENTIALS_DIRECTORY"])\n'
-        'assert {p.name for p in credentials.iterdir()} == set(sys.argv[1:])\n'
-        'assert all((credentials/n).read_bytes() for n in sys.argv[1:])\n'
-        'try: pathlib.Path("/usr/lib/lanrith/credentials/core/ingest").read_bytes()\n'
-        'except PermissionError: pass\n'
-        'else: raise AssertionError("sibling image credential was readable")\n'
-    )
-    consumers = [
-        ('tsig-base64', 'lanrith-dns-state', 'named'),
-        ('bgp-token', 'lanrith-routing-credentials', 'frr'),
-        ('radius-secret', 'lanrith-radius-runtime', 'freeradius'),
-    ]
-    for kind, helper, daemon in consumers:
-        references = sorted(i['reference'] for i in catalog['credentials'] if i['format'] == kind)
-        generated = (tree / 'usr/lib/systemd/system' / (helper + '.service')).read_text()
-        loads = [line for line in generated.splitlines() if line.startswith('LoadCredential=')]
-        check_fixture(
-            sorted(line.split('=', 1)[1].split(':', 1)[0] for line in loads) == references
-        )
-        for name in (helper, daemon):
-            unit = name + '.service'
-            dropin = units / (unit + '.d')
-            dropin.mkdir(exist_ok=True)
-            shutil.copyfile(
-                tree / 'etc/systemd/system' / (unit + '.d') / '50-lanrith-credentials.conf',
-                dropin / '50-lanrith-credentials.conf',
-            )
-        (units / (helper + '.service')).write_text(
-            '[Service]\nType=oneshot\nRemainAfterExit=yes\n'
-            'User=fixture-app\nNoNewPrivileges=yes\nCapabilityBoundingSet=\n'
-            + '\n'.join(loads)
-            + '\n'
-            'ExecStart=/usr/bin/python3 ' + str(script) + ' ' + ' '.join(references) + '\n'
-        )
-        # The package daemons use the materialized output of this named prerequisite.
-        (units / (daemon + '.service')).write_text(
-            '[Unit]\nRequires='
-            + helper
-            + '.service\nAfter='
-            + helper
-            + '.service\n[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=/usr/bin/true\n'
-        )
-    # Earlier native RADIUS qualification used a production drop-in and helper.
-    # Remove only that fixture's daemon drop-in before checking startup isolation.
-    (units / 'freeradius.service.d/60-lanrith.conf').unlink(missing_ok=True)
-    run('systemctl', 'daemon-reload')
-    for _, helper, daemon in consumers:
-        run('systemctl', 'start', daemon + '.service')
-        check_fixture(active(daemon + '.service') and active(helper + '.service'))
-    failed = subprocess.run(
-        ['/usr/bin/systemctl', 'start', 'alloy.service'],
-        check=False,
-        capture_output=True,
-        timeout=35,
-    )
-    check_fixture(failed.returncode != 0 and not active('alloy.service'))
 
 
 def radius_markers(generation: str) -> dict:
@@ -530,58 +478,6 @@ def native_radius_clients(
             )
 
 
-def radius_mount(markers: dict, *, expect_inode: int) -> None:
-    """Read the package paths inside the running MainPID's mount namespace."""
-    pid = (
-        run('systemctl', 'show', '--property=MainPID', '--value', 'freeradius.service')
-        .decode()
-        .strip()
-    )
-    check_fixture(not int(pid) <= 1)
-    ns = ['nsenter', '--target', pid, '--mount', '--']
-    config_dir = '/etc/freeradius/3.0/'
-    for name in ('clients.conf', 'proxy.conf'):
-        path = config_dir + name
-        visible = run(*ns, 'runuser', '-u', 'freerad', '--', 'cat', path)
-        if name == 'proxy.conf':
-            check_fixture(
-                all(marker.encode() in visible for marker in markers.values()),
-                'Incomplete mounted generation.',
-            )
-            check_fixture(int(run(*ns, 'stat', '-c', '%i', path)) == expect_inode)
-            options = run(*ns, 'findmnt', '-n', '-o', 'VFS-OPTIONS', '--mountpoint', path)
-            check_fixture(b'ro' in options.strip().split(b','), 'Writable credential bind mount.')
-            denied = subprocess.run(
-                [*ns, 'runuser', '-u', 'fixture-other', '--', 'test', '-r', path],
-                check=False,
-                timeout=10,
-            )
-            check_fixture(
-                denied.returncode != 0, 'An unrelated user can read the credential generation.'
-            )
-        elif not (visible.startswith(b'#') and b'secret' not in visible):
-            raise AssertionError
-        # Check write access without changing the content on a failing test.
-        denied = subprocess.run(
-            [
-                *ns,
-                'runuser',
-                '-u',
-                'freerad',
-                '--',
-                'python3',
-                '-c',
-                'import os,sys;os.close(os.open(sys.argv[1],os.O_WRONLY))',
-                path,
-            ],
-            check=False,
-            capture_output=True,
-            timeout=10,
-        )
-        if denied.returncode == 0:
-            raise AssertionError('Daemon can write ' + name)
-
-
 def _create_radius_network(policy: dict) -> tuple[Path, list]:
     units = Path('/run/systemd/system')
     units.mkdir(exist_ok=True)
@@ -612,181 +508,57 @@ def _create_radius_network(policy: dict) -> tuple[Path, list]:
     return units, network
 
 
-def _install_radius_credentials(references: set[str], files: dict) -> tuple[Path, Path, dict, dict]:
-    store = Path('/var/lib/lanrith/credentials')
-    store.mkdir(parents=True, mode=0o700, exist_ok=True)
-    first, second = radius_markers('first'), radius_markers('second')
-    check_fixture(references == set(first))
-    for name, marker in first.items():
-        (store / name).write_text(marker)
-        (store / name).chmod(0o600)
-    metadata = Path('/usr/share/lanrith')
-    metadata.mkdir(parents=True, exist_ok=True)
-    (metadata / 'radius.json').write_text(files['usr/share/lanrith/radius.json'])
-    return store, metadata, first, second
-
-
-def _install_radius_units(units: Path, files: dict) -> tuple[Path, str]:
-    for name in (
-        'usr/lib/systemd/system/lanrith-radius-runtime.service',
-        'etc/systemd/system/freeradius.service.d/60-lanrith.conf',
-    ):
-        target = units / name.split('system/', 1)[1]
-        target.parent.mkdir(exist_ok=True)
-        target.write_text(files[name])
-    entry = Path('/usr/lib/lanrith/radius-runtime')
-    entry.write_text(
-        '#!/usr/bin/python3 -I\nimport sys\nsys.path.insert(0,"/usr/lib/lanrith")\n'
-        'from lanrith.runtime.radius.radius_runtime import main\nsys.exit(main())\n'
-    )
-    entry.chmod(0o755)
-    ready = 'fixture-radius-ready.service'
-    (units / ready).write_text(
-        '[Unit]\nRequires=freeradius.service\nAfter=freeradius.service\n'
-        '[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=/usr/bin/true\n'
-    )
-    run('systemctl', 'daemon-reload')
-    return entry, ready
-
-
-def _start_after_releasing_space(
-    ready: str, stager: str, published: Path, daemon: str, filler: Path
-) -> None:
-    run('systemctl', 'start', '--no-block', ready)
-    wait(
-        lambda: (
-            b'retrying staging after ENOSPC' in run('journalctl', '-b', '-u', stager, '-o', 'cat')
-        )
-    )
-    check_fixture(not (published.exists() or active(daemon)))
-    filler.unlink()
-    wait(lambda: active(ready))
-    check_fixture(active(daemon) and Path('/var/log/freeradius').is_dir())
-
-
-def _check_radius_file_permissions(
-    published: Path, group: int, first: dict, entry: Path
-) -> os.stat_result:
-    before = published.stat()
-    check_fixture((before.st_uid, before.st_gid, stat.S_IMODE(before.st_mode)) == (0, group, 416))
-    radius_mount(first, expect_inode=before.st_ino)
-    denied = subprocess.run(
-        ['/usr/sbin/runuser', '-u', 'freerad', '--', str(entry), 'stage'],
-        check=False,
-        capture_output=True,
-        timeout=10,
-    )
-    check_fixture(denied.returncode != 0)
-    return before
-
-
-def _check_full_runtime_volume(
-    daemon: str, published: Path, filler: Path, root: Path
-) -> tuple[os.stat_result, float]:
-    run('systemctl', 'stop', daemon)
-    before = published.stat()
-    filler.write_bytes(bytes(os.statvfs(root).f_bavail * os.statvfs(root).f_frsize))
-    started = time.monotonic()
-    failed = subprocess.run(
-        ['/usr/bin/systemctl', 'start', daemon], check=False, capture_output=True, timeout=31
-    )
-    duration = time.monotonic() - started
-    check_fixture(
-        failed.returncode
-        and not active(daemon)
-        and MIN_STARTUP_DELAY_SECONDS <= duration < MAX_STARTUP_DELAY_SECONDS
-    )
-    check_fixture(published.stat().st_ino == before.st_ino)
-    filler.unlink()
-    return before, duration
-
-
-def _check_failed_radius_start(daemon: str, fault: str) -> None:
-    started = time.monotonic()
-    failed = subprocess.run(
-        ['/usr/bin/systemctl', 'start', daemon],
-        check=False,
-        capture_output=True,
-        timeout=12,
-    )
-    if not (
-        failed.returncode
-        and not active(daemon)
-        and time.monotonic() - started < MIN_STARTUP_DELAY_SECONDS
-    ):
-        raise AssertionError(fault)
-
-
-def native_radius_startup(files: dict, policy: dict, references: set[str]) -> None:
-    """Exercise storage recovery, publication, and the real daemon's read-only bind."""
+def native_radius_startup(root: Path, value: dict) -> None:
+    """Authenticate both NAS clients across A/B/A with each slot's read-only private config."""
+    value = config.normalize(value)
+    policy = radius.manifest(value)
+    base = root / 'base.tar'
+    prepared = {}
+    for sequence, generation in enumerate(('first', 'second'), 1):
+        selected = radius_markers(generation)
+        owner = copy.deepcopy(value)
+        owner['credentials'] = {}
+        for name, marker in selected.items():
+            source = root / (generation + '-' + name)
+            source.write_text(marker)
+            source.chmod(0o600)
+            owner['credentials'][name] = {'file': str(source)}
+        work = root / ('radius-' + generation)
+        build.assembly(owner, base, work, version='0.1.0', sequence=sequence)
+        prepared[generation] = work / 'mkosi.extra'
     units, network = _create_radius_network(policy)
-    store, metadata, first, second = _install_radius_credentials(references, files)
-    entry, ready = _install_radius_units(units, files)
-    root = Path('/run/lanrith-radius')
-    root.mkdir()
-    group = grp.getgrnam('freerad').gr_gid
-    run('mount', '-t', 'tmpfs', '-o', f'size=64k,mode=0700,gid={group}', 'tmpfs', str(root))
-    published = root / 'radius.conf'
-    filler = root / 'space-pressure'
-    filler.write_bytes(bytes(65536))
-    daemon, stager = 'freeradius.service', 'lanrith-radius-runtime.service'
-    shutil.rmtree('/var/log/freeradius', ignore_errors=True)
+    daemon = 'freeradius.service'
+    dropin = units / (daemon + '.d')
+    dropin.mkdir(exist_ok=True)
+    published = Path('/etc/freeradius/3.0/proxy.conf')
     try:
-        # Release real tmpfs pressure only after the stager itself reports ENOSPC.
-        _start_after_releasing_space(ready, stager, published, daemon, filler)
-        before = _check_radius_file_permissions(published, group, first, entry)
-
-        for name, marker in second.items():
-            (store / name).write_text(marker)
-        (root / '.pending').write_bytes(b'interrupted scratch')
-        run('systemctl', 'start', stager)
-        check_fixture(
-            published.stat().st_ino != before.st_ino and list(root.iterdir()) == [published]
-        )
-        run('systemctl', 'reload', daemon)
-        radius_mount(first, expect_inode=before.st_ino)
-        native_radius_clients(policy, network, first)
-        run('systemctl', 'restart', daemon)
-        radius_mount(second, expect_inode=published.stat().st_ino)
-        native_radius_clients(policy, network, second, crossed=True)
-
-        before, duration = _check_full_runtime_volume(daemon, published, filler, root)
-        invalid = 'invalid synthetic credential'
-        manifest = metadata / 'radius.json'
-        for fault in ('credential', 'manifest owner', 'manifest syntax'):
-            run('systemctl', 'reset-failed')
-            (store / 'radius_wired').write_text(
-                invalid if fault == 'credential' else second['radius_wired']
+        for slot in ('first', 'second', 'first'):
+            tree = prepared[slot]
+            shutil.copyfile(
+                tree / 'etc/systemd/system/freeradius.service.d/60-lanrith.conf',
+                dropin / '60-lanrith.conf',
             )
-            os.chown(manifest, 1 if fault == 'manifest owner' else 0, 0)
-            manifest.write_text(
-                '{}' if fault == 'manifest syntax' else files['usr/share/lanrith/radius.json']
-            )
-            _check_failed_radius_start(daemon, fault)
-            check_fixture(
-                published.stat().st_ino == before.st_ino and list(root.iterdir()) == [published]
-            )
-        manifest.write_text(files['usr/share/lanrith/radius.json'])
-        run('systemctl', 'reset-failed')
-        run('systemctl', 'start', daemon)
-        radius_mount(second, expect_inode=published.stat().st_ino)
-        journal = run('journalctl', '-b', '-u', stager, '-u', daemon, '-o', 'cat')
-        check_fixture(b'ENOSPC; service remains closed' in journal)
-        check_fixture(
-            not any(
-                marker.encode() in journal
-                for marker in [*first.values(), *second.values(), invalid]
-            )
-        )
-        sys.stdout.write(
-            f'Nested NAS and proxy keys, pinned rotation and recoverable startup passed. '
-            f'Persistent ENOSPC withheld startup in {duration:.2f}s.\n'
-        )
-        sys.stdout.flush()
+            for source in (tree / 'etc/freeradius').rglob('*'):
+                if source.is_file():
+                    destination = Path('/') / source.relative_to(tree)
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(source, destination)
+            os.chown(published, 0, grp.getgrnam('freerad').gr_gid)
+            published.chmod(0o640)
+            run('mount', '--bind', published, published)
+            try:
+                run('mount', '-o', 'remount,bind,ro', published)
+                run('systemctl', 'daemon-reload')
+                run('systemctl', 'start', daemon)
+                native_radius_clients(policy, network, radius_markers(slot), crossed=True)
+                run('systemctl', 'restart', daemon)
+                native_radius_clients(policy, network, radius_markers(slot))
+                check_fixture(published.read_bytes() == (tree / str(published)[1:]).read_bytes())
+            finally:
+                run('systemctl', 'stop', daemon)
+                run('umount', published)
     finally:
-        run('systemctl', 'stop', daemon)
         run('ip', 'netns', 'delete', 'lanrith-services')
-        run('umount', str(root))
 
 
 def native_dns64_startup() -> None:
@@ -865,19 +637,7 @@ def native_service_authentication(root: Path) -> None:
     files = config.render(value)
     check_fixture('directory_bind' not in files['usr/share/lanrith/credentials.json'])
     check_fixture(not any(name.startswith('etc/router-policy-agent/') for name in files))
-    for name, text in files.items():
-        if name.startswith('etc/freeradius/3.0/'):
-            path = Path('/') / name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            # Distribution module links may point to files in mods-available.
-            path.write_text(text)
-    policy = json.loads(files['usr/share/lanrith/radius.json'])
-    references = {
-        item['reference']
-        for item in credential_config.catalog(config.normalize(value))['credentials']
-    }
-    run('freeradius', '-Cx', '-lstdout')
-    native_radius_startup(files, policy, references)
+    native_radius_startup(root, value)
     native_dns64_startup()
 
 
@@ -941,9 +701,6 @@ def _check_unused_credentials(root: Path, base: Path) -> None:
         not (basic_tree / 'usr/lib/systemd/system/lanrith-credential-ready.service').exists()
     )
     check_fixture(not (basic_tree / 'usr/lib/lanrith/credentials').exists())
-    started = time.monotonic()
-    check_fixture(credential_operation.wait_ready(basic_installed))
-    check_fixture(not time.monotonic() - started >= MAX_IDLE_READINESS_SECONDS)
     shutil.copytree(basic_tree / 'usr/lib/lanrith', '/usr/lib/lanrith', dirs_exist_ok=True)
     native_service_authentication(root)
 
@@ -968,10 +725,8 @@ def _install_credential_readers(root: Path, value: dict) -> tuple[Path, Path, di
     shutil.copytree(tree / 'usr/lib/lanrith', '/usr/lib/lanrith', dirs_exist_ok=True)
     shutil.copytree(tree / 'usr/share/lanrith', '/usr/share/lanrith', dirs_exist_ok=True)
     for name in ('lanrith-credentials', 'lanrith-extension-credentials'):
-        shutil.copyfile(tree / 'usr/bin' / name, Path('/usr/bin') / name)
-        (Path('/usr/bin') / name).chmod(0o755)
-    for path in (tree / 'usr/lib/systemd/system').glob('*credential*'):
-        shutil.copyfile(path, units / path.name)
+        check_fixture(not (tree / 'usr/bin' / name).exists())
+    shutil.copy2(tree / 'usr/bin/lanrith-runtime', '/usr/bin/lanrith-runtime')
     catalog = credential_config.catalog(config.normalize(value))
     return units, tree, catalog
 
@@ -985,8 +740,6 @@ def _install_credential_services(units: Path, tree: Path, catalog: dict, selecte
         'pathlib.Path(os.environ["STATE_DIRECTORY"],"observed.json").write_text(json.dumps(result))\n'
     )
     (units / 'fixture-image-reader.service').write_text(
-        '[Unit]\nRequires=lanrith-credential-ready.service\n'
-        'After=lanrith-credential-ready.service\n'
         '[Service]\nType=oneshot\nRemainAfterExit=yes\nUser=fixture-app\nGroup=fixture-app\n'
         'StateDirectory=fixture-image-reader\nStateDirectoryMode=0700\n'
         'CapabilityBoundingSet=\nNoNewPrivileges=yes\nProtectSystem=strict\n'
@@ -1009,10 +762,6 @@ def _install_credential_services(units: Path, tree: Path, catalog: dict, selecte
         )
     dropin = units / 'alloy.service.d'
     dropin.mkdir()
-    shutil.copyfile(
-        tree / 'etc/systemd/system/alloy.service.d/50-lanrith-credentials.conf',
-        dropin / '50-credentials.conf',
-    )
     (units / 'alloy.service').write_text(
         '[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=/usr/bin/true\n'
     )
@@ -1022,7 +771,7 @@ def _install_credential_services(units: Path, tree: Path, catalog: dict, selecte
         'verify',
         '--man=no',
         '--recursive-errors=no',
-        *[str(path) for path in units.glob('*credential*')],
+        str(units / 'fixture-image-reader.service'),
     )
 
 
@@ -1041,7 +790,6 @@ def _check_slot_credential_selection(root: Path, first: dict, second: dict, cata
                 'systemctl',
                 'stop',
                 'fixture-image-reader.service',
-                'lanrith-credential-ready.service',
             )
             # Replace this disposable fixture's mounted image input. No shared
             # credential state participates in the simulated slot selection.
@@ -1086,8 +834,10 @@ def _publish_accepted_credentials(tree: Path, selected: dict, first: dict) -> tu
         capture_output=True,
         timeout=35,
     )
-    check_fixture(failed.returncode and not active(optional + '.service'))
-    Path(installed['state_directory']).chmod(0o700)  # Normally set by appliance initialization.
+    check_fixture(not failed.returncode and not active(optional + '.service'))
+    state = Path(installed['state_directory'])
+    state.mkdir(mode=0o700, parents=True, exist_ok=True)
+    state.chmod(0o700)
     image_operation.save_accepted(installed)
     runtime.publish_boot(installed, Path(installed['uki_name']), accepted=True)
     for identity in selected:
@@ -1120,9 +870,10 @@ def _check_promotion_gate(optional: str, installed: dict) -> None:
         capture_output=True,
         timeout=35,
     )
-    check_fixture(failed.returncode and not active(optional + '.service'))
+    check_fixture(not failed.returncode and not active(optional + '.service'))
     image_operation.finish_promotion(installed)
     run('systemctl', 'start', optional + '.service')
+    check_fixture(active(optional + '.service'))
 
 
 def _check_operator_access() -> None:
@@ -1149,33 +900,24 @@ def _check_operator_access() -> None:
     check_fixture(not Path('/var/lib/lanrith/credential-provisioning').exists())
 
 
-def _check_corrupt_input() -> Path:
-    for broken in (None, b'bad\nlog-value'):
-        run(
-            'systemctl',
-            'stop',
-            'fixture-image-reader.service',
-            'lanrith-credential-ready.service',
-        )
-        source = Path('/usr/lib/lanrith/credentials/core/ingest')
-        if broken is None:
-            source.unlink()
-        else:
-            source.write_bytes(broken)
-            source.chmod(0o600)
-        started = time.monotonic()
-        failed = subprocess.run(
-            ['/usr/bin/systemctl', 'start', 'fixture-image-reader.service'],
-            check=False,
-            capture_output=True,
-            timeout=35,
-        )
-        check_fixture(
-            failed.returncode != 0 and time.monotonic() - started < MAX_ACTIVATION_SECONDS
-        )
-        check_fixture(not active('fixture-image-reader.service'))
-        run('systemctl', 'reset-failed')
-    return source
+def _check_corrupt_input(value: dict, selected: dict) -> None:
+    path = Path(value['credentials']['ingest']['file'])
+    previous = path.read_bytes()
+    try:
+        path.unlink()
+        for missing in (True, False):
+            if not missing:
+                path.write_bytes(b'bad\nlog-value')
+                path.chmod(0o600)
+            try:
+                credential_image.resolve(config.normalize(value), selected)
+            except ValueError:
+                continue
+            msg = 'Private assembly accepted a missing or malformed log password.'
+            raise AssertionError(msg)
+    finally:
+        path.write_bytes(previous)
+        path.chmod(0o600)
 
 
 def _check_snmp_credentials(tree: Path) -> None:
@@ -1183,7 +925,6 @@ def _check_snmp_credentials(tree: Path) -> None:
         pwd.getpwnam('Debian-snmp')
     except KeyError:
         run('useradd', '--system', '--no-create-home', 'Debian-snmp')
-    policy = tree / 'etc/lanrith/integrations/snmp-runtime-policy.json'
     # Fresh /var contains no package-created engine directory. It must exist
     # before systemd constructs the daemon's ReadWritePaths sandbox.
     shutil.rmtree('/var/lib/snmp', ignore_errors=True)
@@ -1192,25 +933,8 @@ def _check_snmp_credentials(tree: Path) -> None:
     check_fixture(engine.st_uid == pwd.getpwnam('Debian-snmp').pw_uid)
     check_fixture(stat.S_IMODE(engine.st_mode) == stat.S_IRWXU)
     unit = (tree / 'usr/lib/systemd/system/snmpd.service').read_text()
-    check_fixture('ExecStartPre=/usr/lib/lanrith/snmp-runtime prepare\n' in unit)
-    check_fixture('ExecCondition=' not in unit)
-    snmp_source = Path('/usr/lib/lanrith/credentials/core/monitor_user/snmpd.conf')
-    before = snmp_source.stat()
-    run(
-        'python3',
-        '-c',
-        'import sys,json;sys.path.insert(0,"/usr/lib/lanrith");'
-        'from pathlib import Path;from lanrith.runtime.snmp.service import '
-        'prepare,policy_value;'
-        'p=policy_value(json.loads(Path(sys.argv[1]).read_bytes()));'
-        'assert prepare(p);assert prepare(p)',
-        str(policy),
-    )
-    after = snmp_source.stat()
-    check_fixture(
-        (before.st_ino, before.st_mtime_ns, before.st_ctime_ns)
-        == (after.st_ino, after.st_mtime_ns, after.st_ctime_ns)
-    )
+    check_fixture('snmp-runtime' not in unit)
+    check_fixture('-c /usr/lib/lanrith/credentials/core/monitor_user/snmpd.conf' in unit)
     check_fixture(not Path('/var/lib/lanrith/snmp').exists())
     acl_case = CredentialACLTests(
         'test_kernel_named_user_read_does_not_grant_even_the_owning_group'
@@ -1241,8 +965,8 @@ def _write_qualification_result(args: argparse.Namespace, first: dict) -> None:
             'enabled-log-without-authentication',
             'radius-native-cold-start-restart-and-readonly-fragments',
             'all-radius-nas-clients-reach-authenticated-proxy',
-            'radius-bounded-storage-recovery',
-            'radius-atomic-rotation-and-nested-credentials',
+            'radius-readonly-image-config',
+            'radius-slot-rotation-and-nested-credentials',
             'dns64-native-sandbox-cold-start-restart',
             'nine-native-credentials-at-first-start',
             'no-upload-or-mutable-credential-store',
@@ -1251,10 +975,10 @@ def _write_qualification_result(args: argparse.Namespace, first: dict) -> None:
             'image-set-rotation-and-fallback-selection',
             'fresh-log-peer-authentication-through-retirement',
             'missing-and-malformed-input-fast-failure',
-            'independent-service-credential-startup',
+            'private-image-inputs-validated-before-boot',
             'optional-credential-current-boot-commit',
             'required-and-optional-extension-image-credentials',
-            'generated-log-credential-staging',
+            'generated-log-credential-binding',
             'snmp-image-input-with-separate-engine-state',
             'snmp-fresh-engine-directory-before-sandbox',
             'pid1-named-user-acl-and-owning-group-denial',
@@ -1295,11 +1019,7 @@ def main() -> None:
         # Unrelated users and the operator cannot read the immutable inputs.
         _check_operator_access()
         # Corrupt/missing immutable input fails promptly, before a consumer.
-        source = _check_corrupt_input()
-        independent_readers(tree, units, catalog)
-        source.write_bytes(first['ingest'])
-        source.chmod(0o600)
-        run('systemctl', 'start', 'lanrith-credential-ready.service')
+        _check_corrupt_input(value, selected)
         generated_log_staging(units, first['ingest'].removesuffix(b'\n'), value)
 
         _check_snmp_credentials(tree)

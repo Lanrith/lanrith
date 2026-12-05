@@ -18,10 +18,10 @@ from typing import TYPE_CHECKING, NamedTuple
 sys.path.insert(0, str(PROJECT := Path(__file__).resolve().parents[3]))
 from lanrith.build import assembly as build
 from lanrith.build.executables import build_tool
-from lanrith.build.runtime_files import STEADY_MODULES, install_modules
+from lanrith.build.runtime_files import RECOVERY_MODULES, install_modules
+from lanrith.contracts.boot import pcr
 from lanrith.contracts.release import release
-from lanrith.runtime.boot import early_unlock
-from lanrith.runtime.factory import factory
+from lanrith.runtime.boot import device
 
 try:
     from virt.firmware.efi import efijson, efivar
@@ -113,7 +113,12 @@ def build_uki(root: Path, files: _BootFiles, mode: str, cfg: dict, keys: _Signin
     install_modules(
         library,
         (
-            *STEADY_MODULES,
+            *RECOVERY_MODULES,
+            'contracts/boot/pcr.py',
+            'runtime/boot/measured_boot.py',
+            'runtime/recovery/recovery_slot.py',
+            'runtime/recovery/recovery_key.py',
+            'runtime/recovery/token_inspection.py',
             'runtime/recovery/firmware_recovery.py',
             'runtime/recovery/recovery_authority.py',
             'runtime/recovery/recovery_state.py',
@@ -310,7 +315,7 @@ def _prepare_firmware_disks(root: Path, public: Path) -> tuple[str, str]:
         root / 'vdb',
         80,
         'start=2048,size=131072,type='
-        + factory.VAR_GUID
+        + device.VAR_GUID
         + ',name=var,uuid='
         + part
         + '\nstart=133120,size=8192,type=L,name=spare\n',
@@ -332,7 +337,7 @@ def _prepare_firmware_disks(root: Path, public: Path) -> tuple[str, str]:
     (fs / 'usr/share/lanrith').mkdir(parents=True)
     shutil.copyfile(public, fs / 'usr/lib/systemd/tpm2-pcr-public-key.pem')
     (fs / 'usr/share/lanrith/installed.json').write_bytes(
-        release.canonical({'tpm_policy': early_unlock.policy(public.read_bytes())})
+        release.canonical({'tpm_policy': pcr.policy(public.read_bytes())})
     )
     run('mkfs.ext4', '-q', '-b', '4096', '-d', fs, '-F', root / 'root.ext4', '8192k')
     with (root / 'verity').open('wb') as out:

@@ -23,6 +23,50 @@ from tests.support.credentials.certificates import self_signed_rsa
 class RecoveryAssemblyTests(unittest.TestCase):
     """Check the assembly and export boundaries of the experimental recovery initrd."""
 
+    def test_inspection_readers_follow_the_media_capabilities(self) -> None:
+        """Independent input and state bindings each select their own reader."""
+        source = {
+            'release_disk_by_id': '/dev/disk/by-id/synthetic-source',
+            'release_partition_uuid': 'abcdefab-1234-1234-1234-123456789abc',
+            'target_esp_uuid': 'fedcba98-1234-1234-1234-123456789abc',
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            base, credential = root / 'base', root / 'console.hash'
+            base.touch()
+            credential.write_text('scrypt:32768:8:1:' + '1' * 32 + ':' + '2' * 64 + '\n')
+            credential.chmod(0o600)
+            owner = config.load(Path(__file__).resolve().parents[4] / 'examples/minimal.yaml')
+            owner['hardware']['boot']['recovery_console'] = 'ttyS0'
+
+            for inputs in (None, source):
+                for state in (None, '12345678-1234-1234-1234-123456789abc'):
+                    with self.subTest(inputs=inputs, state=state):
+                        workspace = root / f'assembly-{bool(inputs)}-{bool(state)}'
+                        build.assembly(owner, base, workspace, version='0.1.0', sequence=1)
+                        (workspace / 'mkosi.extra/usr/share/lanrith/owner.crt').touch()
+
+                        recovery_build.prepare(
+                            workspace,
+                            features=recovery_build.RecoveryFeatures(offline_inputs=inputs),
+                            disk_by_id='/dev/disk/by-id/synthetic-target',
+                            credential=credential,
+                            state_uuid=state,
+                        )
+
+                        library = (
+                            workspace / 'mkosi.images/initrd/mkosi.extra/usr/lib/lanrith/lanrith'
+                        )
+                        recovery = library / 'runtime/recovery'
+                        self.assertEqual(
+                            (recovery / 'recovery_inputs.py').exists(), inputs is not None
+                        )
+                        self.assertEqual(
+                            (recovery / 'recovery_state.py').exists(), state is not None
+                        )
+                        self.assertTrue((library / 'runtime/update/repair.py').is_file())
+                        self.assertFalse((recovery / 'recovery_slot.py').exists())
+
     def test_experimental_initrd_replaces_installer_and_blocks_normal_exports(self) -> None:
         """Experimental initrd replaces installer and blocks normal exports."""
         with tempfile.TemporaryDirectory(prefix='lanrith-recovery-assembly-') as temporary:
@@ -54,8 +98,7 @@ class RecoveryAssemblyTests(unittest.TestCase):
                 'target_esp_uuid': 'fedcba98-1234-1234-1234-123456789abc',
             }
             factory = (
-                workspace / 'mkosi.images/initrd/mkosi.extra/usr/lib/'
-                'lanrith/lanrith/runtime/factory/factory.py'
+                workspace / 'provisioning.extra/usr/lib/lanrith/lanrith/runtime/boot/device.py'
             )
             held_factory = factory.with_suffix('.held')
             factory.rename(held_factory)
@@ -83,15 +126,16 @@ class RecoveryAssemblyTests(unittest.TestCase):
                 ),
             )
             initrd = workspace / 'mkosi.images/initrd/mkosi.extra'
-            unit = (initrd / 'usr/lib/systemd/system/lanrith-factory.service').read_text()
+            unit = (initrd / 'usr/lib/systemd/system/lanrith-recovery.service').read_text()
 
+            self.assertTrue((initrd / 'usr/lib/lanrith/lanrith/runtime/update/repair.py').is_file())
             self.assertIn('ExecStart=/usr/bin/lanrith-recovery\n', unit)
             self.assertIn('Type=oneshot\n', unit)
             self.assertIn('LimitCORE=0\nNoNewPrivileges=yes\n', unit)
             self.assertNotIn('lanrith-factory provision', unit)
             self.assertFalse((initrd / 'usr/bin/lanrith-factory').exists())
             self.assertIn(
-                'ExecStart=/usr/bin/lanrith-recovery-hold\n',
+                'ExecStart=/usr/bin/sleep infinity\n',
                 (
                     initrd / 'usr/lib/systemd/system/emergency.service.d/60-lanrith-recovery.conf'
                 ).read_text(),
@@ -116,6 +160,16 @@ class RecoveryAssemblyTests(unittest.TestCase):
                 (initrd / 'usr/lib/lanrith/lanrith/runtime/recovery/recovery_inputs.py').is_file()
             )
             self.assertFalse(any(p.suffix in ('.yaml', '.yml') for p in initrd.rglob('*')))
+            for excluded in (
+                'factory.py',
+                'installer.py',
+                'early_unlock.py',
+                'tpm_migration.py',
+                'recovery_enrollment.py',
+                'recovery_restore.py',
+                'firmware_recovery.py',
+            ):
+                self.assertEqual(list(initrd.rglob(excluded)), [])
             ast.parse((initrd / 'usr/bin/lanrith-recovery').read_text())
 
             with self.assertRaisesRegex(release.ReleaseError, 'cannot be exported as an update'):

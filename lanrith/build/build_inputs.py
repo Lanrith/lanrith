@@ -7,9 +7,9 @@ import stat
 from collections.abc import Callable
 from pathlib import Path
 
+from lanrith.build.release.fallback import signed_fallback_binding
 from lanrith.contracts.release import release
-from lanrith.runtime.boot import early_failure
-from lanrith.runtime.update import repair
+from lanrith.contracts.release.fallback import validate_fallback_binding
 
 PATHS = {'pcr_key', 'pcr_certificate', 'recovery_hash', 'fallback_release'}
 FIELDS = PATHS | {'fallback_disk_by_id', 'fallback_esp_uuid'}
@@ -69,7 +69,7 @@ def record(
     if 'recovery_hash' in value:
         result['recovery_credential_sha256'] = release.file_record(value['recovery_hash'])['sha256']
     if 'fallback_release' in value:
-        observed = repair.signed_fallback_binding(
+        observed = signed_fallback_binding(
             value['fallback_release'], certificate, image_id=image_id
         )
         result['fallback_binding'] = {
@@ -77,7 +77,7 @@ def record(
             'esp_uuid': value['fallback_esp_uuid'],
             'release': observed['fallback'],
         }
-        early_failure.validate_fallback_binding(
+        validate_fallback_binding(
             result['fallback_binding'], image=image_id, current_sequence=sequence
         )
         result['fallback_manifest_sha256'] = release.file_record(

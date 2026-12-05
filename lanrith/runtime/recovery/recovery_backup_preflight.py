@@ -1,11 +1,10 @@
 """Inspect and protect the explicitly bound offline recovery devices."""
 
 import os
-import re
 from pathlib import Path
 
 from lanrith.contracts.release import release
-from lanrith.runtime.factory import factory
+from lanrith.runtime.boot import device as boot_device
 from lanrith.runtime.recovery import recovery_authority, recovery_inputs
 from lanrith.runtime.update import update
 
@@ -20,13 +19,12 @@ def prepare_readonly(value: dict, *, include_backup: bool) -> dict:
         'Offline disk protection is not qualified.',
     )
     release.require(type(include_backup) is bool, 'Invalid offline disk protection request.')
-    value = policy(value)
     release.require(
         os.geteuid() == 0 and Path('/etc/initrd-release').is_file(),
         'Offline disk protection requires its recovery initrd.',
     )
-    factory.secure_boot()
-    recovery_disk, _ = factory.verified_root('/sysroot')
+    boot_device.secure_boot()
+    recovery_disk, _ = boot_device.verified_root('/sysroot')
     target = recovery_inputs.canonical_disk(value['target_disk_by_id'])
     backup = recovery_inputs.canonical_disk(value['backup_disk_by_id'])
     release.require(
@@ -41,7 +39,7 @@ def prepare_readonly(value: dict, *, include_backup: bool) -> dict:
         'Offline disk protection requires unmounted disks.',
     )
     state = recovery_inputs.partition(
-        target_rows, target, value['state_partuuid'], factory.VAR_GUID, label='var'
+        target_rows, target, value['state_partuuid'], boot_device.VAR_GUID, label='var'
     )
     media = recovery_inputs.partition(
         backup_rows,
@@ -55,9 +53,9 @@ def prepare_readonly(value: dict, *, include_backup: bool) -> dict:
     # devices read-only and does not authorize subsequent backup or restore.
     for disk in disks:
         update.command(['blockdev', '--setro', disk])
-    factory.secure_boot()
+    boot_device.secure_boot()
     release.require(
-        factory.verified_root('/sysroot')[0] == recovery_disk
+        boot_device.verified_root('/sysroot')[0] == recovery_disk
         and recovery_inputs.canonical_disk(value['target_disk_by_id']) == target
         and recovery_inputs.canonical_disk(value['backup_disk_by_id']) == backup
         and recovery_inputs.disk_snapshot(target) == target_snapshot
@@ -73,54 +71,14 @@ def prepare_readonly(value: dict, *, include_backup: bool) -> dict:
     }
 
 
-def policy(value: dict) -> dict:
-    """Validate the stable disk and partition identities in the offline backup policy."""
-    fields = {
-        'schema',
-        'target_disk_by_id',
-        'state_partuuid',
-        'state_uuid',
-        'backup_disk_by_id',
-        'backup_partuuid',
-    }
-    release.require(
-        isinstance(value, dict)
-        and set(value) == fields
-        and type(value['schema']) is int
-        and value['schema'] == 1,
-        'Invalid offline backup binding.',
-    )
-    for field in ('target_disk_by_id', 'backup_disk_by_id'):
-        path = value[field]
-        release.require(
-            isinstance(path, str)
-            and re.fullmatch(r'/dev/disk/by-id/[A-Za-z0-9_.:+-]{1,180}', path)
-            and path.rsplit('/', 1)[-1] not in ('.', '..')
-            and not re.search(r'-part[0-9]+$', path),
-            'Invalid offline backup disk binding.',
-        )
-    for field in ('state_partuuid', 'state_uuid', 'backup_partuuid'):
-        release.require(
-            isinstance(value[field], str) and re.fullmatch(update.UUID, value[field]),
-            'Invalid offline backup volume binding.',
-        )
-    release.require(
-        value['target_disk_by_id'] != value['backup_disk_by_id']
-        and value['state_partuuid'] != value['backup_partuuid'],
-        'Offline backup bindings overlap.',
-    )
-    return value
-
-
 def inspect(value: dict) -> dict:
     """Inspect disks and volume identities without mounting or authorizing writes."""
-    value = policy(value)
     release.require(
         os.geteuid() == 0 and Path('/etc/initrd-release').is_file(),
         'Offline backup preflight requires its recovery initrd.',
     )
-    factory.secure_boot()
-    recovery_disk, _ = factory.verified_root('/sysroot')
+    boot_device.secure_boot()
+    recovery_disk, _ = boot_device.verified_root('/sysroot')
     target = recovery_inputs.canonical_disk(value['target_disk_by_id'])
     backup = recovery_inputs.canonical_disk(value['backup_disk_by_id'])
     release.require(
@@ -134,7 +92,7 @@ def inspect(value: dict) -> dict:
         'Offline backup disk has mounted or held partitions.',
     )
     state_device = recovery_inputs.partition(
-        target_rows, target, value['state_partuuid'], factory.VAR_GUID, label='var'
+        target_rows, target, value['state_partuuid'], boot_device.VAR_GUID, label='var'
     )
     backup_device = recovery_inputs.partition(
         backup_rows,
@@ -185,13 +143,12 @@ def inspect_restore(value: dict) -> dict:
     header: the header can be damaged. This observation does not authenticate a
     backup, determine its freshness or grant authority to modify any disk.
     """
-    value = policy(value)
     release.require(
         os.geteuid() == 0 and Path('/etc/initrd-release').is_file(),
         'Offline restore preflight requires its recovery initrd.',
     )
-    factory.secure_boot()
-    recovery_disk, _ = factory.verified_root('/sysroot')
+    boot_device.secure_boot()
+    recovery_disk, _ = boot_device.verified_root('/sysroot')
     target = recovery_inputs.canonical_disk(value['target_disk_by_id'])
     backup = recovery_inputs.canonical_disk(value['backup_disk_by_id'])
     release.require(
@@ -205,7 +162,7 @@ def inspect_restore(value: dict) -> dict:
         'Offline restore disk has mounted or held partitions.',
     )
     state = recovery_inputs.partition(
-        target_rows, target, value['state_partuuid'], factory.VAR_GUID, label='var'
+        target_rows, target, value['state_partuuid'], boot_device.VAR_GUID, label='var'
     )
     media = recovery_inputs.partition(
         backup_rows,
@@ -239,9 +196,9 @@ def inspect_restore(value: dict) -> dict:
         ['blkid', '--probe', '--output', 'value', '--match-tag', 'TYPE', media]
     ).strip()
     release.require(filesystem == 'ext4', 'Offline restore media filesystem differs.')
-    factory.secure_boot()
+    boot_device.secure_boot()
     release.require(
-        factory.verified_root('/sysroot')[0] == recovery_disk
+        boot_device.verified_root('/sysroot')[0] == recovery_disk
         and recovery_inputs.canonical_disk(value['target_disk_by_id']) == target
         and recovery_inputs.canonical_disk(value['backup_disk_by_id']) == backup
         and recovery_inputs.disk_snapshot(target) == (target_before, target_rows)

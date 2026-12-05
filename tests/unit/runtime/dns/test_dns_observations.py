@@ -10,8 +10,8 @@ from collections.abc import Iterable
 from pathlib import Path
 from unittest.mock import patch
 
-from lanrith.runtime.dns import dns_metadata as wire
-from lanrith.runtime.dns import dns_observations_runtime as runtime
+from lanrith.runtime.observations import dns_metadata as wire
+from lanrith.runtime.observations import dns_observations_runtime as runtime
 
 MAX_SINGLE_BYTE_VARINT = 127
 WIRE_FIXED32 = 5

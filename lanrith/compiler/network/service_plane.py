@@ -9,6 +9,7 @@ from lanrith.compiler.dns import authoritative, dns64, resolver
 from lanrith.compiler.firewall.sets import values
 from lanrith.compiler.metrics import metrics
 from lanrith.compiler.network import selectors
+from lanrith.compiler.network.attachments import link_mac, veth_files
 from lanrith.compiler.ntp import chrony
 from lanrith.compiler.routing import routing
 from lanrith.compiler.snmp import snmp
@@ -232,6 +233,7 @@ def topology(value: dict) -> dict:
         'schema': 1,
         'namespace': NAMESPACE,
         'host_link': HOST_LINK,
+        'macs': [link_mac(HOST_LINK), link_mac(SERVICE_LINK)],
         'service_link': SERVICE_LINK,
         'host_addresses': [str(p.network_address + 1) + '/' + str(p.prefixlen) for p in pools],
         'peer_addresses': [str(p.network_address + 2) + '/' + str(p.prefixlen) for p in pools],
@@ -283,16 +285,61 @@ def host_dns_rules(plane: dict, *, namespace: bool) -> list:
     ]
 
 
+def network_commands(plane: dict) -> dict[str, str]:
+    """Generate iproute2 batches for use on each side of the private veth."""
+    host, peer = plane['host_link'], plane['service_link']
+
+    def addresses(link: str, endpoints: list[str]) -> list[str]:
+        return [
+            f'address add {address} dev {link}' + (' nodad' if ':' in address else '')
+            for address in endpoints
+        ]
+
+    endpoints = [
+        f'{addr}/{ip.ip_address(addr).max_prefixlen}'
+        for group in plane['endpoints'].values()
+        for addr in group
+    ]
+    batches = {
+        'host': [
+            f'link set dev {host} addrgenmode none',
+            *addresses(host, ['fe80::1/64', *plane['host_addresses']]),
+            f'link set dev {host} up',
+        ],
+        'peer': [
+            f'link set dev {peer} addrgenmode none',
+            'link set lo up',
+            *addresses(peer, ['fe80::2/64', *plane['peer_addresses'], *endpoints]),
+            f'link set dev {peer} up',
+        ],
+    }
+    routes = [
+        {'to': '::/0' if ':' in gateway else '0.0.0.0/0', 'via': gateway, 'source': source}
+        for gateway, source in zip(plane['defaults'], plane['default_sources'], strict=True)
+    ]
+    for route in [*routes, *plane.get('dependency_routes', [])]:
+        batches['peer'].append(f'route add {route["to"]} via {route["via"]} src {route["source"]}')
+    return {
+        f'etc/lanrith/service-network/{name}.ip': ''.join(line + '\n' for line in lines)
+        for name, lines in batches.items()
+    }
+
+
 def render(value: dict) -> dict:
     """Generate the links, namespace and services that implement the service plane."""
     active = [name for name in ('dns', 'ntp') if value['services'][name]['enabled']]
     if not attached(value):
         return {}
     plane = topology(value)
-    files = {'usr/share/lanrith/service-plane.json': canonical(plane).decode()}
+    files = {
+        **network_commands(plane),
+        **veth_files(plane['host_link'], plane['service_link']),
+        'usr/share/lanrith/service-plane.json': canonical(plane).decode(),
+    }
     files['usr/lib/systemd/system/lanrith-services.service'] = (
         '[Unit]\nDescription=Create isolated core service networking\n'
-        'Requires=nftables.service\nAfter=nftables.service systemd-networkd.service\n'
+        'Requires=nftables.service systemd-networkd.service\n'
+        'After=nftables.service systemd-networkd.service\n'
         'BindsTo=nftables.service\nBefore=unbound.service chrony.service '
         'discovery-bridge-dns.service\n'
         '[Service]\nType=oneshot\nRemainAfterExit=yes\n'
@@ -606,6 +653,17 @@ def local_output(value: dict, plane: dict) -> list[str]:
     """Permit explicit local service dependencies rather than all loopback use."""
     endpoints = plane['endpoints']
     lines = ['oifname "lo" meta skuid 0 accept']
+    if 'metrics' in endpoints and 'ntp' in endpoints:
+        lines += [
+            (
+                'oifname "lo" meta skuid "lanrith-metrics" ip saddr 127.0.0.1 ip daddr 127.0.0.1 '
+                'tcp dport 9123 accept'
+            ),
+            (
+                'oifname "lo" meta skuid "_chrony" ip saddr 127.0.0.1 ip daddr 127.0.0.1 '
+                'ct direction reply ct state established tcp sport 9123 accept'
+            ),
+        ]
     if 'logs' in endpoints:
         # The supervisor observes Alloy's local component graph. The API is
         # neither a LAN listener nor a dependency available to other services.

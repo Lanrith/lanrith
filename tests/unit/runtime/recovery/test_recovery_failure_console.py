@@ -10,83 +10,28 @@ from types import SimpleNamespace
 from typing import Never
 from unittest.mock import patch
 
+from lanrith.build.recovery import media_policy
 from lanrith.contracts.release import release
-from lanrith.runtime.boot import early_failure
 from lanrith.runtime.recovery import recovery_failure_console as console
 
 
 class FailureConsoleTests(unittest.TestCase):
     """Exercise the initrd failure menu, authentication and fallback gates."""
 
-    def test_automatic_fallback_requires_both_gates(self) -> None:
-        """Automatic fallback requires both gates."""
-        for authentication, compatibility in ((False, False), (False, True), (True, False)):
+    def test_native_predecessor_failure_refuses_selection_and_reboot(self) -> None:
+        """Unavailable or changed native bindings must leave the current entry intact."""
+        bound = {'sequence': 7, 'uki_sha256': 'a' * 64}
+        with patch.object(console, 'predecessor', return_value=bound) as check:
+            selected = console.select_bound(lambda sequence, _: str(sequence))
+            check.return_value = {**bound, 'uki_sha256': 'b' * 64}
             with (
-                self.subTest(authentication=authentication, compatibility=compatibility),
-                patch.object(early_failure, 'FALLBACK_AUTHENTICATION_QUALIFIED', authentication),
-                patch.object(early_failure, 'ROLLBACK_COMPATIBILITY_QUALIFIED', compatibility),
-                patch.object(
-                    console.factory, 'read_failure_identity', return_value={'fallback_binding': {}}
-                ),
-                patch.object(early_failure, 'failed_boot') as fallback,
+                patch.object(console.subprocess, 'run') as reboot,
+                self.assertRaises(release.ReleaseError),
             ):
-                self.assertFalse(console.automatic_fallback())
-                fallback.assert_not_called()
-
-    def test_automatic_fallback_uses_bounded_verified_identity_and_fails_to_menu(self) -> None:
-        """Automatic fallback uses bounded verified identity and fails to menu."""
-        identity = {'synthetic': 'identity'}
-        with (
-            patch.object(early_failure, 'FALLBACK_AUTHENTICATION_QUALIFIED', new=True),
-            patch.object(early_failure, 'ROLLBACK_COMPATIBILITY_QUALIFIED', new=True),
-            patch.object(console.factory, 'read', return_value=json.dumps(identity).encode()),
-            patch.object(early_failure, 'failure_identity', return_value=identity),
-            patch.object(console.factory, 'bounded_fallback') as fallback,
-        ):
-            self.assertTrue(console.automatic_fallback())
-            fallback.assert_called_once_with(identity)
-            fallback.side_effect = TimeoutError('private diagnostic')
-
-            self.assertFalse(console.automatic_fallback())
-
-    def test_successful_automatic_request_does_not_start_serial_selection(self) -> None:
-        """Successful automatic request does not start serial selection."""
-        with (
-            patch.object(console.os, 'geteuid', return_value=0),
-            patch.object(Path, 'is_file', return_value=True),
-            patch.object(console.factory, 'secure_boot'),
-            patch.object(console, 'automatic_fallback', return_value=True),
-            patch.object(console, 'wait_for_reboot', return_value=0) as wait,
-            patch.object(console.recovery_console, 'protected_file') as protected,
-        ):
-            self.assertEqual(console.main(), 0)
-            wait.assert_called_once()
-            protected.assert_not_called()
-
-    def test_automatic_failure_reports_sanitized_diagnostic_and_survives_output_error(self) -> None:
-        """Automatic failure reports sanitized diagnostic and survives output error."""
-        identity = {'synthetic': 'identity'}
-        for output_failure in (False, True):
-            with (
-                self.subTest(output_failure=output_failure),
-                patch.object(early_failure, 'FALLBACK_AUTHENTICATION_QUALIFIED', new=True),
-                patch.object(early_failure, 'ROLLBACK_COMPATIBILITY_QUALIFIED', new=True),
-                patch.object(console.factory, 'read', return_value=json.dumps(identity).encode()),
-                patch.object(early_failure, 'failure_identity', return_value=identity),
-                patch.object(
-                    console.factory, 'bounded_fallback', side_effect=TimeoutError('secret fixture')
-                ),
-                patch.object(console.sys, 'stdout', spec=io.TextIOBase) as output,
-            ):
-                if output_failure:
-                    output.write.side_effect = OSError('closed')
-
-                self.assertFalse(console.automatic_fallback())
-
-                output.write.assert_called_once()
-                (message,) = output.write.call_args.args
-                self.assertNotIn('secret fixture', message)
-                self.assertIn('Automatic fallback diagnostic:', message)
+                console.reboot_selected(selected)
+            reboot.assert_not_called()
+            check.side_effect = OSError()
+            self.assertIsNotNone(console.unavailable_reason())
 
     def test_failed_automatic_attempt_reaches_authenticated_serial_menu(self) -> None:
         """Enter the authenticated serial menu after automatic recovery fails."""
@@ -101,7 +46,7 @@ class FailureConsoleTests(unittest.TestCase):
         stdin, stdout = Tty(), Tty()
         stdin.buffer = object()
         credential = 'scrypt:32768:8:1:' + 'ab' * 16 + ':' + 'cd' * 32
-        identity, secret = {'synthetic': 'identity'}, bytearray(b'private')
+        secret = bytearray(b'private')
 
         def protected(path: Path, *_args: object, **_kwargs: object) -> bytes:
             return (
@@ -113,23 +58,14 @@ class FailureConsoleTests(unittest.TestCase):
             patch.object(Path, 'is_file', return_value=True),
             patch.object(Path, 'stat', return_value=SimpleNamespace(st_mode=0o020000, st_rdev=5)),
             patch.object(console.os, 'fstat', return_value=SimpleNamespace(st_rdev=5)),
-            patch.object(console.factory, 'secure_boot'),
-            patch.object(early_failure, 'FALLBACK_AUTHENTICATION_QUALIFIED', new=True),
-            patch.object(early_failure, 'ROLLBACK_COMPATIBILITY_QUALIFIED', new=True),
-            patch.object(console.factory, 'read', return_value=json.dumps(identity).encode()),
-            patch.object(early_failure, 'failure_identity', return_value=identity),
-            patch.object(
-                console.factory, 'bounded_fallback', side_effect=TimeoutError('private fixture')
-            ) as fallback,
-            patch.object(console.recovery_console, 'protected_file', side_effect=protected),
-            patch.object(console.recovery_console, 'secret_from_tty', return_value=secret),
-            patch.object(console.recovery_console, 'verify_secret', return_value=True),
+            patch.object(console.console_auth, 'protected_file', side_effect=protected),
+            patch.object(console.console_auth, 'secret_from_tty', return_value=secret),
+            patch.object(console.console_auth, 'verify_secret', return_value=True),
             patch.object(console.sys, 'stdin', stdin),
             patch.object(console.sys, 'stdout', stdout),
             patch.object(console, 'fixed_menu') as menu,
         ):
             self.assertEqual(console.main(), 0)
-            fallback.assert_called_once_with(identity)
             menu.assert_called_once()
 
             self.assertFalse(any(secret))
@@ -137,7 +73,9 @@ class FailureConsoleTests(unittest.TestCase):
 
     def test_policy_accepts_only_explicit_serial_device(self) -> None:
         """Policy accepts only explicit serial device."""
-        self.assertEqual(console.policy({'schema': 1, 'tty': 'ttyS0'})['tty'], 'ttyS0')
+        self.assertEqual(
+            media_policy.failure_console({'schema': 1, 'tty': 'ttyS0'})['tty'], 'ttyS0'
+        )
         for value in (
             {'schema': True, 'tty': 'ttyS0'},
             {'schema': 1, 'tty': 'tty0'},
@@ -145,7 +83,7 @@ class FailureConsoleTests(unittest.TestCase):
             {'schema': 1, 'tty': 'ttyS0', 'shell': True},
         ):
             with self.assertRaises(release.ReleaseError):
-                console.policy(value)
+                media_policy.failure_console(value)
 
     def test_authentication_denies_after_three_attempts_and_erases_secrets(self) -> None:
         """Deny authentication after three attempts and erase the supplied secrets."""
@@ -172,14 +110,12 @@ class FailureConsoleTests(unittest.TestCase):
             patch.object(Path, 'is_file', return_value=True),
             patch.object(Path, 'stat', return_value=SimpleNamespace(st_mode=0o020000, st_rdev=5)),
             patch.object(console.os, 'fstat', return_value=SimpleNamespace(st_rdev=5)),
-            patch.object(console.factory, 'secure_boot'),
-            patch.object(console, 'automatic_fallback', return_value=False),
-            patch.object(console.recovery_console, 'protected_file', side_effect=protected),
-            patch.object(console.recovery_console, 'secret_from_tty', side_effect=secrets),
-            patch.object(console.recovery_console, 'verify_secret', return_value=False),
+            patch.object(console.console_auth, 'protected_file', side_effect=protected),
+            patch.object(console.console_auth, 'secret_from_tty', side_effect=secrets),
+            patch.object(console.console_auth, 'verify_secret', return_value=False),
             patch.object(console.sys, 'stdin', stdin),
             patch.object(console.sys, 'stdout', stdout),
-            patch.object(console.recovery_select, 'select_bound') as select,
+            patch.object(console, 'select_bound') as select,
         ):
             self.assertEqual(console.main(), 1)
             select.assert_not_called()
@@ -247,7 +183,7 @@ class FailureConsoleTests(unittest.TestCase):
 
         self.assertEqual(len(attempts), 2)
         self.assertTrue(any('one-shot selection may still be pending' in line for line in outputs))
-        self.assertTrue(any('One-shot fallback selected' in line for line in outputs))
+        self.assertTrue(any('Accepted predecessor confirmed' in line for line in outputs))
 
     def test_duplicate_fallback_does_not_replace_pending_selection(self) -> None:
         """Duplicate fallback does not replace pending selection."""

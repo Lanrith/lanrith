@@ -27,7 +27,7 @@ from tests.support.radius.declarations import declaration
 
 UNSPECIFIED_IPV4 = str(IPv4Address(INADDR_ANY))
 
-PRIVATE_FILE_MODE = 0o600
+PRIVATE_DIRECTORY_MODE = 0o700
 KEA_CAPABILITIES = 0x2400
 FIXTURE_SUBNET_ID = 79
 
@@ -44,8 +44,8 @@ def command(*args: str | bytes | Path) -> bytes:
 
 def query(name: str, arguments: dict) -> list[dict]:
     """Issue a generated control query and return the successful Kea response."""
-    mode = stat.S_IMODE(Path('/run/kea/kea4-ctrl-socket').stat().st_mode)
-    if mode != PRIVATE_FILE_MODE:
+    mode = stat.S_IMODE(Path('/run/kea').stat().st_mode)
+    if mode != PRIVATE_DIRECTORY_MODE:
         msg = f'Kea administrative socket has incompatible mode {mode:04o}.'
         raise AssertionError(msg)
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stream:
@@ -121,14 +121,14 @@ def _prepare_kea_runtime(output: Path | None) -> pwd.struct_passwd:
     check_fixture(not (output is not None and output.exists()))
     command('mount', '-t', 'tmpfs', '-o', 'mode=0755', 'tmpfs', '/run')
     account = pwd.getpwnam('_kea')
-    Path('/run/kea').mkdir(mode=0o750)
+    Path('/run/kea').mkdir(mode=0o700)
     os.chown('/run/kea', account.pw_uid, account.pw_gid)
     Path('/run/lock/kea').mkdir(mode=0o750, parents=True)
     os.chown('/run/lock/kea', account.pw_uid, account.pw_gid)
     return account
 
 
-def _prepare_reader(account: pwd.struct_passwd) -> tuple[int, Path, Path, Path]:
+def _prepare_reader(account: pwd.struct_passwd) -> tuple[int, Path, Path]:
     group_id = 2300  # private fixture group
     observer = Path('/run/lanrith-kea-observer.py')
     observer.write_bytes((ROOT / 'lanrith/runtime/dhcp/kea_observer.py').read_bytes())
@@ -136,13 +136,7 @@ def _prepare_reader(account: pwd.struct_passwd) -> tuple[int, Path, Path, Path]:
     reader = Path('/run/lanrith-kea-leases')
     reader.mkdir(mode=0o750)
     os.chown(reader, account.pw_uid, group_id)
-    # Hosted checkouts can have non-traversable home directories. Stage the
-    # exact runtime bytes on this private /run mount; do not change checkout or
-    # home permissions to let the service identity read build-time sources.
-    helper = Path('/run/lanrith-kea-readiness.py')
-    helper.write_bytes((ROOT / 'lanrith/runtime/dhcp/kea_runtime.py').read_bytes())
-    helper.chmod(0o644)
-    return group_id, observer, reader, helper
+    return group_id, observer, reader
 
 
 def _write_retained_lease(account: pwd.struct_passwd, state: Path) -> dict:
@@ -171,7 +165,7 @@ def _write_retained_lease(account: pwd.struct_passwd, state: Path) -> dict:
 
 
 def _check_kea_startup(
-    account: pwd.struct_passwd, log_path: Path, process: subprocess.Popen, helper: Path
+    account: pwd.struct_passwd, log_path: Path, process: subprocess.Popen
 ) -> None:
     deadline = time.monotonic() + 10
     while b'DHCP4_STARTED' not in log_path.read_bytes():
@@ -185,21 +179,6 @@ def _check_kea_startup(
     check_fixture(int(status['Uid'].split()[1]) == account.pw_uid)
     check_fixture(int(status['CapEff'], 16) == int(status['CapBnd'], 16) == KEA_CAPABILITIES)
     check_fixture(status['NoNewPrivs'].strip() == '1')
-    # Execute the generated post-start operation under the same
-    # unprivileged identity/capability envelope as the service.
-    command(
-        'setpriv',
-        '--reuid=' + str(account.pw_uid),
-        '--regid=' + str(account.pw_gid),
-        '--clear-groups',
-        '--bounding-set=-all,+net_bind_service,+net_raw',
-        '--inh-caps=-all,+net_bind_service,+net_raw',
-        '--ambient-caps=-all,+net_bind_service,+net_raw',
-        '--no-new-privs',
-        sys.executable,
-        str(helper),
-        str(process.pid),
-    )
 
 
 def _check_scoped_broker(
@@ -312,7 +291,6 @@ def _write_query_report(
                 'lanrith/build/runtime_files.py',
                 'lanrith/build/runtime_boundary.py',
                 'lanrith/build/root_access.py',
-                'lanrith/runtime/dhcp/kea_runtime.py',
                 'tests/native/dhcp/kea_control_native.py',
                 'tests/support/checks.py',
                 'lanrith/compiler/policy/policy_agent.py',
@@ -338,9 +316,7 @@ def _render_control_profile() -> tuple[dict, bytes]:
     files = config.render(value)
     raw = files['etc/kea/kea-dhcp4.conf'].encode()
     post = files['etc/systemd/system/kea-dhcp4-server.service.d/60-lanrith-control.conf']
-    check_fixture(
-        'ExecStartPost=/usr/bin/python3 /usr/lib/lanrith/lanrith/kea_runtime.py $MAINPID\n' in post
-    )
+    check_fixture('RuntimeDirectoryMode=0700\n' in post and 'ExecStartPost=' not in post)
     return value, raw
 
 
@@ -358,7 +334,7 @@ def qualify(output: Path | None) -> None:
     """Check lease control queries and socket permissions against the generated configuration."""
     account = _prepare_kea_runtime(output)
     value, raw = _render_control_profile()
-    group_id, observer, reader, helper = _prepare_reader(account)
+    group_id, observer, reader = _prepare_reader(account)
     hardening = (
         ROOT / 'mkosi/base/mkosi.extra/etc/systemd/system/'
         'kea-dhcp4-server.service.d/30-lanrith-hardening.conf'
@@ -416,7 +392,7 @@ def qualify(output: Path | None) -> None:
                             'KEA_LOCKFILE_DIR': '/run/lock/kea',
                         },
                     )
-                    _check_kea_startup(account, log_path, process, helper)
+                    _check_kea_startup(account, log_path, process)
                     _check_scoped_broker(account, group_id, observer, reader, checks)
                     _check_lease_queries(query_types, lease, iteration, checks)
                     if not iteration:

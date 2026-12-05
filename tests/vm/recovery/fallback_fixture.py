@@ -52,7 +52,7 @@ def serial_configuration(resources: ExitStack, secret: Path) -> dict:
 
 def accept_factory_install(guest: Guest) -> str:
     """Accept the first installed image and read its active ESP identity."""
-    boot(guest, first=True)
+    boot(guest)
     guest.ssh('sudo lanrith-runtime accept 9')
     program = (
         'import json,sys;sys.path.insert(0,"/usr/lib/lanrith");'
@@ -206,7 +206,7 @@ def expect_stalled_verifier(guest: Guest, report: dict) -> None:
 
 def expect_rejected_root(guest: Guest, report: dict) -> None:
     """Verify the diagnostic and recovery hold after corruption of the fallback root."""
-    tree = ast.parse((PROJECT / 'lanrith/runtime/boot/early_failure.py').read_text())
+    tree = ast.parse((PROJECT / 'tests/support/legacy/early_failure.py').read_text())
     locations = [
         node.lineno
         for node in ast.walk(tree)

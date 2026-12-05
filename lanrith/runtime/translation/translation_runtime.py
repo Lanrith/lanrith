@@ -2,18 +2,14 @@
 
 import errno
 import fcntl
-import hashlib
 import ipaddress as ip
 import json
 import os
 import pwd
-import re
 import socket
 import struct
 import subprocess
 import sys
-from collections.abc import Callable, Iterator, Sequence
-from itertools import islice
 from pathlib import Path
 
 from lanrith.contracts.release.release import read, require
@@ -21,46 +17,12 @@ from lanrith.contracts.release.release import read, require
 IPV6 = 6
 NETLINK_ERROR_HEADER_BYTES = 20
 NETLINK_ERROR = 2
-INFINITE_ADDRESS_LIFETIME = 0xFFFFFFFF
 
 
 def run(*arguments: str | bytes | Path, json_output: bool = False) -> str | list[dict]:
     """Run a translator command and optionally decode its JSON response."""
     result = subprocess.run(arguments, check=True, capture_output=True, text=True, timeout=15)
     return json.loads(result.stdout) if json_output else result.stdout
-
-
-def validate(manifest: dict) -> None:
-    """Validate the installed translation manifest before changing interface state."""
-    require(
-        isinstance(manifest, dict)
-        and manifest.get('interface') in ('nat46', 'nat64', 'nat64-internal'),
-        'Invalid translator manifest.',
-    )
-    name = manifest['interface']
-    component = 'nat46' if name == 'nat46' else 'nat64'
-    expected_config = '/etc/tayga' + ('' if name == 'nat64' else '-' + name) + '.conf'
-    expected_state = '/var/lib/tayga' + ('' if name == 'nat64' else '-' + name)
-    if name == 'nat64-internal':
-        expected_state += '/' + str(ip.ip_network(manifest['pool'])).replace('/', '-')
-    require(
-        manifest.get('component') == component
-        and manifest.get('config') == expected_config
-        and manifest.get('state_directory') == expected_state,
-        'Invalid translator paths.',
-    )
-    require(
-        hashlib.sha256(read(Path(manifest['config']), 1024 * 1024)).hexdigest()
-        == manifest.get('config_sha256'),
-        'Translator configuration differs from its signed manifest.',
-    )
-    require(
-        manifest['routes'] == [manifest['pool'], manifest['prefix']]
-        and manifest['addresses'] == [manifest['ipv4'] + '/32', manifest['ipv6'] + '/128']
-        and isinstance(ip.ip_network(manifest['pool']), ip.IPv4Network)
-        and isinstance(ip.ip_network(manifest['prefix']), ip.IPv6Network),
-        'Translator routes differ from their manifest.',
-    )
 
 
 def existing(manifest: dict, uid: int) -> int | None:
@@ -166,281 +128,44 @@ def owned_route(name: str, prefix: str) -> bool:
     return bool(rows)
 
 
-def forwarding_cases(manifest: dict) -> Iterator[tuple[str, str | None, str | None, str]]:
-    """Enumerate local, forward and return path cases for the translation manifest."""
-    name = manifest['interface']
-    pool = ip.ip_network(manifest['pool'])
-    prefix = ip.ip_network(manifest['prefix']).network_address
-    contexts = manifest.get('route_contexts', {})
-    clients = contexts.get('clients') or [(None, None)]
-
-    def embedded(address: str) -> str:
-        return str(prefix + int(ip.IPv4Address(address)))
-
-    for control in (manifest['ipv4'], manifest['ipv6']):
-        yield control, None, None, 'local'
-    if name == 'nat46':
-        for entry in manifest['mappings'].values():
-            server = entry['ipv6']
-            for interface, source in clients:
-                yield entry['ipv4'], interface, source, 'forward'
-                ingress = contexts.get('servers', {}).get(server)
-                yield (
-                    embedded(source or '192.0.2.2'),
-                    ingress,
-                    server if ingress else None,
-                    'return',
-                )
-    else:
-        peers = contexts.get('peers') or [(None, None)]
-        targets = {
-            str(pool.network_address + 2),
-            str(pool.network_address + pool.num_addresses // 4),
-        }
-        active = manifest.get('source_allocations', {}).get('active', {})
-        # Each peer needs both directions for every fixed mapping. Sample
-        # other clients once per source range, then one client per later peer.
-        targets = sorted(targets.union(active.values()))
-        fixed = [context for context in clients if context[1] in active or context == clients[0]]
-        for index, (ingress, peer) in enumerate(peers):
-            destination = embedded(peer or ('192.0.0.9' if name == 'nat64' else '192.168.0.2'))
-            selected = clients if index == 0 else fixed
-            for interface, client in selected:
-                yield destination, interface, client, 'forward'
-            for target in targets:
-                yield target, ingress, peer, 'return'
-
-
-def effective_routes(manifest: dict) -> None:
-    """Check the effective routing decisions for the manifest's local and forwarded traffic."""
-    # ip -batch emits one JSON array per command and stops at its first error.
-    # Stream a bounded batch at a time even for a large static mapping set.
-    name = manifest['interface']
-    for family in (4, 6):
-        selected = (
-            case for case in forwarding_cases(manifest) if ip.ip_address(case[0]).version == family
-        )
-        while batch := list(islice(selected, 128)):
-            commands = []
-            for target, interface, source, _ in batch:
-                command = 'route get ' + str(ip.ip_address(target))
-                if interface is not None:
-                    require(
-                        re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,14}', interface)
-                        and ip.ip_address(source).version == family,
-                        'Invalid translator lookup context.',
-                    )
-                    command += ' from ' + str(ip.ip_address(source)) + ' iif ' + interface
-                commands.append(command)
-            result = subprocess.run(
-                ['/usr/bin/ip', '-' + str(family), '-j', '-batch', '-'],
-                check=False,
-                input='\n'.join(commands) + '\n',
-                capture_output=True,
-                text=True,
-                timeout=15,
-            )
-            output = result.stdout.splitlines()
-            for index, (target, interface, source, direction) in enumerate(batch):
-                rows = json.loads(output[index]) if index < len(output) else []
-                context = f' from {source} on {interface}' if interface else ''
-                local = direction == 'local'
-                require(
-                    len(rows) == 1
-                    and rows[0].get('type', 'unicast') == ('local' if local else 'unicast')
-                    and rows[0].get('dev') == ('lo' if local else name),
-                    f'{name} {direction} lookup for {target}{context} failed.',
-                )
-            result.check_returncode()
-
-
-def status(manifest: dict) -> None:
-    """Verify the running translator against its manifest, addresses and effective routes."""
-    validate(manifest)
-    name = manifest['interface']
-    require(
-        existing(manifest, pwd.getpwnam('lanrith-' + name).pw_uid),
-        'Required translator interface is absent.',
-    )
-    row = address_state(name)
-    require('UP' in row['flags'], 'Required translator interface is down.')
-    addresses = {
-        entry['local'] + '/' + str(entry['prefixlen'])
-        for entry in row.get('addr_info', [])
-        if entry['scope'] == 'global'
-    }
-    require(
-        addresses == set(manifest['addresses']),
-        'Translator control addresses differ from their manifest.',
-    )
-    require(
-        not any(
-            entry.get('tentative') or entry.get('dadfailed') for entry in row.get('addr_info', [])
-        ),
-        'Translator control address is not ready.',
-    )
-    for prefix in manifest['routes']:
-        require(owned_route(name, prefix), 'Required translator route is absent.')
-    require(
-        Path('/proc/sys/net/ipv4/conf', name, 'accept_local').read_text().strip() == '1',
-        'Translator control-error source handling is unavailable.',
-    )
-    effective_routes(manifest)
-
-
 def address_state(name: str) -> dict:
     """Read the address inventory for the selected translation interface."""
     (row,) = run('ip', '-j', 'address', 'show', 'dev', name, json_output=True)
     return row
 
 
-def control_address(state: dict, address: str) -> dict | None:
-    """Find the interface address record matching the declared control address."""
-    interface = ip.ip_interface(address)
-    return next(
-        (
-            entry
-            for entry in state.get('addr_info', [])
-            if entry['local'] == str(interface.ip)
-            and entry['prefixlen'] == interface.network.prefixlen
-            and entry['scope'] == 'global'
-        ),
-        None,
-    )
-
-
-def restore_down(name: str) -> None:
-    """Restore the translator interface to its down state while preserving its addresses."""
-    state = address_state(name)
-    if 'UP' not in state['flags']:
-        return
-    # An administrative down event removes installed routes and normally
-    # flushes IPv6 addresses. Preserve an unrelated writer's OS state.
-    for family in ('-4', '-6'):
-        rows = run(
-            'ip', family, '-j', 'route', 'show', 'table', 'all', 'dev', name, json_output=True
-        )
-        require(
-            all(row.get('protocol') == 'kernel' for row in rows),
-            'Another route now requires the interface to remain up.',
-        )
-    addresses = [a for a in state.get('addr_info', []) if a['family'] == 'inet6']
-    if not addresses:
-        run('ip', 'link', 'set', 'dev', name, 'down')
-        return
-    require(
-        all(
-            a['scope'] == 'global' and a.get('valid_life_time') == INFINITE_ADDRESS_LIFETIME
-            for a in addresses
-        )
-        and int(Path('/proc/sys/net/ipv6/conf/all/keep_addr_on_down').read_text()) >= 0,
-        'Another IPv6 address requires the interface to remain up.',
-    )
-    keep = Path('/proc/sys/net/ipv6/conf', name, 'keep_addr_on_down')
-    prior = keep.read_text().strip()
-    try:
-        keep.write_text('1')
-        run('ip', 'link', 'set', 'dev', name, 'down')
-    finally:
-        if keep.read_text().strip() == '1':
-            keep.write_text(prior)
-
-
-def _configure_addresses(manifest: dict, state: dict, undo: list[Callable[[], object]]) -> None:
-    name = manifest['interface']
-    for address in manifest['addresses']:
-        if control_address(state, address):
-            continue
-        version = ip.ip_interface(address).version
-        args = ('ip', '-' + str(version), 'address')
-        run(*args, 'add', address, 'dev', name, *(['nodad'] if version == IPV6 else []))
-
-        def remove_address(address: str = address, args: Sequence[str] = args) -> None:
-            entry = control_address(address_state(name), address)
-            if (
-                entry
-                and 'peer' not in entry
-                and entry.get('valid_life_time') == INFINITE_ADDRESS_LIFETIME
-                and entry.get('preferred_life_time') == INFINITE_ADDRESS_LIFETIME
-                and entry.get('label', name) == name
-                and not entry.get('dynamic')
-            ):
-                run(*args, 'del', address, 'dev', name)
-
-        undo.append(remove_address)
-
-
-def _configure_routes(manifest: dict, undo: list[Callable[[], object]]) -> None:
-    name = manifest['interface']
-    for prefix in manifest['routes']:
-        if owned_route(name, prefix):
-            continue
-        args = ('ip', '-' + str(ip.ip_network(prefix).version), 'route')
-        try:
-            run(*args, 'add', prefix, 'dev', name)
-        except subprocess.CalledProcessError:
-            if owned_route(name, prefix):
-                continue
-            raise
-
-        def remove_route(prefix: str = prefix, args: Sequence[str] = args) -> None:
-            if any(direct(row, prefix, name) for row in routes(prefix)):
-                run(
-                    *args,
-                    'del',
-                    prefix,
-                    'dev',
-                    name,
-                    'proto',
-                    'boot',
-                    'metric',
-                    '0' if args[1] == '-4' else '1024',
-                )
-
-        undo.append(remove_route)
-        require(owned_route(name, prefix), 'Translation route disappeared after creation.')
-
-
 def setup(manifest: dict, uid: int, index: int | None) -> None:
-    """Configure the newly created TUN interface and unwind partial setup on failure."""
+    """Admit the TUN for its generated networkd configuration after checking route conflicts."""
     name = manifest['interface']
+    tag = 'lr-' + manifest['config_sha256'][:32]
     for prefix in manifest['routes']:
         owned_route(name, prefix)
     created = index is None
     if created:
         index = create_link(manifest, uid)
-    # Undo only completed writes, comparing the current value before removal.
-    undo = []
     try:
         require(existing(manifest, uid) == index, 'Translation interface changed during setup.')
-        setting = Path('/proc/sys/net/ipv4/conf', name, 'accept_local')
-        previous = setting.read_text().strip()
-        if previous != '1':
-            setting.write_text('1')
-            undo.append(
-                lambda: setting.write_text(previous) if setting.read_text().strip() == '1' else None
-            )
         state = address_state(name)
-        if 'UP' not in state['flags']:
-            run('ip', 'link', 'set', 'dev', name, 'up')
-            undo.append(lambda: restore_down(name))
-        _configure_addresses(manifest, state, undo)
-        _configure_routes(manifest, undo)
-    except BaseException as error:
-        actions = [lambda: delete_index(index)] if created else reversed(undo)
-        for action in actions:
-            try:
-                if existing(manifest, uid) != index:
-                    break
-                action()
-            except (OSError, ValueError, KeyError, subprocess.SubprocessError) as rollback:
-                error.add_note(f'Translator rollback failed: {rollback}')
+        if tag not in state.get('altnames', []):
+            require(
+                not state['addr_info'] and 'UP' not in state['flags'],
+                'Refusing to configure an unmarked TUN with existing network state.',
+            )
+            run('ip', 'link', 'property', 'add', 'dev', name, 'altname', tag)
+        run('systemctl', 'reload', 'systemd-networkd.service')
+        run(
+            '/usr/lib/systemd/systemd-networkd-wait-online',
+            '--interface=' + name + ':no-carrier',
+            '--timeout=8',
+        )
+    except BaseException:
+        if created and existing(manifest, uid) == index:
+            delete_index(index)
         raise
 
 
 def configure(manifest: dict, operation: str) -> None:
     """Serialize the requested lifecycle operation against the installed translation manifest."""
-    validate(manifest)
     name = manifest['interface']
     uid = pwd.getpwnam('lanrith-' + name).pw_uid
     require(operation in ('start', 'stop'), 'Unknown translator operation.')
@@ -467,7 +192,6 @@ def reset_connections(manifest: dict) -> None:
     are covered, so callbacks and SNAT replies cannot retain an earlier process's
     connection state. No global conntrack flush or allocation observation occurs.
     """
-    validate(manifest)
     for prefix in (manifest['pool'], manifest['prefix']):
         family = 'ipv4' if isinstance(ip.ip_network(prefix), ip.IPv4Network) else 'ipv6'
         for field in ('--orig-src', '--orig-dst'):

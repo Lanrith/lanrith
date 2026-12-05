@@ -143,7 +143,6 @@ if [ "$lanrith_dhcpv4_enabled" = 1 ]; then
   require_service_resources kea-dhcp4-server.service 268435456 64 4096
   [ "$(systemctl show -P CapabilityBoundingSet kea-dhcp4-server.service)" = \
     'cap_net_bind_service cap_net_raw' ]
-  /usr/lib/lanrith/verify-kea-sockets
 else
   [ "$(systemctl is-enabled kea-dhcp4-server.service 2>/dev/null || true)" = masked ]
   require_inactive_service kea-dhcp4-server.service

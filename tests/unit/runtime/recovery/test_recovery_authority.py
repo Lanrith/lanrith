@@ -52,8 +52,8 @@ class RecoveryAuthorityTests(unittest.TestCase):
             patch.object(
                 recovery_console, 'protected_file', return_value=json.dumps(value).encode()
             ),
-            patch.object(authority.factory, 'secure_boot') as secure,
-            patch.object(authority.factory, 'verified_root') as verified,
+            patch.object(authority.boot_device, 'secure_boot') as secure,
+            patch.object(authority.boot_device, 'verified_root') as verified,
         ):
             self.assertTrue(authority.permits('restore', value['offline_backup']))
             secure.assert_called_once()
@@ -78,7 +78,7 @@ class RecoveryAuthorityTests(unittest.TestCase):
             patch.object(
                 recovery_console, 'protected_file', return_value=json.dumps(value).encode()
             ),
-            patch.object(authority.factory, 'secure_boot') as secure,
+            patch.object(authority.boot_device, 'secure_boot') as secure,
         ):
             self.assertFalse(authority.permits('restore', value['offline_backup']))
             secure.assert_not_called()
@@ -99,8 +99,8 @@ class RecoveryAuthorityTests(unittest.TestCase):
             patch.object(
                 recovery_console, 'protected_file', return_value=json.dumps(value).encode()
             ),
-            patch.object(authority.factory, 'secure_boot'),
-            patch.object(authority.factory, 'verified_root'),
+            patch.object(authority.boot_device, 'secure_boot'),
+            patch.object(authority.boot_device, 'verified_root'),
         ):
             self.assertTrue(authority.permits('repair', value))
             self.assertFalse(authority.permits('restore'))

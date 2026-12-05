@@ -21,6 +21,7 @@ from tests.native.translation.translation_network_native import (
     unit,
 )
 from tests.support.checks import check_fixture
+from tests.support.translation import routes as qual_routes
 from tests.support.translation.translation_reference import FOUR, SERVERS, SIX
 
 EXTERNAL_SERVER_COUNT = 3
@@ -103,7 +104,8 @@ def check_route_health(manifest: dict) -> None:
     """Verify that route health reflects changes to mapped forward and return paths."""
     cases = paths(manifest)
     check_fixture(
-        {case for case in runtime.forwarding_cases(manifest) if case[-1] != 'local'} == set(cases)
+        {case for case in qual_routes.forwarding_cases(manifest) if case[-1] != 'local'}
+        == set(cases)
     )
     check_lookups(cases)
     for case in (
@@ -135,13 +137,13 @@ def check_route_health(manifest: dict) -> None:
             )
             check_lookups(cases, changed=case)
             expected = f'nat46 {direction} lookup for {target} from {source} on {interface} failed.'
-            expect_failure(lambda: runtime.status(manifest), expected)
+            expect_failure(lambda: qual_routes.status(manifest), expected)
             sys.stdout.write(f'{expected!s} The other 23 lookups still selected nat46.\n')
             sys.stdout.flush()
         finally:
             command('ip', family, 'rule', 'del', 'pref', '113')
             command('ip', family, 'route', 'flush', 'table', '143')
-    runtime.status(manifest)
+    qual_routes.status(manifest)
 
 
 def setup_peers(manifest: dict) -> None:
@@ -306,7 +308,7 @@ def run(root: Path, package: Path) -> None:
                 unit('show', manifest['unit'], '-p', 'MainPID', '--value'),
             )
         )
-        runtime.status(manifest)
+        qual_routes.status(manifest)
         exchange(flows)
         sys.stdout.write(
             'All 24 TCP/UDP sockets reached their own mapped IPv6 address and retained their '

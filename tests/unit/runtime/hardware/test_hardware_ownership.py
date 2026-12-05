@@ -53,8 +53,7 @@ def _change_binding_evidence(change: str, record: Path, data: dict, manifest: di
         data['identity']['boot_id'] = 'another-boot'
         record.write_text(json.dumps(data))
     elif change == 'manifest':
-        manifest['facts']['interfaces'].append({'unselected': True})
-        manifest['facts_sha256'] = hashlib.sha256(hardware.canonical(manifest['facts'])).hexdigest()
+        manifest['manifest_sha256'] = 'a' * 64
 
 
 class OwnershipTests(unittest.TestCase):
@@ -148,7 +147,7 @@ class OwnershipTests(unittest.TestCase):
         value, facts = declaration()
 
         manifest = hardware_config.ownership_manifest(value, facts)
-        for failure in ('memory', 'excess-memory', 'mac', 'shared-group', 'manifest'):
+        for failure in ('memory', 'excess-memory', 'mac', 'shared-group'):
             with self.subTest(failure=failure), tempfile.TemporaryDirectory() as temporary:
                 root = Path(temporary)
                 device, pages = self.fixture(root)
@@ -159,10 +158,8 @@ class OwnershipTests(unittest.TestCase):
                     pages.write_text('3\n')
                 elif failure == 'mac':
                     (root / 'class/net/port0/address').write_text('02:00:00:00:05:02\n')
-                elif failure == 'shared-group':
-                    (root / 'kernel/iommu_groups/7/devices/0000:05:00.1').touch()
                 else:
-                    selected['facts_sha256'] = '0' * 64
+                    (root / 'kernel/iommu_groups/7/devices/0000:05:00.1').touch()
                 run = Mock()
 
                 with patch.object(Path, 'write_text') as write, self.assertRaises(ReleaseError):

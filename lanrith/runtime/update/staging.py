@@ -13,6 +13,8 @@ from pathlib import Path
 from typing import NamedTuple
 
 from lanrith.contracts.release import release
+from lanrith.contracts.release.fallback import validate_fallback_binding
+from lanrith.contracts.release.partitions import UPDATE_DISK
 from lanrith.contracts.release.release import (
     ReleasePolicy,
     authenticated_manifest,
@@ -20,7 +22,6 @@ from lanrith.contracts.release.release import (
     require,
     verify,
 )
-from lanrith.runtime.boot import early_failure, measured_boot, tpm_migration
 from lanrith.runtime.update import state_contract, update
 
 
@@ -39,8 +40,7 @@ def recovery_admission(
     running: _RunningSlot,
 ) -> None:
     """Reject an update whose authenticated recovery target is not this running slot."""
-    if 'image_contract' not in installed:
-        return
+    require('image_contract' in installed, 'Installed v3 state contract is missing.')
     contract = manifest.get('image_contract', {})
     recovery = contract.get('recovery')
     require(
@@ -50,7 +50,7 @@ def recovery_admission(
         'Update lacks a bound recovery path to the accepted image.',
     )
     binding = recovery['binding']
-    early_failure.validate_fallback_binding(
+    validate_fallback_binding(
         binding, image=installed['image_id'], current_sequence=manifest['deployment_sequence']
     )
     require(
@@ -64,8 +64,6 @@ def recovery_admission(
         and release.file_record(running.accepted)['sha256'] == bound['uki_sha256'],
         'Update recovery image is not the accepted running image.',
     )
-    if installed.get('tpm_policy'):
-        measured_boot.check_measurement_budget(running.accepted)
     before = update.geometry(running.disk)
     esps = [
         row
@@ -94,7 +92,7 @@ def recovery_admission(
             'Update recovery partition is not in the running slot.',
         )
         require(
-            tpm_migration.partition_digest(rows[0]['device'], item['size']) == item['sha256'],
+            update.partition_digest(rows[0]['device'], item['size']) == item['sha256'],
             'Update recovery partition differs from its signed payload.',
         )
     require(
@@ -133,9 +131,7 @@ def stage_locked(directory: Path, installed_path: Path) -> dict:
         'Unsafe update lock path.',
     )
     with update.image_lock(lock_path.name):
-        # A completed target can outlive a required listener or route. This oneshot
-        # has no RemainAfterExit, so PID 1 runs fresh probes outside the socket
-        # executor's network sandbox and returns the result of this boot's job.
+        # Requisite= checks current unit state again for each transaction.
         update.command(['systemctl', 'start', 'lanrith-health.service'], timeout=70)
         update.require_default(accepted)
         manifest = verify(
@@ -164,36 +160,41 @@ def stage_locked(directory: Path, installed_path: Path) -> dict:
                 esp_available=shutil.disk_usage(esp).free,
             ),
         )
-        if 'tpm_policy' in installed:
-            candidate = next(item for item in manifest['artifacts'] if item['role'] == 'uki')
-            measured_boot.verify(directory / candidate['name'], installed['tpm_policy'])
         require(
             update.root_disk() == (disk, active_partitions)
             and update.boot_esp(installed, disk=disk) == esp
             and update.geometry(disk) == admitted_rows,
             'Slot geometry or use changed before staging.',
         )
-        with (
-            update.writable_esp(installed, esp=esp),
-            tempfile.TemporaryDirectory(prefix='lanrith-update.', dir='/run') as temporary,
-        ):
-            definitions = Path(temporary)
-            for name, contents in update.transfers(value, directory, esp).items():
-                (definitions / name).write_text(contents)
-            # Relabel only the already-selected inactive slots. Active data is never a target.
-            for target in value['partitions'].values():
-                update.command(['sfdisk', '--part-label', disk, str(target['number']), '_empty'])
-            sysupdate = shutil.which('systemd-sysupdate') or '/usr/lib/systemd/systemd-sysupdate'
-            update.command(
-                [
-                    sysupdate,
-                    '--definitions=' + str(definitions),
-                    '--verify=no',
-                    'update',
-                    str(value['sequence']),
-                ],
-                timeout=900,
-            )
+        # The root-only link records the admitted physical disk for this transaction.
+        # A stopped worker can leave its link behind. The image lock excludes other writers.
+        if UPDATE_DISK.is_symlink():
+            UPDATE_DISK.unlink()
+        UPDATE_DISK.symlink_to(disk)
+        try:
+            with update.writable_esp(installed, esp=esp):
+                # Relabel only the already-selected inactive slots. Active data is never a target.
+                for target in value['partitions'].values():
+                    update.command(
+                        ['sfdisk', '--part-label', disk, str(target['number']), '_empty']
+                    )
+                sysupdate = (
+                    shutil.which('systemd-sysupdate') or '/usr/lib/systemd/systemd-sysupdate'
+                )
+                update.command(
+                    [
+                        sysupdate,
+                        '--definitions=' + str(update.TRANSFER_DIRECTORY),
+                        '--transfer-source=' + str(directory),
+                        '--verify=no',
+                        'update',
+                        str(value['sequence']),
+                    ],
+                    timeout=900,
+                    esp=esp,
+                )
+        finally:
+            UPDATE_DISK.unlink()
         deadline = time.monotonic() + 15
         while True:
             observed = update.geometry(disk)
@@ -315,7 +316,7 @@ def _promote(
         esp = update.boot_esp(installed)
         require(esp.is_mount(), 'EFI filesystem must be mounted before upload admission.')
         disk, active = update.root_disk()
-        update.upload_limits(
+        update.plan(
             manifest,
             installed,
             update.geometry(disk),

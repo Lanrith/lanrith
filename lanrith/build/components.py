@@ -79,6 +79,15 @@ def validate_binaries(component: str, packages: Iterable[str | Path]) -> list[st
                     path = PurePosixPath(name)
                     if path.parent.as_posix() not in ('usr/bin', 'usr/sbin', 'bin', 'sbin'):
                         continue
+                    if (
+                        component == 'router-policy-agent'
+                        and path.as_posix() == 'usr/bin/router-policy-operator-status'
+                    ):
+                        require(
+                            member.issym() and member.linkname == 'router-policy-status',
+                            'Invalid operator status entry point.',
+                        )
+                        continue
                     require(
                         path.parent.as_posix() == 'usr/bin'
                         and member.isfile()

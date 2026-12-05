@@ -135,7 +135,7 @@ def contract(
     )
     rotation = admin.get('host_key_rotation', 'retain')
     ssh = {'writes': image_contract.SSH_V1, 'reads': [image_contract.SSH_V1, receipt_format]}
-    if 'host_key_pin' in admin or rotation != 'retain':
+    if 'host_key_credential' not in admin and ('host_key_pin' in admin or rotation != 'retain'):
         ssh.update(writes=receipt_format, **admin.get('host_key_pin', {'generation': rotation}))
     state['ssh_identity'] = ssh
 

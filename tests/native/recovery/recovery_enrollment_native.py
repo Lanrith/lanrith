@@ -14,10 +14,9 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from lanrith.contracts.release.release import ReleaseError, require
-from lanrith.runtime.boot import early_unlock
-from lanrith.runtime.factory import factory
-from lanrith.runtime.recovery import recovery_enrollment as enrollment
 from tests.support.checks import check_fixture
+from tests.support.legacy import early_unlock, factory
+from tests.support.legacy import recovery_enrollment as enrollment
 
 
 def must_stop(action: Callable[[], object]) -> None:

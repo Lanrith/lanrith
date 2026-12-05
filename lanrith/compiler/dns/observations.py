@@ -1,5 +1,6 @@
 """Generate an optional client-edge DNS observation channel from admitted intent."""
 
+from lanrith.compiler.extensions.extension_observations import validate_observer
 from lanrith.contracts.release.release import canonical
 
 CONFIG = 'usr/share/lanrith/dns-observations.json'
@@ -13,6 +14,7 @@ ACCOUNT = 'lanrith-dns-observer'
 
 def render(observer: dict) -> dict:
     """Configure dnstap and the socket that receives client-side query observations."""
+    validate_observer(observer)
     return {
         CONFIG: canonical({'schema': 1, 'record_schema': 1, 'observer': observer}).decode(),
         'etc/unbound/unbound.conf.d/62-lanrith-observations.conf': (
@@ -63,6 +65,7 @@ def render(observer: dict) -> dict:
         ),
         'usr/lib/lanrith/dns-observations-runtime': (
             '#!/usr/bin/python3 -I\nimport sys\nsys.path.insert(0, "/usr/lib/lanrith")\n'
-            'from lanrith.runtime.dns.dns_observations_runtime import main\nsys.exit(main())\n'
+            'from lanrith.runtime.observations.dns_observations_runtime import main\n'
+            'sys.exit(main())\n'
         ),
     }

@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -26,6 +27,7 @@ from tests.support.checks import check_fixture
 from tests.vm.platform.vm import lease_snapshot
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
     from subprocess import Popen
     from typing import Unpack
 
@@ -104,28 +106,35 @@ def _prepare_guest_runtime() -> None:
     Path('/run/lock/kea').mkdir(mode=0o750, parents=True)
 
 
-def _configure_kea(work: Path) -> tuple[dict, Path]:
+def _configure_kea(work: Path, slot: str) -> tuple[dict, Path]:
     value = config.load(ROOT / 'examples/minimal.yaml')
-    value['networks']['home']['dhcp4']['id'] = 79
-    # A canonical owner snapshot must keep the scope and binding ID.
+    subnet = value['networks']['home']['dhcp4']
+    subnet['id'] = FIXTURE_SUBNET_ID
+    if slot == 'B':
+        subnet['pools'] = ['192.168.10.100-192.168.10.199']
+    # Enable the production read-only statistics interface to establish that
+    # Kea loaded the old lease before the client has had a chance to request it.
+    value['observability'] = {'metrics': {'enabled': True, 'clients': [{'network': 'home'}]}}
     value = config.normalize(json.loads(json.dumps(config.normalize(value), sort_keys=True)))
-    native = json.loads(config.render(value)['etc/kea/kea-dhcp4.conf'])
+    rendered = config.render(value)['etc/kea/kea-dhcp4.conf']
+    native = json.loads(rendered)
     check_fixture(native['Dhcp4']['subnet4'][0]['id'] == FIXTURE_SUBNET_ID)
-    # Read-only native statistics prove the old record was loaded;
-    # an ACK alone could also come from creating a replacement lease.
-    native['Dhcp4']['control-socket'] = {
-        'socket-type': 'unix',
-        'socket-name': '/run/kea/kea4-ctrl-socket',
-    }
-    native['Dhcp4']['hooks-libraries'] = [
-        {'library': '/usr/lib/x86_64-linux-gnu/kea/hooks/libdhcp_lease_cmds.so'}
-    ]
-    # The packaged AppArmor profile permits this production basename's
-    # PID file and the declared logger lock directory.
-    config_path = work / 'kea-dhcp4.conf'
-    config_path.write_text(json.dumps(native))
+    directory = work / slot
+    directory.mkdir()
+    config_path = directory / 'kea-dhcp4.conf'
+    config_path.write_text(rendered)
     command('kea-dhcp4', '-t', str(config_path))
     return native, config_path
+
+
+@contextmanager
+def _readonly_config(path: Path, destination: Path) -> Iterator[None]:
+    command('mount', '--bind', path, destination)
+    try:
+        command('mount', '-o', 'remount,bind,ro', destination)
+        yield
+    finally:
+        command('umount', destination)
 
 
 def _write_retained_lease(mac: str) -> tuple[dict, Path]:
@@ -160,7 +169,7 @@ def _wait_for_kea(log_path: Path, process: Popen) -> None:
         time.sleep(0.05)
 
 
-def _check_capacity(native: dict) -> None:
+def _check_capacity(native: dict, expected_total: int) -> None:
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as control:
         control.settimeout(2)
         control.connect('/run/kea/kea4-ctrl-socket')
@@ -184,7 +193,8 @@ def _check_capacity(native: dict) -> None:
                 native['Dhcp4']['subnet4'], stats, time.monotonic() + 2
             )
         check_fixture(
-            capacity['pools'] == [{'subnet_id': 79, 'pool': 100, 'assigned': 1, 'total': 101}]
+            capacity['pools']
+            == [{'subnet_id': 79, 'pool': 100, 'assigned': 1, 'total': expected_total}]
         )
 
 
@@ -199,7 +209,7 @@ def _write_renewal_report(result: Path, replies: list) -> None:
             'legacy-memfile-load',
             'native-assigned-addresses-before-each-renewal',
             'retained-unicast-renewal-dhcpack',
-            'lease-preserved-across-two-starts',
+            'retained-lease-across-read-only-a-b-a',
             'canonical-owner-snapshot-preserves-id',
             'native-upper-bound-parse',
         ],
@@ -209,6 +219,7 @@ def _write_renewal_report(result: Path, replies: list) -> None:
             for name in (
                 'lanrith/compiler/intent.py',
                 'lanrith/compiler/dhcp/subnets.py',
+                'lanrith/compiler/dhcp/dhcp4.py',
                 'lanrith/compiler/ntp/upstreams.py',
                 'lanrith/compiler/hardware/declaration.py',
                 'lanrith/compiler/network/declaration.py',
@@ -217,6 +228,7 @@ def _write_renewal_report(result: Path, replies: list) -> None:
                 'lanrith/compiler/render.py',
                 'lanrith/compiler/loader.py',
                 'lanrith/compiler/policy/policy_agent.py',
+                'lanrith/runtime/records.py',
                 'lanrith/runtime/policy/policy_runtime.py',
                 'tests/native/dhcp/dhcp_native.py',
                 'tests/support/checks.py',
@@ -261,12 +273,15 @@ def qualify(result: Path | None) -> None:
             mac = json.loads(client('ip', '-json', 'link', 'show', 'lease-peer').stdout)[0][
                 'address'
             ]
-            native, config_path = _configure_kea(work)
+            slots = {slot: _configure_kea(work, slot) for slot in ('A', 'B')}
+            config_path = work / 'kea-dhcp4.conf'
+            config_path.touch()
             lease, lease_path = _write_retained_lease(mac)
             replies = []
-            for iteration in range(2):
+            for iteration, slot in enumerate(('A', 'B', 'A')):
+                native, source = slots[slot]
                 log_path = work / ('kea-' + str(iteration) + '.log')
-                with log_path.open('wb') as output:
+                with _readonly_config(source, config_path), log_path.open('wb') as output:
                     process = subprocess.Popen(
                         ['/usr/sbin/kea-dhcp4', '-c', str(config_path)],
                         stdin=subprocess.DEVNULL,
@@ -280,18 +295,21 @@ def qualify(result: Path | None) -> None:
                     )
                     _wait_for_kea(log_path, process)
                     try:
-                        _check_capacity(native)
+                        _check_capacity(native, 100 if slot == 'B' else 101)
                         replies.append(
-                            json.loads(
-                                client(
-                                    sys.executable,
-                                    '-c',
-                                    CLIENT,
-                                    lease['address'],
-                                    '192.168.10.1',
-                                    mac,
-                                ).stdout
-                            )
+                            {
+                                'slot': slot,
+                                **json.loads(
+                                    client(
+                                        sys.executable,
+                                        '-c',
+                                        CLIENT,
+                                        lease['address'],
+                                        '192.168.10.1',
+                                        mac,
+                                    ).stdout
+                                ),
+                            }
                         )
                     finally:
                         stop(process)

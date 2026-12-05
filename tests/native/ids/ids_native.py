@@ -20,7 +20,7 @@ from lanrith.compiler import render as config
 from lanrith.compiler.firewall import firewall
 from lanrith.compiler.ids import ids
 from lanrith.contracts.release.release import canonical, file_record, require
-from lanrith.runtime.ids import ids_observer
+from lanrith.runtime.observations import ids_observer
 from tests.native.firewall.packets import SERVER, ns, probe, run
 from tests.support.checks import check_fixture
 from tests.support.ids.ids_rule_fixture import replay

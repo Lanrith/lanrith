@@ -4,7 +4,6 @@ import contextlib
 import errno
 import fcntl
 import os
-import re
 import select
 import signal
 import stat
@@ -16,54 +15,12 @@ from typing import Self
 
 from lanrith.contracts.release.release import ReleaseError, require
 
-MAX_CONSOLES = 4
-MIN_BAUD_RATE = 50
-MAX_BAUD_RATE = 4_000_000
 MAX_INPUT_BYTES = 1024
 
 
-def specifications(boot: dict, serial: dict | None = None) -> list:
-    """Compile supported physical consoles, keeping VGA usable with serial recovery."""
-    consoles = {'tty1': None}
-    names = [boot.get('console', 'tty0'), boot.get('recovery_console', 'tty0')]
-    if serial and serial.get('enabled'):
-        names.append(serial.get('tty', 'ttyS0'))
-    for name in names:
-        tty, _, speed = name.partition(',')
-        if tty == 'tty0':
-            tty = 'tty1'
-        baud = int(speed.removesuffix('n8')) if speed else 115200
-        consoles.setdefault(tty, baud if tty.startswith(('ttyS', 'ttyUSB', 'ttyAMA')) else None)
-    return [{'tty': tty, 'baud': baud} for tty, baud in consoles.items()]
-
-
 def allowed(installed: dict) -> list[dict]:
-    """Validate the physical console specifications allowed by the installed profile."""
-    values = installed.get('factory_consoles', specifications(installed['boot']))
-    require(
-        isinstance(values, list) and 1 <= len(values) <= MAX_CONSOLES,
-        'Invalid factory console inventory.',
-    )
-    seen = set()
-    for value in values:
-        require(
-            isinstance(value, dict)
-            and set(value) == {'tty', 'baud'}
-            and isinstance(value['tty'], str)
-            and re.fullmatch(r'tty1|tty(?:S|USB|AMA)[0-9]+|hvc[0-9]+', value['tty'])
-            and value['tty'] not in seen
-            and (
-                value['baud'] is None
-                or (
-                    type(value['baud']) is int
-                    and MIN_BAUD_RATE <= value['baud'] <= MAX_BAUD_RATE
-                    and hasattr(termios, 'B' + str(value['baud']))
-                )
-            ),
-            'Invalid factory console device.',
-        )
-        seen.add(value['tty'])
-    return values
+    """Return the console endpoints baked into this installation medium."""
+    return installed['factory_consoles']
 
 
 def require_physical_input(installed: dict) -> None:

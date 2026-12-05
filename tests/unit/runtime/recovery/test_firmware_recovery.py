@@ -11,18 +11,16 @@ from pathlib import Path
 from unittest.mock import patch
 
 from lanrith.build import assembly as build
-from lanrith.build.recovery import recovery_build
+from lanrith.build.recovery import media_policy, recovery_build
 from lanrith.compiler import render as config
+from lanrith.contracts.boot import pcr
 from lanrith.contracts.release import release
-from lanrith.runtime.boot import early_unlock
 from lanrith.runtime.recovery import (
     firmware_recovery as firmware,
 )
 from lanrith.runtime.recovery import (
     recovery_console,
-)
-from lanrith.runtime.recovery import (
-    recovery_enrollment as enrollment,
+    token_inspection,
 )
 from tests.support.credentials.certificates import self_signed_rsa
 
@@ -32,7 +30,7 @@ class FirmwareRecoveryTests(unittest.TestCase):
 
     def setUp(self) -> None:
         """Prepare a firmware recovery request with synthetic TPM, LUKS and binding evidence."""
-        self.policy = early_unlock.policy(b'fixture-key')
+        self.policy = pcr.policy(b'fixture-key')
         self.tpm = {
             'type': 'systemd-tpm2',
             'keyslots': ['0'],
@@ -42,7 +40,7 @@ class FirmwareRecoveryTests(unittest.TestCase):
             'tpm2_pubkey': base64.b64encode(b'fixture-key').decode(),
         }
         self.luks = {
-            'tokens': {'0': self.tpm, '1': enrollment.recovery_token('1')},
+            'tokens': {'0': self.tpm, '1': {'type': 'systemd-recovery', 'keyslots': ['1']}},
             'keyslots': {'0': {'fixture': 'tpm'}, '1': {'fixture': 'recovery'}},
         }
         self.binding = {
@@ -50,7 +48,7 @@ class FirmwareRecoveryTests(unittest.TestCase):
             'pcr7_sha256': 'a' * 64,
             'old_token': '0',
             'old_slot': '0',
-            'inventory': enrollment.inventory(self.luks),
+            'inventory': token_inspection.inventory(self.luks),
         }
         self.profile = {
             'schema': 1,
@@ -128,7 +126,7 @@ class FirmwareRecoveryTests(unittest.TestCase):
         self,
     ) -> None:
         """Interruption shapes require the bound predecessor and an unchanged recovery key."""
-        firmware.validate(self.binding)
+        media_policy.validate_transition(self.binding)
         luks = copy.deepcopy(self.luks)
         for stage in ('prior', 'added', 'tagged', 'untagged', 'retired'):
             with self.subTest(stage=stage):
@@ -153,7 +151,7 @@ class FirmwareRecoveryTests(unittest.TestCase):
     def test_wrong_firmware_or_unapproved_operation_stops_before_a_write_window(self) -> None:
         """Wrong firmware or unapproved operation stops before a write window."""
         with (
-            patch.object(early_unlock, 'kernel_text', return_value='b' * 64),
+            patch.object(firmware.token_inspection, 'kernel_text', return_value='b' * 64),
             self.assertRaisesRegex(release.ReleaseError, 'destination'),
         ):
             firmware.require_firmware(self.binding)
@@ -168,7 +166,7 @@ class FirmwareRecoveryTests(unittest.TestCase):
             changed = {k: v for k, v in self.profile.items() if k != field}
 
             with self.assertRaises(release.ReleaseError):
-                recovery_console.policy(changed)
+                media_policy.policy(changed)
 
     def test_unapproved_firmware_cannot_prompt_for_the_offline_key(self) -> None:
         """Unapproved firmware cannot prompt for the offline key."""
@@ -180,7 +178,7 @@ class FirmwareRecoveryTests(unittest.TestCase):
                 side_effect=release.ReleaseError('different firmware'),
             ) as check,
             patch.object(firmware, 'reenroll') as change,
-            patch.object(enrollment, 'recorded_key') as prompt,
+            patch.object(recovery_console, '_read_offline_key') as prompt,
         ):
             recovery_console.fixed_menu(
                 self.profile,
@@ -196,7 +194,7 @@ class FirmwareRecoveryTests(unittest.TestCase):
 
     def test_fixed_console_requires_confirmation_and_clears_the_key(self) -> None:
         """Fixed console requires confirmation and clears the key."""
-        value = recovery_console.policy(self.profile)
+        value = media_policy.policy(self.profile)
 
         def check_confirmation(*, accepted: bool) -> None:
             key = bytearray(b'synthetic')

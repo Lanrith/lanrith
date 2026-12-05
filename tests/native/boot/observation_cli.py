@@ -8,11 +8,12 @@ from pathlib import Path
 from typing import TypeVar
 
 if __name__ == '__main__':
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
     sys.path.insert(0, '/usr/lib/lanrith')
 
-from lanrith.runtime.boot import boot_health
 from lanrith.runtime.update import operations as runtime
 from lanrith.runtime.update import update
+from tests.native.boot import unit_readiness
 
 _Result = TypeVar('_Result')
 WORK = Path('/run/observation-fixture')
@@ -45,7 +46,7 @@ def fixture_cli(arguments: Sequence[str]) -> int:
         # mandatory unit and interface checks inside the normal health attempt.
         with (WORK / 'invocations').open('a') as stream:
             stream.write(str(os.getpid()) + '\n')
-        boot_health.check(PLAN)
+        unit_readiness.check(REQUIRED)
         hold = os.environ.get('FIXTURE_HOLD') or ('service' if (WORK / 'delay').exists() else None)
         if hold:
             (WORK / ('entered-' + hold)).touch()

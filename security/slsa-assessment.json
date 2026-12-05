@@ -71,7 +71,7 @@
   "reviewed_workflows": {
     ".github/workflows/archive-evidence.yml": "57767221fbec91e620559625267c0b9865a8ebd9b3cf0ba68b9683ed24a056d4",
     ".github/workflows/build-base.yml": "9e2f8cfd75079aad561afee5a3dc038da33de3b8111fbc40bc906c355d8a1e13",
-    ".github/workflows/check.yml": "fbf5f0fbf0417c4fa883190282a564bdefaa3bf05473cc985611f28c3f657ef8",
+    ".github/workflows/check.yml": "62e4aae31bbfb7bb2ad0a22fe7e2cab513446290c127d3e684dbda4d86ec4bdc",
     ".github/workflows/consumer-qualification.yml": "3e60d5fede055fa7a712e30ef3759f18e814146b22850becbf02cb498288b023",
     ".github/workflows/maintenance-reconcile.yml": "c89714380db09b3ccb6af05a1502777162b46ee02656ec2cc6c74aae05ced23a",
     ".github/workflows/prepare-workflow-updates.yml": "2fcd45f39a3bc8b7ad8ec2455f4e5763e9d2fab8f936c958db8a815f5c4b113f",

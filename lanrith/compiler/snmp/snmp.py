@@ -191,11 +191,10 @@ def render(value: dict) -> dict:
         'Requires=lanrith-services.service nftables.service\n'
         'After=lanrith-services.service nftables.service\n'
         'BindsTo=lanrith-services.service nftables.service\n'
-        f'ConditionPathExists={state}/snmpd.conf\n'
-        '[Service]\nType=simple\nPrivateNetwork=no\nNetworkNamespacePath=\n'
-        f'{"ExecStartPre" if immutable else "ExecCondition"}=/usr/lib/lanrith/snmp-runtime '
-        'prepare\n'
-        'ExecStart=/usr/sbin/snmpd -f -LOw -u Debian-snmp -g Debian-snmp '
+        + ('' if immutable else f'ConditionPathExists={state}/snmpd.conf\n')
+        + '[Service]\nType=simple\nPrivateNetwork=no\nNetworkNamespacePath=\n'
+        + ('' if immutable else 'ExecCondition=/usr/lib/lanrith/snmp-runtime prepare\n')
+        + 'ExecStart=/usr/sbin/snmpd -f -LOw -u Debian-snmp -g Debian-snmp '
         f'-c {state}/snmpd.conf\n'
         'CapabilityBoundingSet=CAP_NET_BIND_SERVICE CAP_SETUID CAP_SETGID CAP_CHOWN '
         'CAP_DAC_READ_SEARCH CAP_FOWNER\n'
@@ -204,8 +203,12 @@ def render(value: dict) -> dict:
         'RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK\n'
         'IPAddressDeny=any\n'
         + ''.join('IPAddressAllow=' + a + '\n' for a in admitted)
-        + f'ReadWritePaths=/var/lib/snmp {"" if immutable else state} /run/lanrith-snmp\n'
-        'MemoryMax=128M\nTasksMax=8\nLimitNOFILE=1024\n'
+        + (
+            'ReadWritePaths=/var/lib/snmp\n'
+            if immutable
+            else f'ReadWritePaths=/var/lib/snmp {state} /run/lanrith-snmp\n'
+        )
+        + 'MemoryMax=128M\nTasksMax=8\nLimitNOFILE=1024\n'
         'Restart=on-failure\nRestartSec=2s\n[Install]\nWantedBy=multi-user.target\n'
     )
     return {
@@ -215,6 +218,10 @@ def render(value: dict) -> dict:
         'usr/lib/tmpfiles.d/80-lanrith-snmp.conf': (
             ('' if immutable else f'd {state} 0700 root root -\n')
             + 'd /var/lib/snmp 0700 Debian-snmp Debian-snmp -\n'
-            'd /run/lanrith-snmp 0700 root root -\n'
+            + ''.join(
+                f'z /var/lib/snmp/{name} 0600 Debian-snmp Debian-snmp -\n'
+                for name in ('snmpd.conf', 'snmpd.[0-9].conf', 'snmpd.[0-9][0-9].conf')
+            )
+            + ('' if immutable else 'd /run/lanrith-snmp 0700 root root -\n')
         ),
     }

@@ -427,6 +427,24 @@ def _route_maps(value: dict) -> list[str]:
     return lines
 
 
+def resolve_passwords(
+    content: str, markers: dict[str, str], secrets: dict[str, bytes], headscale: bytes | None
+) -> str:
+    """Resolve each declared password once in the actual admitted FRR configuration."""
+    for marker, reference in markers.items():
+        require(content.count(marker) == 1, 'Expected one FRR password reference.')
+        content = content.replace(marker, secrets[reference].decode('ascii'))
+    marker = '@HEADSCALE_BGP_PASSWORD@'
+    require(
+        content.count(marker) == int(headscale is not None),
+        'Headscale FRR credential declaration differs from the template.',
+    )
+    if headscale is not None:
+        content = content.replace(marker, headscale.decode('ascii'))
+    require('@LANRITH_BGP_' not in content, 'Unresolved FRR peer credential.')
+    return content
+
+
 def frr_config(value: dict) -> tuple:
     """Generate the FRR configuration and its credential bindings."""
     bgp = value['routing']['bgp']
@@ -537,28 +555,9 @@ def render(value: dict) -> dict:
                     )
                     cover = prefix
         files['etc/systemd/network/10-bgp-fallback.network'] = text_routes
-    if bindings:
+    if bindings and 'credentials' not in value:
         files['usr/share/lanrith/routing.json'] = canonical(
             {'schema': 1, 'template': text, 'credentials': bindings}
         ).decode()
-        files['usr/lib/systemd/system/lanrith-routing-credentials.service'] = (
-            '[Unit]\nDescription=Prepare authenticated routing configuration\n'
-            'Before=frr.service\nAfter=nftables.service\nRequires=nftables.service\n'
-            '[Service]\nType=oneshot\nRemainAfterExit=yes\nGroup=frr\nUMask=0027\n'
-            'RuntimeDirectory=lanrith-routing\nRuntimeDirectoryMode=0750\n'
-            'ProtectSystem=strict\nProtectHome=yes\nPrivateTmp=yes\nNoNewPrivileges=yes\n'
-            'RestrictAddressFamilies=AF_UNIX\n'
-            + ''.join(
-                f'LoadCredential={key}:{runtime_bindings.credential_path(value, key)}\n'
-                for key in sorted(set(bindings.values()))
-            )
-            + 'ExecStart=/usr/bin/python3 /usr/lib/lanrith/lanrith/routing_runtime.py\n'
-        )
-        unit += (
-            'Requires=lanrith-routing-credentials.service\n'
-            'After=lanrith-routing-credentials.service\n'
-            'BindsTo=lanrith-routing-credentials.service\n'
-        )
-        service += 'BindReadOnlyPaths=/run/lanrith-routing/frr.conf:/etc/frr/frr.conf\n'
     files['etc/systemd/system/frr.service.d/60-lanrith-routing.conf'] = unit + '\n' + service
     return files

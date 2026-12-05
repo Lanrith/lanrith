@@ -137,6 +137,7 @@ def binary_subjects(custom: dict) -> dict:
         'alloy-beyla': alloy.get('beyla', {}).get('binary_sha256'),
     }
     for name in (
+        'chrony-exporter',
         'node-exporter',
         'discovery-bridge',
         'router-policy-helper',
@@ -322,7 +323,7 @@ def main() -> None:
             and 'usr/share/doc/alloy/security/beyla' not in names,
             'Scan-only evidence must not be deployed in the router filesystem.',
         )
-        scan_names = {'alloy', 'prometheus-node-exporter'}.union(
+        scan_names = {'alloy', 'prometheus-node-exporter', 'prometheus-chrony-exporter'}.union(
             *components.REQUIRED_BINARIES.values()
         )
         require(

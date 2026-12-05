@@ -2,16 +2,12 @@
 
 import copy
 import json
-import os
-import tempfile
 import unittest
-from pathlib import Path
 
 from lanrith.compiler import render as config
 from lanrith.compiler.dhcp import subnets
 from lanrith.compiler.policy import policy_agent
 from lanrith.contracts.release.release import ReleaseError
-from lanrith.runtime.policy import policy_runtime
 from tests.support.radius.declarations import declaration
 
 
@@ -98,28 +94,17 @@ class DhcpIdentityTests(unittest.TestCase):
             policy_agent.runtime_contract(normalized)['binding_collector']['subnet_id'], 4294967294
         )
 
-    def test_runtime_collector_accepts_pinned_ids_and_rejects_the_reserved_global_id(self) -> None:
-        """Runtime collector accepts pinned IDS and rejects the reserved global id."""
+    def test_compiled_collector_accepts_pinned_ids_and_rejects_the_reserved_global_id(self) -> None:
+        """Compiled collector accepts pinned IDS and rejects the reserved global id."""
         value = declaration()
         value['networks']['devices']['dhcp4']['id'] = 4294967294
 
         contract = policy_agent.runtime_contract(config.normalize(value))
-        with tempfile.TemporaryDirectory() as temporary:
-            path = Path(temporary) / 'runtime.json'
-            path.write_text(json.dumps(contract))
-            path.chmod(0o600)
+        policy_agent.validate_runtime_contract(contract)
+        contract['binding_collector']['subnet_id'] = 4294967295
 
-            self.assertEqual(
-                policy_runtime.load_contract(path, owner=os.geteuid())['binding_collector'][
-                    'subnet_id'
-                ],
-                4294967294,
-            )
-            contract['binding_collector']['subnet_id'] = 4294967295
-            path.write_text(json.dumps(contract))
-
-            with self.assertRaises(policy_runtime.PolicyRuntimeError):
-                policy_runtime.load_contract(path, owner=os.geteuid())
+        with self.assertRaises(ReleaseError):
+            policy_agent.validate_runtime_contract(contract)
 
     def test_disabled_scopes_do_not_reserve_or_reject_an_active_identity(self) -> None:
         """Disabled scopes do not reserve or reject an active identity."""
