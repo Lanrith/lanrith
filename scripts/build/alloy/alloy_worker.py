@@ -15,8 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-from lanrith.build.executables import build_tool
-from lanrith.build.packages import go_download, go_pins
+from lanrith.build.packages import go_download, go_pins, npm_advisories
 from lanrith.contracts.release.release import canonical, file_record, require
 
 if TYPE_CHECKING:
@@ -263,29 +262,16 @@ def _patch_modules(source: Path, beyla: Path, definition: Path, selected: dict, 
     return replacements
 
 
-def _build_ui(source: Path, evidence: Path) -> list:
+def build_ui(source: Path, evidence: Path) -> list:
+    """Apply the shared npm gate before compiling the exact locked UI graph."""
     ui = source / 'internal/web/ui'
     run('npm', 'ci', '--no-audit', '--no-fund', cwd=ui)
-    assessment = subprocess.run(
-        [build_tool('npm'), 'audit', '--json'], check=False, cwd=ui, capture_output=True, text=True
-    )
-    (evidence / 'npm-audit.json').write_text(assessment.stdout)
-    if assessment.stderr:
-        (evidence / 'npm-audit.stderr').write_text(assessment.stderr)
-    require(assessment.returncode in (0, 1), 'UI advisory service failed.')
-    report = json.loads(assessment.stdout)
-    if report.get('vulnerabilities'):
-        sys.stdout.write(json.dumps(report['vulnerabilities'], sort_keys=True) + '\n')
+    modules = npm_advisories.lock_modules(json.loads((ui / 'package-lock.json').read_text()))
+    report = npm_advisories.report(modules, diagnostic=evidence / 'npm-audit.json')
+    if report['findings']:
+        sys.stdout.write(json.dumps(report['findings'], sort_keys=True) + '\n')
         sys.stdout.flush()
-    require(
-        'error' not in report
-        and 'vulnerabilities' in report
-        and all(
-            item['severity'] in ('info', 'low') and not item.get('fixAvailable')
-            for item in report['vulnerabilities'].values()
-        ),
-        'Alloy UI has unresolved security findings.',
-    )
+    require(not report['findings'], 'Alloy UI has unresolved security findings.')
     npm_modules = javascript_inventory(ui, evidence / 'npm-notices.txt')
     run('npm', 'run', 'build', cwd=ui)
     return npm_modules
@@ -379,7 +365,7 @@ def main() -> None:
     target = source / 'internal/component/beyla/ebpf/binaries/amd64/beyla'
     target.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(beyla_binary, target)
-    npm_modules = _build_ui(source, evidence)
+    npm_modules = build_ui(source, evidence)
     collector = _vendor_collector(source, selected, definition)
     # Root-module tests use the same stable compatibility patch as the vendor build.
     loki = replacements / 'loki'

@@ -11,6 +11,7 @@ import tempfile
 from pathlib import Path
 
 from automation.common import (
+    MaintenanceError,
     api,
     canonical,
     contents,
@@ -18,7 +19,6 @@ from automation.common import (
     document,
     fetch,
     fetch_json,
-    osv_queries,
     pages,
     repository,
     require,
@@ -37,6 +37,7 @@ from automation.dependencies import (
 from automation.release import evidence
 from automation.release.release_authorization import validate_record
 from lanrith.build.executables import build_tool
+from lanrith.build.packages import npm_advisories
 
 
 def component_selection(repo: str, tag: str) -> dict:
@@ -249,7 +250,9 @@ def _resolved_ui_reasons(after: tuple, lock: dict, reasons: list) -> list:
             'UI fix did not resolve every affected instance consistently.',
         )
         final_reasons.append(
-            inputs.reason(r['id'], 'npm', r['package'], r['installed'], matching[0])
+            inputs.npm_reason(r['id'], r['package'], r['installed'], matching[0])
+            if r['source'] == npm_advisories.GITHUB_URL + r['id']
+            else inputs.reason(r['id'], 'npm', r['package'], r['installed'], matching[0])
         )
     return final_reasons
 
@@ -295,31 +298,37 @@ def npm_updates(pin: dict, patch: bytes, policy: dict) -> tuple:
     """Rebuild npm dependency updates from the pinned frontend source and policy."""
     before = inputs.ui_manifests(pin, patch)
     old_package, lock = map(document, before)
-    identities = sorted(
-        {
-            (p.rsplit('node_modules/', 1)[-1], r['version'])
-            for p, r in lock['packages'].items()
-            if p and 'version' in r
-        }
-    )
-    queries = [{'package': {'ecosystem': 'npm', 'name': n}, 'version': v} for n, v in identities]
-    results = osv_queries(queries)
+    scan = npm_advisories.report(npm_advisories.lock_modules(lock), request=fetch)
+    identified = {}
+    for finding in sorted(scan['findings'], key=lambda item: item['source'] == 'npm'):
+        name, installed = finding['query']['package']['name'], finding['query']['version']
+        for identity in finding['advisories']:
+            identified[name, installed, identity] = finding['source']
     fixes, reasons = {}, []
-    for (name, installed), result in zip(identities, results, strict=False):
-        for vulnerability in result.get('vulns', []):
-            advisory = fetch_json('https://api.osv.dev/v1/vulns/' + vulnerability['id'])
+    for (name, installed, identity), source in sorted(identified.items()):
+        if source == 'npm':
+            advisory = npm_advisories.github_advisory(identity, request=fetch)
+            choices = [
+                value
+                for value in npm_advisories.fixed_versions(advisory, name)
+                if version(value)[0] == version(installed)[0]
+                and version(value) > version(installed)
+            ]
+        else:
+            advisory = fetch_json('https://api.osv.dev/v1/vulns/' + identity)
             choices = _fixed_versions(advisory, name, installed)
-            require(
-                choices,
-                'UI advisory needs a major-version or source migration: '
-                + name
-                + ' '
-                + vulnerability['id'],
-            )
-            patch_choices = [v for v in choices if version(v)[:2] == version(installed)[:2]]
-            fixed = min(patch_choices or choices, key=version)
-            fixes[name] = max((fixed, fixes.get(name, fixed)), key=version)
-            reasons.append(inputs.reason(vulnerability['id'], 'npm', name, installed, fixed))
+        require(
+            choices,
+            'UI advisory needs a major-version or source migration: ' + name + ' ' + identity,
+        )
+        patch_choices = [v for v in choices if version(v)[:2] == version(installed)[:2]]
+        fixed = min(patch_choices or choices, key=version)
+        fixes[name] = max((fixed, fixes.get(name, fixed)), key=version)
+        reasons.append(
+            inputs.npm_reason(identity, name, installed, fixed)
+            if source == 'npm'
+            else inputs.reason(identity, 'npm', name, installed, fixed)
+        )
     if not fixes:
         return patch, []
     # Vitest's packages share a patch line; resolve its direct parent to the fixed mocker line.
@@ -379,6 +388,12 @@ def npm_updates(pin: dict, patch: bytes, policy: dict) -> tuple:
         reasons = _resolved_ui_reasons(after, lock, reasons)
         _add_companion_reasons(after, lock, targets, reasons)
         inputs.validate_npm_manifests(before, after, reasons, policy)
+        require(
+            not npm_advisories.report(
+                npm_advisories.lock_modules(document(after[1])), request=fetch
+            )['findings'],
+            'Resolved UI dependencies still have security findings.',
+        )
         result = run(
             'git',
             'diff',
@@ -672,8 +687,14 @@ def _update_alloy_dependencies(root: Path, policy: dict, reasons: list) -> dict:
     return pin
 
 
-def _update_debian_snapshot(root: Path, tools: Path, reasons: list) -> None:
-    found = debian_reasons(tools)
+def _update_debian_snapshot(root: Path, tools: Path, reasons: list, blocked: list | None) -> None:
+    try:
+        found = debian_reasons(tools)
+    except (ValueError, OSError, KeyError, subprocess.SubprocessError) as error:
+        if blocked is None:
+            raise
+        blocked.append({'scanner': 'debian', 'error': str(error)[-2000:]})
+        return
     if found:
         refresh_snapshot(root)
         unbound_fixes = {r['fixed'] for r in found if r['package'] == 'unbound'}
@@ -733,7 +754,9 @@ def _write_package_policy(root: Path, pin: dict, selection: dict) -> None:
     security_path.write_bytes(canonical(security))
 
 
-def propose(root: Path, tools: Path, repo: str, producer: str) -> dict | None:
+def propose(
+    root: Path, tools: Path, repo: str, producer: str, *, blocked: list | None = None
+) -> dict | None:
     """Record the dependency changes and their reasons for a security proposal."""
     repository(repo)
     policy_raw = (root / 'security/update-policy.json').read_bytes()
@@ -759,7 +782,7 @@ def propose(root: Path, tools: Path, repo: str, producer: str) -> dict | None:
     if repo == 'Lanrith/lanrith':
         _update_builder_go_versions(root, policy, reasons)
         pin = _update_alloy_dependencies(root, policy, reasons)
-        _update_debian_snapshot(root, tools, reasons)
+        _update_debian_snapshot(root, tools, reasons, blocked)
         selection = _update_component_releases(root, reasons)
         _write_package_policy(root, pin, selection)
 
@@ -770,6 +793,11 @@ def propose(root: Path, tools: Path, repo: str, producer: str) -> dict | None:
     after = {name: (root / name).read_bytes() for name in before}
     changed = {name for name in before if before[name] != after[name]}
     if not changed:
+        if blocked:
+            message = 'No independent update candidate; scans remain blocked: ' + '; '.join(
+                item['scanner'] + ': ' + item['error'] for item in blocked
+            )
+            raise MaintenanceError(message)
         sys.stdout.write('No new security input change is required.\n')
         return None
     # Canonical formatting by itself is not an update reason.

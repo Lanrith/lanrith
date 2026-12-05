@@ -77,7 +77,7 @@ class DebianProposalFailureTests(unittest.TestCase):
                     patch.object(
                         proposal,
                         'propose',
-                        side_effect=lambda *_args: proposal.debian_reasons(ROOT),
+                        side_effect=lambda *_args, **_kwargs: proposal.debian_reasons(ROOT),
                     ),
                     self.assertRaisesRegex(ValueError, 'does not cover the installed Linux'),
                 ):

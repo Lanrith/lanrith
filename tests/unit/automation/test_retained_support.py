@@ -89,9 +89,12 @@ class RetainedSupportTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             destination = Path(temporary)
             for name in ('pam-dependencies', 'alloy-embedded-java', 'alloy-ui-dependencies'):
+                scanner = (
+                    audit.npm_advisories if name == 'alloy-ui-dependencies' else audit.advisories
+                )
                 failures, errors = [], []
                 with patch.object(
-                    audit.advisories,
+                    scanner,
                     'report',
                     return_value={'findings': [{'advisories': ['CVE-test']}]},
                 ):
@@ -101,7 +104,7 @@ class RetainedSupportTests(unittest.TestCase):
                 self.assertEqual(errors, [])
                 failures, errors = [], []
                 with patch.object(
-                    audit.advisories,
+                    scanner,
                     'report',
                     side_effect=ReleaseError('Incomplete advisory coverage'),
                 ):
