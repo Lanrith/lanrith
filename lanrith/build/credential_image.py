@@ -176,7 +176,7 @@ def selected_sources(value: dict[str, object], expected: Collection[str]) -> dic
     return {name: declared[name] for name in expected}
 
 
-def resolve(value: dict, integrations: dict) -> dict:
+def resolve(value: dict, integrations: dict, *, environment_only: bool = False) -> dict:
     """Resolve active credential files and validate their contents before image assembly."""
     # Check the entire reference set before opening the first private input.
     expected = inventory(value, integrations)
@@ -184,9 +184,14 @@ def resolve(value: dict, integrations: dict) -> dict:
     result = {}
     try:
         for name, (item, check) in expected.items():
-            raw = private_read(
-                Path(selected[name]['file']), 65536 if '/' in name else MAX_NATIVE_CREDENTIAL_BYTES
-            )
+            maximum = 65536 if '/' in name else MAX_NATIVE_CREDENTIAL_BYTES
+            source = selected[name]
+            if 'env' in source:
+                raw = os.environb.get(source['env'].encode(), b'')
+                require(0 < len(raw) <= maximum, 'Missing or oversized service credential.')
+            else:
+                require(not environment_only, 'Hosted builds require supplied service values.')
+                raw = private_read(Path(source['file']), maximum)
             check(item, raw)
             result[name] = raw
     except (OSError, ValueError, TypeError):

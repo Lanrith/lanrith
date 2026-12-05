@@ -17,6 +17,27 @@ OPENSSL_OUTPUT_LIMIT = 16 * 1024
 STATE_FORMATS_LIMIT = 32 * 1024
 
 
+def certificate_key(certificate: Path) -> bytes:
+    """Check the public part of a TPM signing authority during secret-free admission."""
+    public = release.public_key(certificate)
+    result = subprocess.run(
+        ['/usr/bin/openssl', 'pkey', '-pubin', '-text_pub', '-noout'],
+        input=public,
+        capture_output=True,
+        check=False,
+        timeout=15,
+    )
+    release.require(
+        result.returncode == 0
+        and 0 < len(result.stdout) <= OPENSSL_OUTPUT_LIMIT
+        and re.search(rb'Public-Key: \(2048 bit\)', result.stdout)
+        and b'Modulus:' in result.stdout
+        and b'Exponent: 65537 ' in result.stdout,
+        'PCR signing requires RSA-2048 with exponent 65537.',
+    )
+    return public
+
+
 def public_key(key: Path, certificate: Path) -> bytes:
     """Keep signing material outside the image and require a TPM RSA-2048 key."""
     for path in (key, certificate):
@@ -37,30 +58,16 @@ def public_key(key: Path, certificate: Path) -> bytes:
         'PCR private key must be protected by its owner.',
     )
 
-    def openssl(*args: str) -> bytes:
-        result = subprocess.run(
-            ['/usr/bin/openssl', *args],
-            check=False,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            timeout=15,
-        )
-        release.require(
-            result.returncode == 0 and 0 < len(result.stdout) <= OPENSSL_OUTPUT_LIMIT,
-            'Cannot validate PCR signing authority.',
-        )
-        return result.stdout
-
-    public = openssl('pkey', '-in', str(key), '-pubout')
-    expected = openssl('x509', '-in', str(certificate), '-pubkey', '-noout')
-    release.require(public == expected, 'PCR key and certificate differ.')
-
-    details = openssl('pkey', '-in', str(key), '-text_pub', '-noout')
+    public = certificate_key(certificate)
+    result = subprocess.run(
+        ['/usr/bin/openssl', 'pkey', '-in', str(key), '-pubout'],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        check=False,
+        timeout=15,
+    )
     release.require(
-        re.search(rb'Public-Key: \(2048 bit\)', details)
-        and b'Modulus:' in details
-        and b'Exponent: 65537 ' in details,
-        'PCR signing requires RSA-2048 with exponent 65537.',
+        result.returncode == 0 and result.stdout == public, 'PCR key and certificate differ.'
     )
     return public
 

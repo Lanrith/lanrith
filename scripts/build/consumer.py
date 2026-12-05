@@ -17,8 +17,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from lanrith.build import build_inputs, credential_image, extensions, owner_inputs
+from lanrith.build import build_inputs, credential_image, owner_inputs
 from lanrith.build.media import distribution
+from lanrith.build.owner_inputs import integration_pins
 from lanrith.build.qualification import admission
 from lanrith.build.release import archive as handoff
 from lanrith.build.release import trust
@@ -104,10 +105,15 @@ def fetch(selection: dict, directory: Path) -> str:
     return reference
 
 
+MAX_ENV_SECRETS = 100
+
+
 def signing_profile() -> str:
     """Read and validate the signing profile selected for the consumer build."""
     profile = os.environ.get('LANRITH_SIGNING_PROFILE', 'protected')
-    release.require(profile in ('protected', 'repository'), 'Unknown private signing profile.')
+    release.require(
+        profile in ('protected', 'solo', 'repository'), 'Unknown private signing profile.'
+    )
     return profile
 
 
@@ -153,13 +159,17 @@ def protections(repository: str) -> dict:
         isinstance(rules, list)
         and any(
             rule['type'] == 'pull_request'
-            and rule.get('parameters', {}).get('required_approving_review_count', 0) >= 1
+            and rule.get('parameters', {}).get('required_approving_review_count', 0)
+            >= int(profile == 'protected')
             and rule.get('parameters', {}).get('dismiss_stale_reviews_on_push') is True
             for rule in rules
         )
         and any(
             rule['type'] == 'required_status_checks'
-            and rule.get('parameters', {}).get('required_status_checks')
+            and any(
+                check.get('context') == 'Configuration checks'
+                for check in rule.get('parameters', {}).get('required_status_checks', [])
+            )
             for rule in rules
         ),
         'Main requires an active ruleset with review, stale-review dismissal and required checks.',
@@ -167,6 +177,16 @@ def protections(repository: str) -> dict:
     for name in ('lanrith-signing', 'lanrith-evidence'):
         environment = api('/environments/' + name)
         policy = environment.get('deployment_branch_policy') or {}
+        if profile == 'solo':
+            branches = api('/environments/' + name + '/deployment-branch-policies')
+            require(
+                policy.get('custom_branch_policies') is True
+                and branches.get('total_count') == 1
+                and [(item['type'], item['name']) for item in branches['branch_policies']]
+                == [('branch', 'main')],
+                'Solo signing environments must select the main branch only.',
+            )
+            continue
         require(
             policy.get('protected_branches') is True and not policy.get('custom_branch_policies'),
             'Signing environments must allow only protected branches.',
@@ -180,40 +200,11 @@ def protections(repository: str) -> dict:
     }
 
 
-def integration_pins(owner: Path, value: dict) -> dict:
-    """Verify each selected extension against its declared digest in the owner checkout."""
-    if not value['extensions']:
-        return {}
-    selected = json.loads(
-        release.read(owner / 'extensions.lock', 65536), object_pairs_hook=release.unique
-    )
-    release.require(
-        set(selected) == set(value['extensions']), 'Integration lock differs from configuration.'
-    )
-    result = {}
-    for name, digest in selected.items():
-        directory = owner / 'extensions' / name
-        admitted = extensions.admit(directory, digest)
-        release.require(admitted['id'] == name, 'Integration identity differs from its lock.')
-        result[name] = (directory, digest)
-    return result
-
-
 def preflight(owner: Path, bundle: Path) -> dict:
     """Bind the owner inputs and admitted base bundle to an assembly request."""
     profile = signing_profile()
-    selection = trust.lock(owner / 'platform.lock')
+    value, selection, pins, owner_records, selected = owner_inputs.admit_owner(owner)
     fetch(selection, bundle)
-    value = config.load(owner / 'config.yaml')
-    for name in ('boot.crt', 'evidence.crt'):
-        release.public_key(owner / 'trust' / name)
-    release.require(
-        release.public_key(owner / 'trust/boot.crt')
-        != release.public_key(owner / 'trust/evidence.crt'),
-        'Boot and evidence signing authorities must be separate.',
-    )
-    pins = integration_pins(owner, value)
-    _, owner_records = owner_inputs.load(owner, value)
     result = {
         'schema': 1,
         'configuration_sha256': hashlib.sha256(release.canonical(value)).hexdigest(),
@@ -229,6 +220,16 @@ def preflight(owner: Path, bundle: Path) -> dict:
     if (owner / 'trust/pcr.crt').exists():
         release.public_key(owner / 'trust/pcr.crt')
         result['pcr_certificate_sha256'] = release.file_record(owner / 'trust/pcr.crt')['sha256']
+    names = sorted({source['env'] for source in selected.values() if 'env' in source})
+    if names:
+        release.require(
+            all('env' in source for source in selected.values()),
+            'Hosted service credentials must use one source mode.',
+        )
+        release.require(
+            len(names) <= MAX_ENV_SECRETS, 'Too many GitHub environment secret bindings.'
+        )
+        result['service_environment'] = names
     if owner_records:
         result['owner_inputs'] = owner_records
     return result
@@ -320,10 +321,19 @@ def _stage_signing_material(private: Path, owner: Path, actual: dict) -> dict:
     return boot_options
 
 
-def _stage_credentials(value: dict, owner: Path, private: Path) -> str:
+def _stage_credentials(value: dict, owner: Path, private: Path, names: list[str]) -> str:
     pins = integration_pins(owner, value)
     supplied = os.environ.pop('LANRITH_SERVICE_CREDENTIALS', '')
-    if supplied:
+    if names:
+        release.require(not supplied, 'Remove the legacy bundle before using named secrets.')
+        for index, name in enumerate(names):
+            os.environ[name] = os.environ.pop(f'OWNER_SERVICE_{index}', '')
+        try:
+            credentials = credential_image.resolve(value, pins, environment_only=True)
+        finally:
+            for name in names:
+                os.environ.pop(name, None)
+    elif supplied:
         source = private / 'supplied.json'
         source.write_text(supplied)
         source.chmod(0o600)
@@ -402,7 +412,9 @@ def assemble(owner: Path, bundle: Path, request: str | Path, output: Path) -> No
         password = stage_release_password(private, receipt)
         boot_options = _stage_signing_material(private, owner, actual)
         value = config.load(owner / 'config.yaml')
-        credential_digest = _stage_credentials(value, owner, private)
+        credential_digest = _stage_credentials(
+            value, owner, private, actual.get('service_environment', [])
+        )
         floor = value.get('release', {}).get('sequence_floor', 0)
         serial_digest = _serial_digest(value, private)
         sequence = floor + int(os.environ['GITHUB_RUN_NUMBER'])
@@ -615,6 +627,12 @@ def main() -> None:
                 )
             )
             (args.bundle / 'signing-admission.json').chmod(0o600)
+            if 'GITHUB_OUTPUT' in os.environ:
+                with Path(os.environ['GITHUB_OUTPUT']).open('a') as output:
+                    output.writelines(
+                        f'service_{index}={name}\n'
+                        for index, name in enumerate(value.get('service_environment', []))
+                    )
         sys.stdout.write('Configuration and platform admission passed.\n')
     else:
         assemble(

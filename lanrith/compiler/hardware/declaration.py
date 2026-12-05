@@ -169,6 +169,7 @@ def normalize(hardware: dict) -> set[str]:
     fields(
         hardware,
         {
+            'facts',
             'architecture',
             'interfaces',
             'boot',

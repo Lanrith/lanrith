@@ -12,6 +12,7 @@ from pathlib import Path
 
 from lanrith.build import assembly as build
 from lanrith.build.media import distribution
+from lanrith.build.owner_inputs import validate_owner
 from lanrith.build.qualification import admission
 from lanrith.build.release import trust
 from lanrith.build.release.signing import SIGNING_TMPFS, sign
@@ -63,6 +64,8 @@ def _add_image_arguments(image: argparse.ArgumentParser) -> None:
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
+    owner = commands.add_parser('validate-owner')
+    owner.add_argument('--owner', required=True, type=Path)
     validate = commands.add_parser('validate')
     validate.add_argument('configuration', type=Path)
     render = commands.add_parser('render')
@@ -137,6 +140,18 @@ def _configuration_inputs(args: argparse.Namespace) -> tuple[dict | None, dict |
                 isinstance(retained_allocations, dict),
                 'Translation allocations must be an object.',
             )
+    if args.command in ('validate', 'render', 'build'):
+        inline = config.inline_inputs(config.load(args.configuration))
+        release.require(
+            target_facts is None or 'target_facts' not in inline,
+            'Hardware facts were supplied twice.',
+        )
+        release.require(
+            retained_allocations is None or 'retained_allocations' not in inline,
+            'Translation allocations were supplied twice.',
+        )
+        target_facts = inline.get('target_facts', target_facts)
+        retained_allocations = inline.get('retained_allocations', retained_allocations)
     return target_facts, retained_allocations
 
 
@@ -300,7 +315,9 @@ def main(arguments: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(arguments)
     try:
         target_facts, retained_allocations = _configuration_inputs(args)
-        if args.command == 'validate':
+        if args.command == 'validate-owner':
+            sys.stdout.write(json.dumps(validate_owner(args.owner.resolve())) + '\n')
+        elif args.command == 'validate':
             value = config.load(args.configuration)
             config.render(
                 value, target_facts=target_facts, retained_allocations=retained_allocations

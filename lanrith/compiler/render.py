@@ -94,6 +94,21 @@ def load(path: Path) -> dict:
     return normalize(loader.load(path))
 
 
+def inline_inputs(value: dict) -> dict:
+    """Collect optional owner declarations consumed by the hardware and translation compilers."""
+    options = {}
+    hardware = value['hardware']
+    nat64_settings = value.get('translation', {}).get('nat64', {})
+    for section, key, option in (
+        (hardware, 'facts', 'target_facts'),
+        (nat64_settings, 'retained_allocations', 'retained_allocations'),
+    ):
+        if key in section:
+            require(isinstance(section[key], dict), f'{key} requires a mapping.')
+            options[option] = section[key]
+    return options
+
+
 class BuildIdentityInputs(NamedTuple):
     """Admitted hardware, boot, credential and network inputs included in the effective digest."""
 
@@ -142,6 +157,10 @@ def effective_digest(
         'integrations': integrations,
         'serial_provisioning_sha256': serial_provisioning_sha256,
     }
+    inline = inline_inputs(value)
+    binding = binding._replace(
+        **{key: item for key, item in inline.items() if getattr(binding, key) is None}
+    )
     require(binding.access_backend in ('legacy', 'tun'), 'Unknown access compiler.')
     if binding.access_backend != 'legacy':
         inputs['access_backend'] = binding.access_backend
@@ -372,6 +391,11 @@ def render(
     """Generate the image files selected by the configuration and hardware facts."""
     require(access_backend in ('legacy', 'tun'), 'Unknown build access backend.')
     value = normalize(value)
+    inline = inline_inputs(value)
+    if target_facts is None:
+        target_facts = inline.get('target_facts')
+    if retained_allocations is None:
+        retained_allocations = inline.get('retained_allocations')
     runtime_plan.require_runtime(value, target_facts)
     files = {
         'etc/hostname': value['hostname'] + '\n',
@@ -452,6 +476,11 @@ def rendered_digest(
 ) -> str:
     """Hash the canonical inputs that identify this rendered configuration."""
     require(access_backend in ('legacy', 'tun'), 'Unknown access compiler.')
+    inline = inline_inputs(value)
+    if target_facts is None:
+        target_facts = inline.get('target_facts')
+    if retained_allocations is None:
+        retained_allocations = inline.get('retained_allocations')
     inputs = (
         value
         if target_facts is None
