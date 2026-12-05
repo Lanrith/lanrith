@@ -242,6 +242,16 @@ for path in (root / '.github/workflows').glob('*.yml'):
             )
             raise AssertionError(message)
         jobs = value['jobs']
+        current = jobs['current-security']
+        if (
+            current['needs'] != 'build'
+            or current['if'] != "needs.build.outputs.security-current == 'true'"
+            or current['name'] != 'Current security feeds'
+            or jobs['build']['outputs'].get('security-current')
+            != '${{ steps.qualification.outputs.security-current }}'
+        ):
+            msg = 'Automatic approval must distinguish current feeds from PR snapshots'
+            raise AssertionError(msg)
         if jobs['preflight']['uses'] != './.github/workflows/check.yml':
             raise AssertionError(path.name)
         if jobs['cache']['needs'] != 'preflight':

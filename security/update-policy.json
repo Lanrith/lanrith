@@ -13,7 +13,8 @@
     ],
     ".github/workflows/package-check.yml": [
       "Unsigned package compilation",
-      "Unsigned filesystem and native qualification"
+      "Unsigned filesystem and native qualification",
+      "Current security feeds"
     ]
   },
   "maximum_validation_age_hours": 12,

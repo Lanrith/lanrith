@@ -16,6 +16,69 @@ REPOSITORY = 'Lanrith/lanrith'
 WORKFLOW = 'Lanrith/lanrith/.github/workflows/build-base.yml'
 
 
+def _github_metadata(*arguments: str) -> bytes:
+    result = subprocess.run(
+        [build_tool('gh'), *arguments], capture_output=True, timeout=120, check=False
+    )
+    require(
+        result.returncode == 0, 'Verified snapshot retrieval or provenance verification failed.'
+    )
+    return result.stdout
+
+
+def snapshot_files(directory: Path, assets: dict[str, int]) -> str:
+    """Download bounded public evidence from the latest immutable platform release."""
+    release = json.loads(_github_metadata('api', 'repos/' + REPOSITORY + '/releases/latest'))
+    tag = release['tag_name']
+    require(
+        re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+', tag)
+        and release.get('immutable') is True
+        and release.get('draft') is False
+        and release.get('prerelease') is False,
+        'Snapshot requires an immutable production release.',
+    )
+    arguments = ['release', 'download', tag, '--repo', REPOSITORY, '--dir', str(directory)]
+    for name, maximum in assets.items():
+        require(re.fullmatch(r'[a-z0-9][a-z0-9.-]+', name), 'Invalid public snapshot asset name.')
+        matches = [asset for asset in release['assets'] if asset['name'] == name]
+        require(
+            len(matches) == 1 and 0 < matches[0]['size'] <= maximum,
+            'Snapshot asset is missing, ambiguous or oversized: ' + name,
+        )
+        arguments += ['--pattern', name]
+    _github_metadata(*arguments)
+    for name, maximum in assets.items():
+        read(directory / name, maximum)
+    return tag
+
+
+def verify_selection(directory: Path, selection: dict) -> None:
+    """Authenticate a snapshot selection against the protected production workflow."""
+    read(directory / 'selection.json.intoto.jsonl', 4 * 1024 * 1024)
+    _github_metadata(
+        'attestation',
+        'verify',
+        str(directory / 'selection.json'),
+        '--bundle',
+        str(directory / 'selection.json.intoto.jsonl'),
+        '--repo',
+        REPOSITORY,
+        '--signer-workflow',
+        WORKFLOW,
+        '--source-digest',
+        selection['source_commit'],
+        '--signer-digest',
+        selection['signer_commit'],
+        '--source-ref',
+        'refs/heads/main',
+        '--deny-self-hosted-runners',
+        '--cert-oidc-issuer',
+        'https://token.actions.githubusercontent.com',
+        '--predicate-type',
+        'https://slsa.dev/provenance/v1',
+    )
+
+
 def lock(path: Path) -> dict:
     """Read the selected platform release and validate each locked identity and digest."""
     value = json.loads(read(path, 65536), object_pairs_hook=unique)

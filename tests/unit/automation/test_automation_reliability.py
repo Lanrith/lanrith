@@ -1,6 +1,7 @@
 """Regression coverage for missed findings, unsafe recovery and partial update bundles."""
 
 import copy
+import hashlib
 import json
 import os
 import tempfile
@@ -235,6 +236,48 @@ class ReconciliationTests(unittest.TestCase):
 
         self.assertEqual(actions, [])
         self.assertIn('failure', blockers[0])
+
+    def test_automatic_snapshot_validation_resumes_once_only_after_feed_recovers(self) -> None:
+        """A feed outage cannot cause a build loop or leave a recovered candidate idle."""
+        self.pr['head']['ref'] = self.policy['proposal_branch']
+        self.pr['user'] = {
+            'login': self.policy['proposer_login'],
+            'type': 'Bot',
+            'id': self.policy['proposer_user_id'],
+        }
+        raw = canonical(
+            {
+                name: {'CVE-EXAMPLE': {'releases': {'trixie': {'status': 'resolved'}}}}
+                for name in ('linux', 'openssl', 'glibc', 'systemd')
+            }
+        )
+        candidate = {
+            'kind': 'validation',
+            'pr': 97,
+            'head': 'a' * 40,
+            'run': 123,
+            'subject': self.subject,
+        }
+        error = MaintenanceError('A mandatory validation job did not pass: Current security feeds')
+        with (
+            patch.object(reconcile.common, 'fetch', return_value=b'{}') as feed,
+            patch.object(
+                reconcile, '_stale_validation_actions', return_value=[candidate]
+            ) as previous,
+        ):
+            self.assertEqual(self.decide(error=error)[0], [])
+            previous.assert_not_called()
+            feed.return_value = raw
+            actions, _ = self.decide(error=error)
+            self.assertEqual(actions[0]['kind'], 'feed-validation')
+            self.assertEqual(actions[0]['feed_sha256'], hashlib.sha256(raw).hexdigest())
+            self.assertEqual(
+                set(previous.call_args.args[1]['required_workflows']),
+                {'.github/workflows/package-check.yml'},
+            )
+            previous.reset_mock()
+            self.assertEqual(self.decide({self.subject: ['feed-validation']}, error=error)[0], [])
+            previous.assert_not_called()
 
     def test_only_bot_branches_can_be_refreshed(self) -> None:
         """Only bot branches can be refreshed."""

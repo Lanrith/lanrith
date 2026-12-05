@@ -241,6 +241,17 @@ class WorkflowAssessmentPreflightTests(unittest.TestCase):
                     0,
                 )
 
+    def test_current_security_job_cannot_accept_a_snapshot(self) -> None:
+        """A successful unsigned PR build must not silently satisfy automatic approval."""
+        result = self.changed_workflow(
+            '.github/workflows/package-check.yml',
+            lambda source: source.replace(
+                "needs.build.outputs.security-current == 'true'", 'always()'
+            ),
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('distinguish current feeds', result.stderr)
+
     def test_disk_preparation_cannot_be_skipped_even_with_matching_workflow_hash(self) -> None:
         """Disk preparation cannot be skipped even with matching workflow hash."""
         for name in ('.github/workflows/build-base.yml', '.github/workflows/package-check.yml'):

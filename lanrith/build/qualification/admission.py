@@ -45,6 +45,10 @@ def assess(directory: Path, selection: dict, now: dt.datetime | None = None) -> 
         'Platform is a qualification build, not a supported production release.',
     )
     require(
+        value.get('debian_feed', {}).get('mode', 'current') == 'current',
+        'PR advisory snapshots cannot authorize a production release.',
+    )
+    require(
         value.get('slsa_build_level') == REQUIRED_SLSA_BUILD_LEVEL
         and value.get('slsa_spec') == '1.2'
         and value.get('qualification', {}).get('result') == 'pass',

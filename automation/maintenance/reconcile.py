@@ -29,6 +29,7 @@ from automation.review.controller import (
     manual_validation_policy,
     validation_runs,
 )
+from lanrith.build.packages import debian_feed
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -128,12 +129,17 @@ def _branch_refresh(pr: dict, kind: str | None, budget: _RetryBudget) -> tuple:
 
 
 def _validation_recovery(
-    pr: dict, policy: dict, budget: _RetryBudget, clock: dt.datetime
+    pr: dict, policy: dict, budget: _RetryBudget, clock: dt.datetime, *, automatic: bool = False
 ) -> tuple | None:
     repo, number = policy['repository'], pr['number']
     actions, blockers = [], []
     try:
-        validation_runs(repo, pr, manual_validation_policy(repo, number, policy), manual=True)
+        validation_runs(
+            repo,
+            pr,
+            policy if automatic else manual_validation_policy(repo, number, policy),
+            manual=not automatic,
+        )
     except ValidationPendingError as waiting:
         if pr.get('updated_at') and clock - timestamp(pr['updated_at']) > dt.timedelta(hours=24):
             return [], [
@@ -145,12 +151,46 @@ def _validation_recovery(
         return [], []
     except MaintenanceError as failure:
         blockers.append('#' + str(number) + ': ' + str(failure))
+        stale = str(failure).startswith('Validation is stale')
+        if (
+            automatic
+            and repo == 'Lanrith/lanrith'
+            and (
+                stale
+                or str(failure) == 'A mandatory validation job did not pass: Current security feeds'
+            )
+        ):
+            actions.extend(_feed_validation_recovery(pr, policy, budget, stale=stale))
         # A previous successful run can expire before review. Refresh it once per
         # subject; failed/cancelled runs always require a real fix instead.
-        if str(failure).startswith('Validation is stale') and 'validation' not in budget.used:
+        elif stale and 'validation' not in budget.used:
             actions.extend(_stale_validation_actions(pr, policy, budget.subject))
         return actions, blockers
     return None
+
+
+def _feed_validation_recovery(
+    pr: dict, policy: dict, budget: _RetryBudget, *, stale: bool
+) -> list[dict]:
+    if policy['repository'] != 'Lanrith/lanrith' or 'feed-validation' in budget.used:
+        return []
+    try:
+        raw = common.fetch(debian_feed.URL, maximum=debian_feed.MAX_JSON)
+        debian_feed.coverage(raw)
+    except (ValueError, OSError, TypeError):
+        return []
+    selected = dict(
+        policy,
+        required_workflows={
+            path: jobs
+            for path, jobs in policy['required_workflows'].items()
+            if stale or path.endswith('/package-check.yml')
+        },
+    )
+    actions = _stale_validation_actions(pr, selected, budget.subject)
+    for action in actions:
+        action.update(kind='feed-validation', feed_sha256=common.digest(raw), feed_checked_at=now())
+    return actions
 
 
 def _review_recovery(
@@ -340,7 +380,7 @@ def decision(
             + str(number)
             + ': PR base metadata is stale; current-main validation is not established.'
         ]
-    validation = _validation_recovery(pr, policy, budget, clock)
+    validation = _validation_recovery(pr, policy, budget, clock, automatic=automatic)
     if validation is not None:
         return validation
     latest = _latest_admission_check(pr, policy)
@@ -410,7 +450,9 @@ def _dispatch_recovery(repo: str, main: str, action: dict) -> None:
     if action['kind'] in ('refresh', 'merge'):
         # This API operation uses the updater App, so subsequent PR CI runs.
         _update_branch(repo, action)
-    elif action['kind'] == 'validation':
+    elif action['kind'] in ('validation', 'feed-validation'):
+        if action['kind'] == 'feed-validation':
+            debian_feed.coverage(common.fetch(debian_feed.URL, maximum=debian_feed.MAX_JSON))
         api('repos/' + repo + '/actions/runs/' + str(action['run']) + '/rerun', method='POST')
     else:
         workflow = {
