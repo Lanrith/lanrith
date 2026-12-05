@@ -422,7 +422,7 @@ pin requires a new image.
 
 The directory server normally sees a router address on its outgoing network.
 If the server only admits the managed RADIUS address, set `source_service: radius`
-on the directory used by RADIUS admission. The policy reader and the optional TLS
+on the directory used by RADIUS admission. The policy reader, the VLAN lookup and the optional TLS
 probe then use the managed IPv4 or ULA source for connections to that directory's
 pinned addresses and TCP port. The server needs a return route to the service range.
 
@@ -1008,14 +1008,54 @@ both fields selects Basic authentication; `authentication: basic` can make that
 choice explicit. A partial pair or credentials combined with `none` is rejected,
 so a missing password cannot silently turn authentication off.
 
-RADIUS MAC admission uses a UDP proxy. Set each NAS client and proxy to
+### Assign VLANs from Authentik
+
+Each configured switch or access point authenticates its RADIUS requests with
+its own shared secret. For direct Authentik placement, select the directory,
+the default network for an unregistered MAC, and the exact group names that
+assign registered devices to tagged networks in the same `config.yaml`.
+
+```yaml
+identity:
+  radius:
+    # Under the existing RADIUS listener and clients declaration
+    admission:
+      directory: devices
+      network: untrusted
+      vlan_groups:
+        vlan-untrusted: untrusted
+        "Workshop devices": workshop
+```
+
+The router binds over verified TLS using the directory's lookup account. Give
+that account full search permission on the Authentik LDAP provider so it can
+see enrolled devices. Device service accounts use their MAC address as their
+username. The router reads the account's active state and group memberships.
+[Authentik LDAP users and groups](https://docs.goauthentik.io/add-secure-apps/providers/ldap/)
+
+| Directory result | RADIUS decision |
+| --- | --- |
+| Search succeeded and found no account | Assign `admission.network`. |
+| One active account matches one configured group | Assign the network named beside that exact group. Other memberships can still grant firewall permissions. |
+| Account is inactive, has no matching group, or matches several | Reject the request. |
+| Lookup fails | Reject the request. A configured wired fallback can reuse a confirmed default VLAN for the same MAC, switch and port for up to five minutes. |
+
+Group names are case-sensitive and can contain spaces. A prefix such as
+`vlan-` has no special meaning. Add a mapping when a new Authentik group
+should assign a VLAN. This mode uses the directory bind credential and the
+NAS credentials.
+
+### Delegate admission to an upstream RADIUS provider
+
+For a UDP proxy, set each NAS client and proxy to
 `transport: udp`, or omit the field for its default. Give each endpoint its
 shared-secret reference. These credentials authenticate the endpoints. The
 backend supports proxy authentication over UDP only. With
 `admission: {network: devices}`, the router accepts the upstream decision for
 the declared VLAN.
 
-For directory admission, select `directory`, `group_dn` and `network`.
+To pin a directory decision from the upstream provider, select `directory`,
+`group_dn` and `network`.
 The directory policy reader uses its own bind credential. FreeRADIUS uses the
 provider's authenticated reply. Set `admission.provider_policy` to the logical
 provider name (`provider`), the SHA-256 of the active provider policy

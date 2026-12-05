@@ -19,6 +19,8 @@ def clients_configuration(policy: dict, secrets: dict[str, str]) -> str:
 
 def proxy_configuration(policy: dict, secrets: dict[str, str]) -> str:
     """Render the upstream RADIUS pool and its realm configuration."""
+    if 'proxy' not in policy:
+        return 'proxy server {\n    default_fallback = no\n}\n'
     proxy = policy['proxy']
     address_field = 'ipv6addr' if ':' in proxy['address'] else 'ipaddr'
     lines = [

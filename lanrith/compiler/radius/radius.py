@@ -8,6 +8,7 @@ from lanrith.compiler import intent
 from lanrith.compiler.credentials import bindings
 from lanrith.compiler.directory import directory_config
 from lanrith.compiler.network import selectors, service_plane
+from lanrith.compiler.radius import placement
 from lanrith.compiler.routing import routing
 from lanrith.compiler.validation import enabled, integer, text
 from lanrith.contracts.release.release import canonical, require
@@ -112,11 +113,69 @@ def _validate_proxy(radius: dict, attachments: list) -> None:
         )
 
 
-def validate(value: dict) -> None:
-    """Validate NAS clients, the upstream proxy and its admission policy."""
-    identity = value.get('identity', {})
+def _validate_admission(value: dict, radius: dict) -> None:
+    identity = value['identity']
     directories = identity.get('directories', {})
     policy = identity.get('policy', {})
+    admission = radius.get('admission')
+    intent.fields(
+        admission,
+        {'directory', 'group_dn', 'network', 'provider_policy', 'vlan_groups'},
+        {'network'},
+    )
+    admitted = selectors.selected_network(value, admission['network'])
+    if 'vlan_groups' in admission:
+        require(
+            'directory' in admission
+            and not ({'group_dn', 'provider_policy'} & admission.keys())
+            and 'proxy' not in radius,
+            'Local VLAN group placement selects a directory and cannot use a proxy policy.',
+        )
+        directory_config.require_enabled(directories, admission['directory'])
+        require(
+            'mapping' not in directories[admission['directory']],
+            'VLAN group placement uses the Authentik LDAP schema.',
+        )
+        placement.tagged_vlan(value, admission['network'])
+        placement.groups(value, admission)
+        if not enabled(policy):
+            return
+    else:
+        require('proxy' in radius, 'The RADIUS MAC proxy backend requires an upstream proxy.')
+        require(
+            ('directory' in admission) == ('group_dn' in admission),
+            'Directory admission requires both a directory and group DN.',
+        )
+        require(
+            1 <= admitted.get('vlan', 0) <= MAX_VLAN_ID,
+            'RADIUS admission requires a tagged network.',
+        )
+        if 'directory' not in admission:
+            require(
+                'provider_policy' not in admission,
+                'A provider policy export requires directory admission.',
+            )
+            return
+        directory_config.require_enabled(directories, admission['directory'])
+        text(admission['group_dn'])
+        validate_admission_binding(radius, directories[admission['directory']], admitted['vlan'])
+
+    require(
+        enabled(policy)
+        and policy['directory'] == admission['directory']
+        and admission['network'] in policy.get('networks', []),
+        'RADIUS directory admission requires its selected identity policy.',
+    )
+    require(
+        'dhcp4' in admitted
+        and any(isinstance(ip.ip_interface(a), ip.IPv4Interface) for a in admitted['addresses']),
+        'RADIUS directory admission requires a DHCPv4 network.',
+    )
+
+
+def validate(value: dict) -> None:
+    """Validate NAS clients and their selected directory or upstream admission policy."""
+    identity = value.get('identity', {})
     radius = identity.get('radius', {})
     intent.fields(radius, {'enabled', 'network', 'clients', 'admission', 'proxy', 'fallback'})
     attachments = []
@@ -126,61 +185,23 @@ def validate(value: dict) -> None:
         attachments += [ip.ip_network(a) for a in radius_network.get('additional_subnets', [])]
         attachments += [ip.ip_network(a) for a in radius_network.get('routed_prefixes', [])]
         attachments += [ip.ip_network(a) for a in routing.routed_sources(value, radius['network'])]
-        admission = radius.get('admission')
-        intent.fields(
-            admission, {'directory', 'group_dn', 'network', 'provider_policy'}, {'network'}
-        )
-        admitted = selectors.selected_network(value, admission['network'])
-        require(
-            ('directory' in admission) == ('group_dn' in admission),
-            'Directory admission requires both a directory and group DN.',
-        )
-        require(
-            'provider_policy' not in admission or 'directory' in admission,
-            'A provider policy export requires directory admission.',
-        )
-        if 'directory' in admission:
-            directory_config.require_enabled(directories, admission['directory'])
-            text(admission['group_dn'])
-            require(
-                enabled(policy)
-                and policy['directory'] == admission['directory']
-                and admission['network'] in policy.get('networks', []),
-                'RADIUS directory admission requires its selected identity policy.',
-            )
-            require(
-                'dhcp4' in admitted
-                and any(
-                    isinstance(ip.ip_interface(a), ip.IPv4Interface) for a in admitted['addresses']
-                ),
-                'RADIUS directory admission requires a DHCPv4 network.',
-            )
-        require(
-            1 <= admitted.get('vlan', 0) <= MAX_VLAN_ID,
-            'RADIUS admission requires a tagged network.',
-        )
-        require('proxy' in radius, 'The RADIUS MAC proxy backend requires an upstream proxy.')
+        _validate_admission(value, radius)
 
     clients = _validate_clients(radius, attachments)
     if 'proxy' in radius:
         _validate_proxy(radius, attachments)
-    if enabled(radius) and 'directory' in admission:
-        validate_admission_binding(radius, directories[admission['directory']], admitted['vlan'])
     fallback = radius.get('fallback', {})
     intent.fields(
         fallback, {'enabled', 'clients', 'provider_response_seconds', 'nas_retry_seconds'}
     )
     if enabled(fallback) and enabled(radius):
-        response = fallback.get('provider_response_seconds')
-        retry = fallback.get('nas_retry_seconds')
-        require(
-            type(response) is int
-            and 1 <= response <= MAX_RESPONSE_WINDOW_SECONDS
-            and type(retry) is int
-            and response + 3 <= retry <= MAX_RETRY_WINDOW_SECONDS,
-            'RADIUS fallback requires a qualified provider response bound and compatible NAS '
-            'retry interval.',
-        )
+        if 'vlan_groups' in radius['admission']:
+            require(
+                not ({'provider_response_seconds', 'nas_retry_seconds'} & fallback.keys()),
+                'Proxy fallback timing cannot be used with a local directory lookup.',
+            )
+        else:
+            _validate_fallback_timing(fallback)
         for key in intent.sequence(fallback.get('clients'), 64, 1):
             require(
                 key in clients
@@ -191,6 +212,19 @@ def validate(value: dict) -> None:
             )
 
 
+def _validate_fallback_timing(fallback: dict) -> None:
+    response = fallback.get('provider_response_seconds')
+    retry = fallback.get('nas_retry_seconds')
+    require(
+        type(response) is int
+        and 1 <= response <= MAX_RESPONSE_WINDOW_SECONDS
+        and type(retry) is int
+        and response + 3 <= retry <= MAX_RETRY_WINDOW_SECONDS,
+        'RADIUS fallback requires a qualified provider response bound and compatible NAS '
+        'retry interval.',
+    )
+
+
 def active(value: dict) -> bool:
     """Check whether the owner enabled RADIUS."""
     return value.get('identity', {}).get('radius', {}).get('enabled', False)
@@ -198,17 +232,17 @@ def active(value: dict) -> bool:
 
 def directory_admission(value: dict) -> bool:
     """Check whether RADIUS admission depends on a directory."""
-    return active(value) and 'directory' in value['identity']['radius']['admission']
+    return (
+        active(value)
+        and 'directory' in value['identity']['radius']['admission']
+        and value['identity'].get('policy', {}).get('enabled', False)
+    )
 
 
 def manifest(value: dict) -> dict:
     """Describe the RADIUS listeners, clients and admission policy."""
     radius = value['identity']['radius']
     listeners = intent.service_addresses(value, 'radius')
-    proxy = ip.ip_address(radius['proxy']['address'])
-    source = next(
-        address for address in listeners if ip.ip_address(address).version == proxy.version
-    )
     clients = []
     for name, client in sorted(radius['clients'].items()):
         item = {
@@ -221,28 +255,30 @@ def manifest(value: dict) -> dict:
             item['port'] = client['port']
         clients.append(item)
     fallback = radius.get('fallback', {})
-    return {
+    policy = {
         'schema_version': 1,
         'listeners': listeners,
         'authentication_port': 1812,
         'accounting_port': 1813,
         'admission_vlan': value['networks'][radius['admission']['network']]['vlan'],
         'clients': clients,
-        'proxy': {
-            'address': str(proxy),
-            'port': 1812,
-            'source': source,
-            'credential_name': radius['proxy']['credential'],
-            **(
-                {'response_window': fallback['provider_response_seconds'] + 1}
-                if fallback.get('enabled', False)
-                else {}
-            ),
-        },
         'fallback_clients': sorted(fallback.get('clients', []))
         if fallback.get('enabled', False)
         else [],
     }
+
+    if 'proxy' in radius:
+        proxy = ip.ip_address(radius['proxy']['address'])
+        source = next(a for a in listeners if ip.ip_address(a).version == proxy.version)
+        policy['proxy'] = {
+            'address': str(proxy),
+            'port': 1812,
+            'source': source,
+            'credential_name': radius['proxy']['credential'],
+        }
+        if fallback.get('enabled'):
+            policy['proxy']['response_window'] = fallback['provider_response_seconds'] + 1
+    return policy
 
 
 def _static_proxy() -> str:
@@ -356,7 +392,6 @@ def _mab_validation(indent: str = '        ') -> str:
 
 
 def _site(policy: dict, binding: str | None) -> str:
-    vlan = policy['admission_vlan']
     text = [f'# Verified provider admission binding SHA-256 {binding}'] if binding else []
     text.append('server default {')
     for address in policy['listeners']:
@@ -415,13 +450,22 @@ def _site(policy: dict, binding: str | None) -> str:
                 '                }',
                 '            }',
             ]
-        text += [
-            '            update control {',
-            '                Proxy-To-Realm := "lanrith"',
-            '            }',
-            '        }',
-        ]
-    text += ['        else {', '            reject', '        }', '    }']
+        if 'proxy' in policy:
+            text += [
+                '            update control {',
+                '                Proxy-To-Realm := "lanrith"',
+                '            }',
+            ]
+        text.append('        }')
+    text += ['        else {', '            reject', '        }']
+    if 'proxy' not in policy:
+        return '\n'.join([*text, *placement.authorize(policy)]) + '\n'
+    return '\n'.join([*text, *_proxy_site(policy)]) + '\n'
+
+
+def _proxy_site(policy: dict) -> list[str]:
+    vlan = policy['admission_vlan']
+    text = ['    }']
     # In 3.2.7 zero TTL deletes a hit but creates on a miss unless read-only.
     forget = [
         '            if (&control:Tmp-Integer-0) {',
@@ -493,7 +537,7 @@ def _site(policy: dict, binding: str | None) -> str:
             '        }',
         ]
     text += ['    }', '}']
-    return '\n'.join(text) + '\n'
+    return text
 
 
 def _cache(vlan: int) -> str:
@@ -517,7 +561,7 @@ def render(value: dict) -> dict:
     binding = admission.get('provider_policy', {}).get('binding_sha256')
     allows = sorted(
         {client['address'] for client in policy['clients']}
-        | {str(ip.ip_network(policy['proxy']['address']))}
+        | ({str(ip.ip_network(policy['proxy']['address']))} if 'proxy' in policy else set())
     )
     unit = (
         '[Unit]\nDescription=Bounded network admission and accounting\n'
@@ -537,6 +581,7 @@ def render(value: dict) -> dict:
         'Restart=on-failure\nRestartSec=2s\n'
     )
     return {
+        **(placement.render(value, admission) if 'vlan_groups' in admission else {}),
         'usr/share/lanrith/radius.json': canonical(policy).decode(),
         'etc/freeradius/3.0/clients.conf': (
             '# Private RADIUS client definitions are installed during image assembly.\n'

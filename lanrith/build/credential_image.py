@@ -316,10 +316,9 @@ def _install_native_configs(
 
     if radius.active(value):
         policy = radius.manifest(value)
-        names = {
-            policy['proxy']['credential_name'],
-            *(c['credential_name'] for c in policy['clients']),
-        }
+        names = {c['credential_name'] for c in policy['clients']}
+        if 'proxy' in policy:
+            names.add(policy['proxy']['credential_name'])
         selected = {name: secrets[name].decode('ascii') for name in names}
         configs['etc/freeradius/3.0/proxy.conf'] = radius_native.clients_configuration(
             policy, selected

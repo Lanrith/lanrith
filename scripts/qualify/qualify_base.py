@@ -122,10 +122,15 @@ DIRECTORY_CHECKS = {
     'private-fresh-observation',
     'installed-trust-overlap-and-rotation',
     'disabled-components-remove-paths',
+    'radius-exact-group-vlans-and-wired-fallback',
 }
 DIRECTORY_IMPLEMENTATION = {
     'lanrith/compiler/directory/directory_config.py',
     'lanrith/runtime/directory/directory_runtime.py',
+    'lanrith/runtime/directory/placement.py',
+    'tests/native/radius/placement_native.py',
+    'tests/native/radius/freeradius_native.py',
+    'tests/native/policy/policy_service_graph_native.py',
     'lanrith/runtime/metrics/query.py',
     'lanrith/compiler/firewall/firewall.py',
     'lanrith/compiler/firewall/sets.py',
@@ -142,6 +147,7 @@ DIRECTORY_IMPLEMENTATION = {
     'lanrith/compiler/dns/resolver.py',
     'lanrith/compiler/dns/authoritative.py',
     'lanrith/compiler/radius/radius.py',
+    'lanrith/compiler/radius/placement.py',
     'lanrith/compiler/policy/policy_agent.py',
     'lanrith/compiler/discovery/discovery.py',
     'lanrith/compiler/credentials/bindings.py',

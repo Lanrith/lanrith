@@ -55,10 +55,15 @@ CHECKS = {
     'private-fresh-observation',
     'installed-trust-overlap-and-rotation',
     'disabled-components-remove-paths',
+    'radius-exact-group-vlans-and-wired-fallback',
 }
 IMPLEMENTATION = (
     'lanrith/compiler/directory/directory_config.py',
     'lanrith/runtime/directory/directory_runtime.py',
+    'lanrith/runtime/directory/placement.py',
+    'tests/native/radius/placement_native.py',
+    'tests/native/radius/freeradius_native.py',
+    'tests/native/policy/policy_service_graph_native.py',
     'lanrith/compiler/firewall/firewall.py',
     'lanrith/compiler/firewall/sets.py',
     'lanrith/contracts/release/release.py',
@@ -75,6 +80,7 @@ IMPLEMENTATION = (
     'lanrith/compiler/dns/resolver.py',
     'lanrith/compiler/dns/authoritative.py',
     'lanrith/compiler/radius/radius.py',
+    'lanrith/compiler/radius/placement.py',
     'lanrith/compiler/policy/policy_agent.py',
     'lanrith/compiler/discovery/discovery.py',
     'lanrith/compiler/credentials/bindings.py',
@@ -639,14 +645,28 @@ def _write_directory_result(result: Path) -> None:
     sys.stdout.write(json.dumps(output, sort_keys=True) + '\n')
 
 
-def qualify(result: Path) -> None:
-    """Exercise the directory reader against isolated peers and save its qualification results."""
+def _qualify_placement() -> dict:
+    """Verify the release VLAN lookup before creating the directory peer topology."""
     check_fixture(
         os.geteuid() == 0
         and {i['ifname'] for i in json.loads(run('ip', '-j', 'link').stdout)} == {'lo'},
         'Refusing an existing network topology.',
     )
     environment = {**os.environ, 'PYTHONPATH': str(Path(__file__).resolve().parents[3])}
+    run(
+        'unshare',
+        '--net',
+        sys.executable,
+        '-m',
+        'tests.native.radius.placement_native',
+        env=environment,
+    )
+    return environment
+
+
+def qualify(result: Path) -> None:
+    """Exercise the directory reader against isolated peers and save its qualification results."""
+    environment = _qualify_placement()
     with tempfile.TemporaryDirectory(prefix='directory-native.') as temporary:
         root = Path(temporary)
         root.chmod(0o755)

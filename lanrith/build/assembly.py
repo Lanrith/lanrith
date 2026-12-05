@@ -959,6 +959,8 @@ def _install_runtime_commands(overlay: Path, value: dict) -> None:
                 library / 'directory-health', 'directory.directory_runtime', isolated=True
             )
 
+    if (overlay / 'usr/share/lanrith/radius-placement.json').is_file():
+        _write_runtime_command(library / 'radius-placement', 'directory.placement', isolated=True)
     if policy_enabled:
         _write_runtime_command(library / 'policy-runtime', 'policy.policy_runtime', isolated=False)
     if (overlay / 'usr/lib/systemd/system/lanrith-log-health.service').is_file():

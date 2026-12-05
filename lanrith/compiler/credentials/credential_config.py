@@ -4,6 +4,7 @@ from pathlib import PurePosixPath
 
 from lanrith.compiler.credentials import bindings
 from lanrith.compiler.credentials.units import image_gate
+from lanrith.compiler.directory import directory_config
 from lanrith.compiler.dns import authoritative
 from lanrith.contracts.credentials.credential_values import (
     FORMAT_UNITS,
@@ -48,14 +49,14 @@ def catalog(value: dict) -> dict:
         add(reference, 'bgp-token')
 
     identity = value.get('identity', {})
-    policy = identity.get('policy', {})
-    if policy.get('enabled', False):
-        directory = identity['directories'][policy['directory']]
-        add(directory['credential'], 'directory-password')
     radius = identity.get('radius', {})
+    if directory := directory_config.selected(value):
+        add(directory['credential'], 'directory-password')
     if radius.get('enabled', False):
-        for consumer in [*radius['clients'].values(), radius['proxy']]:
+        for consumer in radius['clients'].values():
             add(consumer['credential'], 'radius-secret')
+        if 'proxy' in radius:
+            add(radius['proxy']['credential'], 'radius-secret')
     logs = value.get('observability', {}).get('logs', {})
     if logs.get('enabled', False) and 'credential' in logs:
         add(logs['credential'], 'log-password')

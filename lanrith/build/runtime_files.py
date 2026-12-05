@@ -29,6 +29,7 @@ STEADY_MODULES = (
     'contracts/metrics/ports.py',
     'runtime/dhcp/kea_observer.py',
     'runtime/directory/directory_runtime.py',
+    'runtime/directory/placement.py',
     'runtime/observations/dns_metadata.py',
     'runtime/observations/dns_observations_runtime.py',
     'runtime/observations/firewall_metadata.py',
@@ -120,6 +121,10 @@ OPTIONAL_MODULES = {
         'runtime/metrics/router_metrics_runtime.py',
         'runtime/metrics/query.py',
         'runtime/metrics/readers.py',
+    ),
+    'usr/share/lanrith/radius-placement.json': (
+        'runtime/directory/placement.py',
+        'runtime/metrics/query.py',
     ),
     'usr/share/lanrith/directory-health.json': (
         'runtime/directory/directory_runtime.py',

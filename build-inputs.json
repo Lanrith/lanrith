@@ -44,7 +44,7 @@
     "builders/chrony-exporter/source.json": "16cccca85290772d0120fb56f20f0943d07ad29ac94ef950f63481cce7c39cc1",
     "builders/configure-apt-snapshots.sh": "651d153c8fd55ef69021499c714082ccd974b001672758a8b8b715ff9d72efce",
     "builders/install-apt-security.sh": "5cb8a3f3bfde639d1fc0f6dd2713b77508c1cd634164d590ff2d5b8993c76b4e",
-    "builders/mkosi/Containerfile": "491a77e15ce6c2c59550a7bdd21ed60a0aca5fefaebb634eac55673d9b80277c",
+    "builders/mkosi/Containerfile": "8d4a4c5f92e09538b3b2c6c031e17a743bf8917372419277377d5f3f0e1a392b",
     "builders/mkosi/age-adapter/go.mod": "bac15d3531d046f208a94a717a941759ee6dbe8a4a672ba10f1c1c11c6fe6bc2",
     "builders/mkosi/age-adapter/go.sum": "f5d56409700b12cc6f78dc9e552cf2813e5b8781216b28b25beeb959e72c8669",
     "builders/mkosi/age-adapter/main.go": "05886bce1ed47b254a82499a99eec856408ecf3d4d9391b992d3a23900c33a4a",
