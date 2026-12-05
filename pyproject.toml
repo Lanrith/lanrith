@@ -52,6 +52,12 @@ ignore = [
 # The forked provisioning child reports a fixed failure and exits before returning to its parent.
 "lanrith/runtime/factory/factory_console.py" = ["BLE001"]
 
+# Factory dialogs use fixed executables and anonymous files for secret fields. The
+# gauge shell redirects a private pipe and forwards positional arguments. The age reader
+# invokes the fixed image decryptor and supplies its password on stdin.
+"lanrith/runtime/factory/wizard.py" = ["S603"]
+"lanrith/runtime/factory/payload.py" = ["S603"]
+
 # OpenSSL receives fixed pkey/x509 flags and validated absolute key or certificate paths.
 "lanrith/build/boot/boot_policy.py" = ["S603"]
 "tests/unit/**/test_*.py" = ["PT009", "PT027"]  # unittest assertion methods

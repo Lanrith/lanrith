@@ -221,11 +221,10 @@ class ConsoleTests(unittest.TestCase):
         guest.console = SimpleNamespace(
             condition=threading.Condition(),
             closed=False,
-            data=key
-            + b'\r\nGuest startup status\r\nEnter the recorded offline recovery key: remaining',
+            data=key + b'\r\nGuest startup status\r\nI saved the keyremaining',
         )
         guest.verify_disposable_copy(timeout=1)
-        guest.serial.sendall.assert_called_once_with(key + b'\r')
+        guest.serial.sendall.assert_called_once_with(b'\r')
 
         self.assertEqual(guest.buffer, b'remaining')
         self.assertFalse(hasattr(guest, 'recovery_key'))

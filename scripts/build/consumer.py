@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Trusted reusable-workflow implementation for a private owner repository."""
+"""Admit and assemble owner releases in the trusted reusable workflow."""
 
 from __future__ import annotations
 
 import argparse
+import base64
 import datetime as dt
 import hashlib
 import json
@@ -11,13 +12,13 @@ import os
 import re
 import subprocess
 import sys
-import tarfile
 import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from lanrith.build import build_inputs, credential_image, extensions, owner_inputs
+from lanrith.build.media import distribution
 from lanrith.build.qualification import admission
 from lanrith.build.release import archive as handoff
 from lanrith.build.release import trust
@@ -130,8 +131,8 @@ def protections(repository: str) -> dict:
 
     description = api('')
     require(
-        description['private'],
-        'The standard signing workflow requires a private configuration repository.',
+        isinstance(description.get('private'), bool),
+        'Owner repository visibility could not be established.',
     )
     require(
         description['default_branch'] == 'main', 'The template requires main as its release branch.'
@@ -141,7 +142,7 @@ def protections(repository: str) -> dict:
         # Free. This mode does not claim environment or branch enforcement.
         return {
             'repository': repository,
-            'private': True,
+            'private': description['private'],
             'signing_profile': profile,
             'protected_signing': False,
             'credential_scope': 'repository',
@@ -172,7 +173,7 @@ def protections(repository: str) -> dict:
         )
     return {
         'repository': repository,
-        'private': True,
+        'private': description['private'],
         'signing_profile': profile,
         'protected_signing': True,
         'credential_scope': 'environment',
@@ -320,7 +321,19 @@ def _stage_signing_material(private: Path, owner: Path, actual: dict) -> dict:
 
 
 def _stage_credentials(value: dict, owner: Path, private: Path) -> str:
-    credentials = credential_image.resolve(value, integration_pins(owner, value))
+    pins = integration_pins(owner, value)
+    supplied = os.environ.pop('LANRITH_SERVICE_CREDENTIALS', '')
+    if supplied:
+        source = private / 'supplied.json'
+        source.write_text(supplied)
+        source.chmod(0o600)
+        credentials = credential_image.load(source, value, pins)
+        source.unlink()
+    else:
+        # Hosted owner configuration is declarative. Never follow its file
+        # references into runner files, including signing material in tmpfs.
+        credentials = credential_image.validate(value, pins, {})
+
     credential_digest = credential_image.digest(credentials)
     if credentials:
         with (private / 'credentials.json').open('xb') as stream:
@@ -343,9 +356,22 @@ def _serial_digest(value: dict, private: Path) -> str | None:
     return serial_digest
 
 
-def assemble(
-    owner: Path, bundle: Path, request: str | Path, output: Path, *, archive_images: bool = True
-) -> None:
+def stage_release_password(private: Path, receipt: dict) -> str | None:
+    """Require encryption for public owner products before materializing signing keys."""
+    password = os.environ.pop('LANRITH_RELEASE_PASSPHRASE', '') or None
+    release.require(
+        receipt.get('private_repository') is True or password is not None,
+        'A public owner release requires LANRITH_RELEASE_PASSPHRASE.',
+    )
+    if password is not None:
+        password = distribution.passphrase(password)
+        protected = private / 'release.passphrase'
+        protected.write_text(password)
+        protected.chmod(0o600)
+    return password
+
+
+def assemble(owner: Path, bundle: Path, request: str | Path, output: Path) -> None:
     """Assemble the requested consumer images and collect their release artifacts."""
     receipt = _admission_receipt(owner, bundle, request)
     actual = receipt['request']
@@ -373,6 +399,7 @@ def assemble(
         assembly_root = Path(assembly_directory)
         assembly_root.chmod(0o700)
         private.chmod(0o700)
+        password = stage_release_password(private, receipt)
         boot_options = _stage_signing_material(private, owner, actual)
         value = config.load(owner / 'config.yaml')
         credential_digest = _stage_credentials(value, owner, private)
@@ -419,6 +446,7 @@ def assemble(
             'python3',
             '-B',
             'scripts/build/assemble_offline.py',
+            '--split-downloads',
             '--owner',
             '/owner',
             '--platform',
@@ -507,19 +535,15 @@ def assemble(
             == {item['role']: item for item in verified['artifacts']},
             'Signed factory and update payloads differ.',
         )
-        output.mkdir(mode=0o700)
-        if archive_images:
-            with tarfile.open(
-                output / 'update.tar.gz', 'w:gz', format=tarfile.PAX_FORMAT
-            ) as archive:
-                for path in sorted(payload.iterdir()):
-                    archive.add(path, arcname=path.name)
-            with tarfile.open(
-                output / 'factory.tar.gz', 'w:gz', format=tarfile.PAX_FORMAT
-            ) as archive:
-                for path in sorted(factory.iterdir()):
-                    archive.add(path, arcname=path.name)
-        (output / 'deployment.json').write_bytes(
+        distribution.export_verified(
+            assembly_root / 'products',
+            output,
+            private / 'boot.crt',
+            verified_factory,
+            protected=password is not None,
+        )
+        metadata = assembly_root / 'deployment.json'
+        metadata.write_bytes(
             release.canonical(
                 {
                     **actual,
@@ -530,13 +554,19 @@ def assemble(
                     'deployment_sequence': sequence,
                     'release': verified,
                     'factory': verified_factory,
+                    'factory_signature': base64.b64encode(
+                        (factory / 'release.json.sig').read_bytes()
+                    ).decode(),
                 }
             )
+        )
+        distribution.protect(
+            metadata, output / ('deployment.json.age' if password else 'deployment.json'), password
         )
 
 
 def main() -> None:
-    """Run the consumer workflow step for the selected private repository."""
+    """Run the requested owner release workflow step."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         'command', choices=('check-setup', 'preflight', 'qualify-signing', 'assemble')
@@ -544,6 +574,7 @@ def main() -> None:
     parser.add_argument('--owner', required=True, type=Path)
     parser.add_argument('--bundle', type=Path)
     parser.add_argument('--request', type=Path)
+    parser.add_argument('--request-sha256', help='Digest from the independent preflight job')
     parser.add_argument('--output', type=Path)
     args = parser.parse_args()
     if args.command == 'check-setup':
@@ -553,17 +584,27 @@ def main() -> None:
         if args.command == 'preflight':
             args.request.write_bytes(release.canonical(value))
         else:
-            release.require(
-                json.loads(release.read(args.request, 65536)) == value,
-                'Signing request changed after qualification.',
-            )
-            protections(os.environ['GITHUB_REPOSITORY'])
+            if args.request_sha256 is None:
+                release.require(
+                    json.loads(release.read(args.request, 65536)) == value,
+                    'Signing request changed after qualification.',
+                )
+            else:
+                data = release.canonical(value)
+                release.require(
+                    hashlib.sha256(data).hexdigest() == args.request_sha256,
+                    'Signing request differs from the preflight digest.',
+                )
+                with args.request.open('xb') as admitted:
+                    admitted.write(data)
+            access = protections(os.environ['GITHUB_REPOSITORY'])
             selection = trust.lock(args.owner / 'platform.lock')
             run('docker', 'pull', selection['builder'] + '@sha256:' + selection['builder_digest'])
             (args.bundle / 'signing-admission.json').write_bytes(
                 release.canonical(
                     {
                         'request': value,
+                        'private_repository': access['private'],
                         'admitted_at': dt.datetime.now(dt.UTC).isoformat(),
                         'assessment_sha256': release.file_record(
                             args.bundle / 'security-assessment.json'

@@ -9,9 +9,9 @@ import signal
 import stat
 import sys
 import termios
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from types import TracebackType
-from typing import Self
+from typing import BinaryIO, Self
 
 from lanrith.contracts.release.release import ReleaseError, require
 
@@ -31,6 +31,18 @@ def require_physical_input(installed: dict) -> None:
         and os.ttyname(0) in {'/dev/' + item['tty'] for item in allowed(installed)},
         'Provisioning secrets require an authorized physical console.',
     )
+
+
+def private_failure(error: BaseException) -> str:
+    """Report the failing system operation without including private exception text."""
+    if isinstance(error, OSError):
+        return f'Private provisioning failed (OS error {error.errno}).\n'
+    commands = ('systemd-repart', 'mount', 'systemd-cryptenroll', 'cryptsetup', 'udevadm')
+    if isinstance(error, ReleaseError) and str(error) in {
+        'Update command failed: ' + tool for tool in commands
+    }:
+        return f'Private provisioning failed. {error}\n'
+    return 'Private provisioning failed. No secret was logged.\n'
 
 
 class Consoles:
@@ -101,6 +113,27 @@ class Consoles:
                 termios.tcsetattr(fd, termios.TCSANOW, previous)
             os.close(fd)
         self.devices.clear()
+
+    @contextlib.contextmanager
+    def screens(self) -> Iterator[dict[int, BinaryIO]]:
+        """Open blocking display handles and keep typed input off unattended screens."""
+        with contextlib.ExitStack() as stack:
+            terminals = {}
+            for fd, (path, _) in self.devices.items():
+                terminal = stack.enter_context(
+                    os.fdopen(
+                        os.open(path, os.O_RDWR | os.O_NOCTTY | os.O_NOFOLLOW), 'r+b', buffering=0
+                    )
+                )
+                require(
+                    os.fstat(terminal.fileno()).st_rdev == os.fstat(fd).st_rdev,
+                    'Active console changed.',
+                )
+                settings = termios.tcgetattr(fd)
+                settings[3] &= ~termios.ECHO
+                termios.tcsetattr(fd, termios.TCSAFLUSH, settings)
+                terminals[fd] = terminal
+            yield terminals
 
     def write(self, text: str) -> None:
         """Send printable console output to each remaining terminal."""
@@ -198,8 +231,8 @@ class Consoles:
                 sys.stdout.flush()
                 sys.stderr.flush()
                 os._exit(0)
-            except BaseException:
-                os.write(2, b'Private provisioning failed. No secret was logged.\n')
+            except BaseException as error:
+                os.write(2, private_failure(error).encode())
                 os._exit(1)
         try:
             _, status = os.waitpid(pid, 0)

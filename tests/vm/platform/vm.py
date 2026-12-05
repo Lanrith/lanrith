@@ -32,11 +32,12 @@ from typing import TYPE_CHECKING, NamedTuple, TypedDict
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from lanrith.build import assembly as build
 from lanrith.build.executables import build_tool
-from lanrith.build.media import media
+from lanrith.build.media.distribution import update_archive
 from lanrith.build.release.signing import sign
 from lanrith.compiler import render as config
 from lanrith.contracts.release import release
 from lanrith.runtime.update import update
+from scripts.release import lanrith_release
 from tests.vm.recovery.qualify_factory_consoles_vm import (
     prepare as prepare_consoles,
 )
@@ -627,6 +628,8 @@ def _contract_error_literals(buffer: bytes) -> set[str]:
     literals = set()
     for module in (
         'lanrith/runtime/factory/installer.py',
+        'lanrith/runtime/factory/wizard.py',
+        'lanrith/runtime/factory/payload.py',
         'lanrith/runtime/update/update.py',
         'lanrith/runtime/update/staging.py',
         'lanrith/runtime/update/state_contract.py',
@@ -1036,18 +1039,28 @@ class Guest:
         if answer is not None:
             self.serial.sendall(answer.encode() + b'\r')
 
-    def verify_disposable_copy(self, timeout: int = 600) -> None:
+    def verify_disposable_copy(self, timeout: int = 600, *, manual: bool = False) -> None:
         """Verify that the offline recovery prompt concerns the disposable disk copy."""
         # The generated key and prompt can arrive in different serial reads. Only this
         # private fixture consumes both; diagnostics never receive captured key text.
-        prompt = b'Enter the recorded offline recovery key: '
+        prompt = b'I saved the key'
+        failures = (
+            b'Private provisioning failed',
+            b'Installation stopped',
+            b'Installation interrupted',
+        )
         with self.console.condition:
             self.console.condition.wait_for(
-                lambda: prompt in self.console.data or self.console.closed, timeout=timeout
+                lambda: (
+                    prompt in self.console.data
+                    or any(failure in self.console.data for failure in failures)
+                    or self.console.closed
+                ),
+                timeout=timeout,
             )
             before, found, after = self.console.data.partition(prompt)
             matches = set(
-                re.findall(rb'\b(?:[cbdefghijklnrtuv]{8}-){7}[cbdefghijklnrtuv]{8}\b', before)
+                re.findall(rb'(?:[cbdefghijklnrtuv]{8}-){7}[cbdefghijklnrtuv]{8}', before)
             )
             release.require(
                 found and len(matches) == 1, 'Disposable recovery copy could not be verified.'
@@ -1055,7 +1068,9 @@ class Guest:
             copy = bytearray(matches.pop())
             self.console.data = after
         try:
-            self.serial.sendall(copy + b'\r')
+            self.serial.sendall(b'\r')
+            if manual:
+                self.state_passphrase = copy.decode('ascii')
             if getattr(self, 'retain_recovery_copy', False):
                 self.recovery_key = copy.copy()
         finally:
@@ -1420,17 +1435,28 @@ def image(inputs: ImageBuild, sequence: int, *, failed_oneshot: bool = False) ->
     return assembly, identity, update
 
 
+def _confirm_factory_wizard(guest: Guest, *, manual: bool = False) -> None:
+    if manual:
+        guest.expect(rb'Enter the release passphrase', 'incorrect disposable passphrase')
+        guest.expect(rb'Could not unlock this installer', '')
+        release.require(guest.disk.stat().st_blocks == 0, 'Unlock failure wrote the test disk.')
+        guest.expect(
+            rb'Enter the release passphrase', (guest.secret / 'factory.passphrase').read_text()
+        )
+    guest.expect(rb'All configured network ports matched', '')
+    guest.expect(rb'Select the disk to erase', '')
+    # The review screen defaults to Back. Verify it returns to the menu.
+    guest.expect(rb'Erase and install', '')
+    guest.expect(rb'Select the disk to erase', '')
+    guest.expect(rb'Erase and install')
+    release.require(guest.disk.stat().st_blocks == 0, 'Backing out of review wrote the test disk.')
+    guest.serial.sendall(b'\t\r')
+
+
 def install_factory_guest(guest: Guest) -> None:
     """Install the signed factory medium on the disposable VM disk and detach it."""
     guest.start()
-    event = guest.expect_any(
-        [
-            rb'Type ERASE-AND-INSTALL .* to continue: ',
-            rb'(?:You are in|Entering) emergency mode',
-        ]
-    )
-    release.require(event == 0, 'Synthetic installer entered emergency mode.')
-    guest.serial.sendall(b'ERASE-AND-INSTALL /dev/disk/by-id/virtio-lanrith-qa-disk\r')
+    _confirm_factory_wizard(guest)
     guest.verify_disposable_copy()
     guest.expect(rb'Installation read-back passed')
     guest.wait_shutdown()
@@ -1441,51 +1467,23 @@ def install_factory_guest(guest: Guest) -> None:
 def factory_medium(assembly: Path, identity: dict, update: Path, work: Path, secret: Path) -> Path:
     """Create and verify the disposable factory media from the assembled image."""
     output = work / 'factory'
-    manifest = build.factory_payload(assembly, identity, update, output)
+    phrase = secret / 'factory.passphrase'
+    manifest = build.factory_payload(
+        assembly,
+        identity,
+        update,
+        output,
+        export=build.FactoryExport(password=phrase.read_text() if phrase.exists() else None),
+    )
     sign(output, secret / 'test.key')
     release.verify(
         output,
         secret / 'test.crt',
         policy=release.ReleasePolicy(purpose='factory', image_id='lanrith'),
     )
-    source = output / next(
+    return output / next(
         item['name'] for item in manifest['artifacts'] if item['role'] == 'provisioner'
     )
-    target = work / 'factory-medium.raw'
-    shutil.copyfile(source, target)
-    before = json.loads(run('sfdisk', '--json', str(source)))['partitiontable']
-    payload_mib = (
-        sum(path.stat().st_size for path in output.iterdir()) + 1024**2 - 1
-    ) // 1024**2 + 256
-    with target.open('r+b') as stream:
-        stream.truncate(source.stat().st_size + (payload_mib + 64) * 1024**2)
-    run('sfdisk', '--relocate', 'gpt-bak-std', str(target))
-    definitions = work / 'media-definitions'
-    definitions.mkdir()
-    (definitions / '90-payload.conf').write_text(
-        '[Partition]\nType=linux-generic\nLabel=lanrith-factory-media\n'
-        f'Format=ext4\nCopyFiles={output}:/release\nSizeMinBytes={payload_mib}M\n'
-        f'SizeMaxBytes={payload_mib}M\n'
-    )
-    run(
-        'systemd-repart',
-        '--empty=refuse',
-        '--dry-run=no',
-        '--offline=yes',
-        '--definitions=' + str(definitions),
-        str(target),
-        timeout=600,
-    )
-    after = json.loads(run('sfdisk', '--json', str(target)))['partitiontable']
-    parts, _ = media.partitions(before, after)
-    with source.open('rb') as expected, target.open('rb') as observed:
-        for part in parts:
-            release.require(
-                media.digest_range(expected, part['start'] * 512, part['size'] * 512)
-                == media.digest_range(observed, part['start'] * 512, part['size'] * 512),
-                'Disposable factory media changed signed partition bytes.',
-            )
-    return target
 
 
 def upload(guest: Guest, directory: Path, *, operator: bool = False) -> str:
@@ -2620,26 +2618,8 @@ def _boot_factory_guest(guest: Guest, medium: Path | None, *, manual: bool) -> N
         sys.stdout.write('Native VM: booting the disposable factory installation medium.\n')
         sys.stdout.flush()
         guest.start()
-        event = guest.expect_any(
-            [
-                rb'Type ERASE-AND-INSTALL .* to continue: ',
-                rb'(?:You are in|Entering) emergency mode',
-            ]
-        )
-        release.require(
-            event == 0, 'Factory initrd entered emergency mode: ' + guest.last_diagnostic
-        )
-        for invalid in (b'', b'ERASE-AND-INSTALL /dev/disk/by-id/wrong-qa-disk'):
-            guest.serial.sendall(invalid + b'\r')
-            guest.expect(rb'Confirmation did not match\. Nothing was written\.')
-            guest.expect(rb'Type ERASE-AND-INSTALL .* to continue: ')
-        sys.stdout.write('Native VM: confirmed the disposable installation target.\n')
-        sys.stdout.flush()
-        guest.serial.sendall(b'ERASE-AND-INSTALL /dev/disk/by-id/virtio-lanrith-qa-disk\r')
-        if manual:
-            guest.expect(rb'State encryption passphrase .*: ', guest.state_passphrase)
-            guest.expect(rb'Repeat state encryption passphrase: ', guest.state_passphrase)
-        guest.verify_disposable_copy()
+        _confirm_factory_wizard(guest, manual=manual)
+        guest.verify_disposable_copy(manual=manual)
         guest.expect(rb'Installation read-back passed')
         sys.stdout.write('Native VM: signed factory installation read-back passed.\n')
         sys.stdout.flush()
@@ -2748,7 +2728,13 @@ def _build_update_candidates(guest: Guest, inputs: ImageBuild) -> tuple[Path, st
     # The final fixture keeps SSH available and fails a required native oneshot.
     third_assembly, _, third = image(inputs, 11, failed_oneshot=True)
     shutil.rmtree(third_assembly)
-    second_path, third_path = upload(guest, second), upload(guest, third)
+    with tempfile.TemporaryDirectory(dir=inputs.workspace) as temporary:
+        staging = Path(temporary)
+        bundle = update_archive(second, staging, None)
+        prepared = staging / second.name
+        lanrith_release.prepare(bundle, inputs.signing_directory / 'test.crt', prepared, 'lanrith')
+        second_path = upload(guest, prepared)
+    third_path = upload(guest, third)
     guest.ssh('sudo lanrith-runtime promote ' + second_path, timeout=900)
     guest.close()
     return third, third_path
@@ -2845,6 +2831,10 @@ def qualify(inputs: ImageBuild, *, manual: bool = False) -> dict:
     disk = inputs.workspace / 'installed.raw'
     with disk.open('xb') as stream:
         stream.truncate(40 * 1024**3)
+    if manual:
+        phrase = inputs.signing_directory / 'factory.passphrase'
+        phrase.write_text(secrets.token_urlsafe(24))
+        phrase.chmod(0o600)
     medium = factory_medium(assembly, identity, first, inputs.workspace, inputs.signing_directory)
     guest = Guest(
         inputs.workspace / 'guest',
@@ -2853,7 +2843,11 @@ def qualify(inputs: ImageBuild, *, manual: bool = False) -> dict:
         hardware=GuestHardware(medium=medium, tpm=not manual),
     )
     try:
-        _boot_factory_guest(guest, medium, manual=manual)
+        try:
+            _boot_factory_guest(guest, medium, manual=manual)
+        finally:
+            if manual:
+                (inputs.signing_directory / 'factory.passphrase').unlink(missing_ok=True)
         verify_unit_admission(guest)
         if not manual:
             verify_boot_seed(guest)
@@ -2868,6 +2862,7 @@ def qualify(inputs: ImageBuild, *, manual: bool = False) -> dict:
                 'profile': 'manual-encryption',
                 'result': 'pass',
                 'checks': [
+                    'protected-installer-unlock',
                     'secure-boot',
                     'dm-verity',
                     'manual-state-encryption',
@@ -2929,6 +2924,8 @@ def qualify(inputs: ImageBuild, *, manual: bool = False) -> dict:
         }
     finally:
         guest.close()
+        if manual:
+            phrase.unlink(missing_ok=True)
 
 
 def qualify_rootless(
@@ -3066,6 +3063,12 @@ def main() -> None:
             report['factory_consoles'] = {
                 'implementation_sha256': release.file_record(
                     PROJECT / 'lanrith/runtime/factory/factory_console.py'
+                )['sha256'],
+                'wizard_sha256': release.file_record(PROJECT / 'lanrith/runtime/factory/wizard.py')[
+                    'sha256'
+                ],
+                'payload_sha256': release.file_record(
+                    PROJECT / 'lanrith/runtime/factory/payload.py'
                 )['sha256'],
                 'test_sha256': release.file_record(
                     PROJECT / 'tests/vm/recovery/qualify_factory_consoles_vm.py'

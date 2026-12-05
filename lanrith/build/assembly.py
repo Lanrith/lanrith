@@ -10,11 +10,12 @@ import tempfile
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TypedDict, Unpack
+from typing import NamedTuple, TypedDict, Unpack
 
 from lanrith.build import credential_image, extensions
 from lanrith.build.boot import boot_policy, installed_initrd
 from lanrith.build.executables import build_tool
+from lanrith.build.media import distribution
 from lanrith.build.recovery import media_policy, recovery_failure_build
 from lanrith.build.release.fallback import signed_fallback_binding
 from lanrith.build.runtime_files import (
@@ -153,6 +154,14 @@ class _Workspace:
         installed = self.installed_identity(machine_id, integration, digest)
         self.record_boot_authorities(installed, integration)
         self.write_image_identity(installed, machine_id)
+        (self.destination / 'factory-interfaces.json').write_bytes(
+            release.canonical(
+                [
+                    {'name': item['name'], 'match': item['match']}
+                    for item in self.value['hardware']['interfaces'].values()
+                ]
+            )
+        )
 
         self.configure_services(installed, integration, receiver)
         _install_runtime_commands(self.overlay, self.value)
@@ -1635,33 +1644,109 @@ def _payload(destination: Path, identity: dict, output: Path, *, recovery: bool)
     return manifest
 
 
-def _provisioning_disk(destination: Path, disk_name: str, target: Path) -> None:
-    """Build a separately signed USB boot image around the external installer."""
+def _provisioning_disk(
+    destination: Path, disk_name: str, target: Path, password: str | None
+) -> None:
+    """Build the verified bootstrap from a clean neutral tree and public inputs."""
+    owner = destination / 'mkosi.extra/usr/share/lanrith'
+    installed = json.loads((owner / 'installed.json').read_bytes())
     with tempfile.TemporaryDirectory(prefix='provisioner.', dir=destination) as tmp:
         workspace = Path(tmp)
-        for source in destination.glob('mkosi.*'):
-            if source.is_dir():
-                shutil.copytree(source, workspace / source.name, symlinks=True)
-            else:
-                shutil.copy2(source, workspace / source.name)
-        overlay = workspace / 'mkosi.images/initrd/mkosi.extra'
-        shutil.rmtree(overlay)
-        shutil.copytree(destination / 'provisioning.extra', overlay, symlinks=True)
-        config = workspace / 'mkosi.conf'
-        config.write_text(
-            config.read_text()
-            .replace(
+        payload = workspace / 'payload'
+        payload.mkdir()
+        bootstrap = {
+            name: installed[name]
+            for name in (
+                'image_id',
+                'platform_version',
+                'deployment_sequence',
+                'boot',
+                'uki_name',
+                'factory_consoles',
+            )
+        }
+        bootstrap['factory_payload'] = distribution.factory_files(
+            destination, payload, disk_name, password
+        )
+        metadata = workspace / 'mkosi.extra/usr/share/lanrith'
+        metadata.mkdir(parents=True)
+        (metadata / 'installed.json').write_bytes(release.canonical(bootstrap))
+        shutil.copyfile(owner / 'owner.crt', metadata / 'owner.crt')
+
+        loader = workspace / 'mkosi.extra/efi/loader/loader.conf'
+        loader.parent.mkdir(parents=True)
+        shutil.copyfile(destination / 'mkosi.extra/efi/loader/loader.conf', loader)
+
+        initrd = workspace / 'mkosi.images/initrd'
+        initrd.mkdir(parents=True)
+        shutil.copyfile(destination / 'mkosi.images/initrd/mkosi.conf', initrd / 'mkosi.conf')
+        overlay = initrd / 'mkosi.extra'
+        install_factory_runtime(
+            overlay,
+            policy=(
+                destination / 'mkosi.extra/etc/router-policy-agent/runtime/runtime.json'
+            ).is_file(),
+        )
+        trust = overlay / 'etc/verity.d'
+        trust.mkdir(parents=True)
+        shutil.copyfile(owner / 'owner.crt', trust / 'owner.crt')
+        shutil.copy2(build_tool('lanrith-age'), overlay / 'usr/bin/lanrith-age')
+
+        media_id = uuid.uuid4().hex
+        for path in (workspace / 'mkosi.machine-id', initrd / 'mkosi.machine-id'):
+            path.write_text(media_id + '\n')
+        shutil.copytree(destination / 'mkosi.repart', workspace / 'mkosi.repart')
+        config = (destination / 'mkosi.conf').read_text()
+        config = re.sub(
+            r'^KernelCommandLine=.*$',
+            'KernelCommandLine=console='
+            + installed['boot'].get('console', 'tty0')
+            + ' systemd.log_target=journal-or-kmsg',
+            config,
+            flags=re.MULTILINE,
+        )
+        (workspace / 'mkosi.conf').write_text(
+            config.replace(
                 f'OutputDirectory={destination / "output"}',
                 f'OutputDirectory={workspace / "output"}',
-            )
-            .replace('SignExpectedPcr=yes', 'SignExpectedPcr=no')
+            ).replace('SignExpectedPcr=yes', 'SignExpectedPcr=no')
         )
         run(workspace)
-        shutil.move(workspace / 'output' / disk_name, target)
+        image = workspace / 'output' / disk_name
+        table = json.loads(distribution.command('sfdisk', '--json', image))['partitiontable']
+        roots = [p for p in table['partitions'] if p['type'].lower() == GUIDS['root']]
+        require(len(roots) == 1, 'Installer boot root is ambiguous.')
+        metadata_bytes = subprocess.check_output(
+            [
+                build_tool('dump.erofs'),
+                '--offset=' + str(roots[0]['start'] * table['sectorsize']),
+                '--cat',
+                '--path=/usr/share/lanrith/installed.json',
+                image,
+            ]
+        )
+        require(metadata_bytes == release.canonical(bootstrap), 'Installer boot metadata differs.')
+        distribution.append_partition(image, payload, workspace)
+        shutil.move(image, target)
+
+
+class FactoryExport(NamedTuple):
+    """Control private scratch-file reuse and distribution encryption."""
+
+    consume: bool = False
+    password: str | None = None
+
+
+_DEFAULT_FACTORY_EXPORT = FactoryExport()
 
 
 def factory_payload(
-    destination: Path, identity: dict, update: Path, output: Path, *, consume: bool = False
+    destination: Path,
+    identity: dict,
+    update: Path,
+    output: Path,
+    *,
+    export: FactoryExport = _DEFAULT_FACTORY_EXPORT,
 ) -> dict:
     """Package the factory image with the admitted update payload."""
     require(
@@ -1675,7 +1760,7 @@ def factory_payload(
     files = {item['role']: item['name'] for item in value['artifacts']}
     disk_name = f'{identity["image_id"]}_{identity["deployment_sequence"]}.raw'
     installer_name = 'provisioning.raw'
-    _provisioning_disk(destination, disk_name, output / installer_name)
+    _provisioning_disk(destination, disk_name, output / installer_name, export.password)
     for role, name in files.items():
         source = (
             destination
@@ -1685,7 +1770,7 @@ def factory_payload(
                 + ('.efi' if role == 'uki' else '.' + role + '.raw')
             )
         )
-        if consume:
+        if export.consume:
             require(
                 release.file_record(source)['sha256']
                 == release.file_record(update / name)['sha256'],
@@ -1700,7 +1785,7 @@ def factory_payload(
     ):
         source = destination / 'output' / name
         require(source.is_file() and not source.is_symlink(), 'Factory artifact is missing.')
-        (shutil.move if consume else shutil.copyfile)(source, output / name)
+        (shutil.move if export.consume else shutil.copyfile)(source, output / name)
         files[role] = name
     files['provisioner'] = installer_name
     value = release.unsigned_manifest(

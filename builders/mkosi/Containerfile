@@ -1,7 +1,15 @@
 # Public controller-side tool image. The helper derives its local image tag
 # from this file, so package changes create a new cache entry automatically.
 ARG MKOSI_BUILDER_OCI
+ARG RELEASE_GO_IMAGE
+FROM ${RELEASE_GO_IMAGE} AS age-adapter
+WORKDIR /src
+COPY age-adapter/ .
+RUN go mod download && go mod verify
+RUN --network=none CGO_ENABLED=0 go build -mod=readonly -trimpath -o /lanrith-age .
+
 FROM ${MKOSI_BUILDER_OCI}
+COPY --from=age-adapter /lanrith-age /usr/local/bin/lanrith-age
 
 ARG DEBIAN_SNAPSHOT
 ARG DEBIAN_SECURITY_SNAPSHOT
