@@ -1,4 +1,7 @@
-# Recovery qualification
+# Historical recovery qualification
+
+This record describes the releases identified below. Current hardware replacement uses
+a fresh installation. Dedicated recovery-media probes are historical.
 
 The fresh-install recovery implementation has synthetic VM evidence in
 `recovery-qualification.json`. The record identifies the source snapshots and

@@ -577,9 +577,9 @@ Root can read the most recent storage observation in
 
 Surplus storage stays unallocated. Factory installation requires an eligible
 512-byte logical-sector disk and explicit destructive confirmation. TPM is
-required by default. A profile without TPM uses an operator-entered encryption
-passphrase; it is never embedded in an image. Record the separate recovery key
-offline before boot acceptance. Serial login is disabled unless enabled with a
+required by default. The installer generates a recovery key for each state volume. Without a TPM,
+enter that key at boot or set an optional boot passphrase during installation. Save
+the recovery key offline and confirm you have it before the installer powers off. Serial login is disabled unless enabled with a
 private provisioning hash and a selected console. Kernel and journal output
 must not disclose secrets on that console.
 
@@ -592,14 +592,14 @@ count. Attempts during the cooldown leave the deadline in place. The count
 survives getty restarts and clears on reboot. The default omits this cooldown.
 Authorized SSH agent elevation remains available during a serial cooldown.
 
-Factory prompts are available on the monitor and the serial ports selected by
+The installer wizard runs on the monitor or a serial port selected by
 `hardware.boot.console`, `hardware.boot.recovery_console`, or enabled
 `administration.serial`. Serial provisioning uses 115200 8N1 unless
 `hardware.boot.console` supplies a baud rate for that port. A build with monitor
 boot output and serial recovery therefore supports installation through either.
-The builder records these devices in the signed runtime manifest; no owner YAML
-is needed on the installed system. Selecting a console for initial key enrollment
-does not change the configured authenticated recovery menu or enable serial login.
+The first dialog opens automatically. The console where you submit your answer
+handles the remaining screens, including disk review and the offline recovery key. The
+builder records the eligible consoles in the signed image.
 
 `administration.root_access` defaults to `enabled` for schema-1 compatibility.
 Set it to `disabled` to build an image with no human UID-0 login or elevation
@@ -607,8 +607,7 @@ path. The administrator can still use key-authenticated SSH for unprivileged
 inspection, but cannot use `sudo`, `sudoedit`, `su`, agent-forwarded PAM
 authentication, set-user-ID programs or file-capability executables. Serial
 login is incompatible with this mode. Re-enabling root access requires a new
-signed image or verified signed recovery media; no deployed setting can change
-the mode. The owner YAML is consumed during compilation and is never installed
+signed image. The owner YAML is consumed during compilation and is never installed
 or read by the deployed image.
 
 `administration.root_access: disabled` removes root login, sudo and su. The

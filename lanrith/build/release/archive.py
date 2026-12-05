@@ -4,6 +4,7 @@ import gzip
 import os
 import re
 import tarfile
+from collections.abc import Callable
 from pathlib import Path
 from typing import NamedTuple
 
@@ -26,6 +27,7 @@ class ArchiveLimits(NamedTuple):
     entries: int
     maximum_size: int
     maximum_file: int
+    admit_file: Callable[[str, int], None] | None = None
 
 
 def _pax_metadata(stream: gzip.GzipFile, member: tarfile.TarInfo) -> dict[bytes, str]:
@@ -86,9 +88,28 @@ def _apply_pax_metadata(member: tarfile.TarInfo, extended: dict[bytes, str]) -> 
     )
 
 
+def _windows_reserved(part: str) -> bool:
+    return part.endswith('.') or part.split('.', maxsplit=1)[0].upper() in {
+        'CON',
+        'PRN',
+        'AUX',
+        'NUL',
+        *(f'COM{number}' for number in range(1, 10)),
+        *(f'LPT{number}' for number in range(1, 10)),
+    }
+
+
 def _extract_file(stream: gzip.GzipFile, target: Path, member: tarfile.TarInfo) -> None:
     target.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
-    descriptor = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    descriptor = os.open(
+        target,
+        os.O_WRONLY
+        | os.O_CREAT
+        | os.O_EXCL
+        | getattr(os, 'O_NOFOLLOW', 0)
+        | getattr(os, 'O_BINARY', 0),
+        0o600,
+    )
     with os.fdopen(descriptor, 'wb') as output:
         remaining = member.size
         while remaining:
@@ -155,7 +176,9 @@ def extract(
                     and len(name) <= MAX_ARCHIVE_PATH_BYTES
                     and (plain or package)
                     and all(
-                        0 < len(part) <= MAX_ARCHIVE_COMPONENT_BYTES and part not in ('.', '..')
+                        0 < len(part) <= MAX_ARCHIVE_COMPONENT_BYTES
+                        and part not in ('.', '..')
+                        and (os.name != 'nt' or not _windows_reserved(part))
                         for part in parts
                     )
                     and (nested or len(parts) == 1)
@@ -176,6 +199,8 @@ def extract(
                     require(nested and member.size == 0, 'Unexpected archive directory.')
                     target.mkdir(mode=0o755, parents=True, exist_ok=True)
                 else:
+                    if limits.admit_file is not None:
+                        limits.admit_file(name, member.size)
                     _extract_file(stream, target, member)
     except (OSError, EOFError, UnicodeError, tarfile.TarError) as error:
         msg = 'Invalid handoff archive.'

@@ -139,23 +139,24 @@ Compiler inputs cannot install packages or execute owner hooks. GitHub owner
 boot signing and evidence signing use separate keys and fresh runners. The
 default `protected` profile requires main-branch reviews/checks and separate
 environments restricted to protected branches. An explicit `repository`
-profile uses repository Actions secrets and works for private repositories
-on GitHub Free. It trusts every repository writer; a writer can change a
+profile uses repository Actions secrets. It trusts every repository writer; a writer can change a
 workflow to request those secrets. There is no automatic fallback from the
 protected profile. Both modes permit signing only for a main-branch push or
 manual run, and bind the chosen profile into the admitted request and private
 provenance. The evidence job validates the owner signature and request identities
-without executing an image or builder. Its DSSE SLSA statement remains private;
-no public transparency log is used by default.
+without executing an image or builder. A public owner repository requires a
+`LANRITH_RELEASE_PASSPHRASE` signing and evidence secret. Private owners can opt in.
+Store service credentials in `LANRITH_SERVICE_CREDENTIALS` in the signing scope as a JSON
+object mapping declared references to base64-encoded bytes. The repository contains only
+the references. Anyone with repository access can still read the committed network intent.
 
-Private evidence records two configuration digests. `configuration_sha256`
-identifies the normalized owner config used in preflight.
-`effective_configuration_sha256` also includes the admitted extension pins and
-the digest of selected serial-provisioning material. Both signed image manifests
-and installed metadata use this effective digest. The signing runner and fresh
-evidence runner independently check that binding. The private statement records
-the extension and serial digests; it contains no serial passphrase or provisioning
-hash bytes. Disabled serial administration requires no provisioning digest.
+Preflight passes a request digest to the signing job, which verifies the inputs again.
+The signing job seals protected payloads before the first artifact upload. A protected
+release contains the bootable installer, an age-encrypted update and encrypted deployment
+metadata. Its signed distribution index binds the lengths, hashes and order of each product's
+parts. The evidence job checks the decrypted inner releases against the reviewed owner
+configuration and records the hashes of the distributed files in the DSSE statement.
+Keep the independently trusted boot certificate and the release passphrase for offline use.
 
 The statement records whether protected signing was required. It does not
 certify the owner image's SLSA level. Public platform Build L3 evidence remains
@@ -184,8 +185,12 @@ supply `--serial-hash /private/serial.hash` to both commands. The hash is bound
 to the request; pass only its path. Preflight authenticates the files, security
 qualification and OCI builder. Assembly repeats those checks before reading
 keys, snapshots owner inputs, then runs mkosi with networking disabled. It
-retains independently verified `update/` and `factory/` directories. Keep the
-workspace private: it contains the effective owner configuration.
+writes the signed distribution to `--output`. The local `installer.img` is one complete
+image ready for a raw-image writer. Add `--protect` to the assemble command
+for a hidden passphrase prompt, or supply `--release-passphrase-file PATH` with an
+owner-only regular file. Use 16 to 1024 printable ASCII characters. Keep the build
+workspace private because it contains the configured router image. See the
+[installer and update commands](operations.md#prepare-an-installer-or-update).
 
 The owner directory can also contain `hardware-facts.json` and
 `translation-allocations.json`. The first supplies verified target facts for
@@ -231,7 +236,7 @@ Local signing is appropriate when hosted key storage or either profile's writer
 trust model is unsuitable. Do not put keys, hashes, credentials or private configuration into
 a public repository, command arguments or CI logs.
 
-The template checks actual private-repository and environment capabilities.
+The template checks repository visibility and environment capabilities.
 It does not assume GitHub Enterprise. Public keyless owner provenance would
 expose repository identity and is outside the default private workflow.
 

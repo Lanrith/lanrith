@@ -1,5 +1,6 @@
 """Exercise the isolated evidence command with real signed handoff archives."""
 
+import base64
 import datetime as dt
 import hashlib
 import io
@@ -20,6 +21,7 @@ import yaml
 
 from lanrith.build import assembly as build
 from lanrith.build import build_inputs, local, owner_inputs
+from lanrith.build.media import distribution
 from lanrith.build.release import evidence
 from lanrith.build.release.signing import SIGNING_TMPFS, sign
 from lanrith.compiler import render as config
@@ -92,7 +94,6 @@ class PrivateEvidenceCommandTests(unittest.TestCase):
         }
         (self.owner / 'platform.lock').write_bytes(release.canonical(self.selection))
         self.artifacts = self.root / 'artifacts'
-        self.artifacts.mkdir()
         self.context = {
             'repository': 'example/router-config',
             'source_commit': 'a' * 40,
@@ -128,11 +129,13 @@ class PrivateEvidenceCommandTests(unittest.TestCase):
             (directory / 'release.json').write_bytes(release.canonical(manifest))
             sign(directory, self.keys / 'boot.key')
             manifests[purpose] = manifest
-            with tarfile.open(
-                self.artifacts / (purpose + '.tar.gz'), 'w:gz', format=tarfile.PAX_FORMAT
-            ) as archive:
-                for path in sorted(directory.iterdir()):
-                    archive.add(path, arcname=path.name)
+        distribution.publish(
+            self.root / 'factory',
+            self.root / 'update',
+            self.artifacts,
+            self.keys / 'boot.key',
+            distribution.DistributionOptions(),
+        )
         return manifests
 
     def _stage_example_extension(self, value: dict, integrations: dict) -> None:
@@ -240,6 +243,9 @@ class PrivateEvidenceCommandTests(unittest.TestCase):
             'deployment_sequence': 107,
             'release': manifests['update'],
             'factory': manifests['factory'],
+            'factory_signature': base64.b64encode(
+                (self.root / 'factory/release.json.sig').read_bytes()
+            ).decode(),
         }
         if self.owner_records:
             self.deployment['owner_inputs'] = self.owner_records
@@ -262,8 +268,13 @@ class PrivateEvidenceCommandTests(unittest.TestCase):
         )
         return environment
 
-    def command(self, profile: str = 'repository') -> subprocess.CompletedProcess[str]:
+    def command(
+        self, profile: str = 'repository', *, phrase: str | None = None
+    ) -> subprocess.CompletedProcess[str]:
         """Run the private evidence command with the fixture owner, keys and artifacts."""
+        environment = self.environment(profile)
+        if phrase is not None:
+            environment['LANRITH_RELEASE_PASSPHRASE'] = phrase
         return subprocess.run(
             [
                 sys.executable,
@@ -275,7 +286,7 @@ class PrivateEvidenceCommandTests(unittest.TestCase):
                 str(self.artifacts),
             ],
             check=False,
-            env=self.environment(profile),
+            env=environment,
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
@@ -319,6 +330,7 @@ class PrivateEvidenceCommandTests(unittest.TestCase):
             release.canonical(
                 {
                     'request': request,
+                    'private_repository': True,
                     'admitted_at': dt.datetime.now(dt.UTC).isoformat(),
                     'assessment_sha256': None,
                 }
@@ -337,6 +349,13 @@ class PrivateEvidenceCommandTests(unittest.TestCase):
                 self.assertEqual(receipt.get('owner_inputs', {}), self.owner_records)
                 shutil.copytree(self.root / 'update', payload)
                 shutil.copytree(self.root / 'factory', payload.parent / 'factory')
+                distribution.publish(
+                    payload.parent / 'factory',
+                    payload,
+                    payload.parent / 'products',
+                    self.keys / 'boot.key',
+                    distribution.DistributionOptions(part_bytes=distribution.PART_BYTES),
+                )
             else:
                 self.assertEqual(arguments[:3], ('sudo', 'chown', '--recursive'))
             return subprocess.CompletedProcess(arguments, 0)
@@ -356,6 +375,48 @@ class PrivateEvidenceCommandTests(unittest.TestCase):
         ):
             consumer.assemble(self.owner, bundle, path, output)
         return output
+
+    @unittest.skipUnless(shutil.which('lanrith-age'), 'requires the builder age adapter')
+    def test_protected_evidence_checks_inner_releases_and_omits_credential_digests(self) -> None:
+        """Publish only encrypted owner metadata and authenticate the downloadable bytes."""
+        self.handoff(fixture=_HandoffFixture(serial=True))
+        protected = self.root / 'protected'
+        phrase = self.root.name + ' disposable fixture phrase'
+        distribution.publish(
+            self.root / 'factory',
+            self.root / 'update',
+            protected,
+            self.keys / 'boot.key',
+            distribution.DistributionOptions(password=phrase),
+        )
+        distribution.protect(
+            self.artifacts / 'deployment.json', protected / 'deployment.json.age', phrase
+        )
+        self.artifacts = protected
+
+        result = self.command(phrase=phrase)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        statement = evidence.verify(
+            protected / 'provenance.dsse.json',
+            protected,
+            self.owner / 'trust/evidence.crt',
+            workflow=evidence.WorkflowIdentity(**self.context),
+        )
+        inputs = statement['predicate']['buildDefinition']['externalParameters']['inputs']
+        self.assertNotIn('serial_provisioning_sha256', inputs)
+        self.assertNotIn('effective_configuration_sha256', inputs)
+        self.assertNotIn('configuration_sha256', inputs)
+        self.assertEqual(
+            {s['name'] for s in statement['subject']},
+            {
+                'deployment.json.age',
+                'distribution.json',
+                'distribution.json.sig',
+                'installer.img',
+                'update.tar.gz.age',
+            },
+        )
 
     def test_complete_command_signs_verified_factory_and_update_in_both_profiles(self) -> None:
         """Sign verified factory and update artifacts under both evidence profiles."""
@@ -387,7 +448,13 @@ class PrivateEvidenceCommandTests(unittest.TestCase):
                 self.assertIs(inputs['protected_signing'], profile == 'protected')
                 self.assertEqual(
                     {subject['name'] for subject in statement['subject']},
-                    {'deployment.json', 'factory.tar.gz', 'update.tar.gz'},
+                    {
+                        'deployment.json',
+                        'installer.img',
+                        'update.tar.gz',
+                        'distribution.json',
+                        'distribution.json.sig',
+                    },
                 )
                 envelope.unlink()
 

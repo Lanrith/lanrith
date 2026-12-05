@@ -188,7 +188,7 @@ def read(path: str | Path, maximum: int, *, dir_fd: int | None = None) -> bytes:
         return data
 
 
-def file_record(path: Path) -> dict:
+def file_record(path: Path, *, progress: Callable[[int], None] | None = None) -> dict:
     """Hash an artifact and record its name and size after checking for concurrent writes."""
     descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(descriptor, 'rb') as stream:
@@ -201,6 +201,8 @@ def file_record(path: Path) -> dict:
         while block := stream.read(1024 * 1024):
             digest.update(block)
             size += len(block)
+            if progress is not None:
+                progress(size)
         after = os.fstat(stream.fileno())
         require(
             (before.st_size, before.st_mtime_ns, before.st_ctime_ns)

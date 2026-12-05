@@ -33,7 +33,17 @@ jobs:
         run: |
           python3 tools/scripts/maintenance/prepare_runner.py --profile isolated-consumer
           sudo apt-get update -qq
-          sudo apt-get install --yes python3-yaml openssl
+          sudo apt-get install --yes python3-yaml python3-zstandard openssl openssh-client fdisk erofs-utils mtools binutils
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: tools/.go-version
+          cache: false
+      - name: Prepare pinned age adapter
+        working-directory: tools/builders/mkosi/age-adapter
+        run: |
+          install -d -m 700 "$RUNNER_TEMP/release-tools"
+          CGO_ENABLED=0 go build -mod=readonly -trimpath -o "$RUNNER_TEMP/release-tools/lanrith-age" .
+          echo "$RUNNER_TEMP/release-tools" >> "$GITHUB_PATH"
       - name: Assemble and verify the canary with disposable credentials
         env:
           LANRITH_WORKFLOW_COMMIT: ${{ job.workflow_sha }}
