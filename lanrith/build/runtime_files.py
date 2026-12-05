@@ -67,6 +67,8 @@ FACTORY_MODULES = (
     'runtime/factory/deadline.py',
     'runtime/factory/factory_console.py',
     'runtime/factory/installer.py',
+    'runtime/factory/payload.py',
+    'runtime/factory/wizard.py',
     'runtime/recovery/recovery_key.py',
     'runtime/update/update.py',
 )

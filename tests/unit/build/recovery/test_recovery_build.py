@@ -300,44 +300,14 @@ class RecoveryAssemblyTests(unittest.TestCase):
             with self.assertRaisesRegex(release.ReleaseError, 'cannot be exported as an update'):
                 build.update_payload(workspace, identity, root / 'update')
 
-    def test_display_only_profile_rejects_interactive_media_before_assembly(self) -> None:
-        """Display only profile rejects interactive media before assembly."""
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-
-            output = io.StringIO()
-            args = [
-                'build-recovery',
-                str(Path(__file__).resolve().parents[4] / 'examples/minimal.yaml'),
-                '--qualification',
-                '--version',
-                '0.1.0',
-                '--sequence',
-                '1',
-                '--base',
-                str(root / 'base'),
-                '--initrd-base',
-                str(root / 'initrd'),
-                '--workspace',
-                str(root / 'assembly'),
-                '--output',
-                str(root / 'media'),
-                '--recovery-disk-by-id',
-                '/dev/disk/by-id/fixture',
-                '--recovery-passphrase-hash',
-                str(root / 'fixture.hash'),
-            ]
-            with (
-                patch.object(cli.sys, 'stderr', output),
-                patch.object(build, 'assembly') as assemble,
-            ):
-                self.assertEqual(cli.main(args), 1)
-            assemble.assert_not_called()
-
-            self.assertIn('hardware.boot.recovery_console=tty0', output.getvalue())
-            self.assertIn('hypervisor (hvc)', output.getvalue())
-            self.assertFalse((root / 'media').exists())
-            self.assertFalse((root / 'assembly').exists())
+    def test_standalone_recovery_cli_is_retired(self) -> None:
+        """The installer is the distribution entry point for rebuilding a device."""
+        with (
+            patch.object(cli.sys, 'stderr', io.StringIO()),
+            self.assertRaises(SystemExit) as result,
+        ):
+            cli.main(['build-recovery'])
+        self.assertEqual(result.exception.code, 2)
 
     def test_invalid_credential_fails_before_export_barrier_or_mutation(self) -> None:
         """Invalid credential fails before export barrier or mutation."""

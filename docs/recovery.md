@@ -15,12 +15,6 @@ Owner YAML is read by the builder. Images contain generated JSON and native
 service configuration; they do not load owner YAML at boot or during recovery.
 Signing keys remain on the build controller.
 
-`build-recovery` accepts the same digest-checked `--target-facts` and
-`--retained-allocations` inputs as `build`. Supply them when the selected owner
-profile needs verified device ownership or retained translation identities.
-They affect generated recovery artifacts and are not installed as runtime
-configuration.
-
 For TPM installations, the external installer enrolls the physical TPM against
 direct PCRs 7 and 15 and signed PCR 11. It confirms the operator’s offline
 recovery key before handoff. The installed initrd opens the bound state volume
@@ -48,7 +42,7 @@ This credential is separate from root login and works with
 
 ## Firmware trust and maintenance
 
-New factory and recovery media install owner-signed systemd-boot at both
+New installer media install owner-signed systemd-boot at both
 `EFI/BOOT/BOOTX64.EFI` and `EFI/systemd/systemd-bootx64.efi`. Enroll the
 image signing certificate in the target firmware's allowed image database
 (`db`). PK and KEK authorize database changes. The PCR signing authority
@@ -66,46 +60,9 @@ and SBAT state on each required entry before installation or maintenance. A/B
 staging writes the candidate UKI to the ESP. Changing an existing loader
 chain requires a separately qualified maintenance step.
 
-A change to the boot chain or firmware databases can change PCR 7. Rehearse
-the intended firmware, boot paths, both installed UKIs and independent recovery
-media on disposable retained state. Obtain the destination SHA-256 PCR 7 from
-that independently approved configuration. The recovery boot and both
-installed boot paths must reach that same value.
-
-Before maintenance, collect the actual encrypted state device's LUKS2 JSON
-metadata, its GPT partition UUID and LUKS UUID. Keep the full dump private.
-Use `cryptsetup luksDump --dump-json-metadata "$STATE_DEVICE"` on the identified
-volume. Create the exact predecessor binding on the build controller.
-
-```sh
-python3 scripts/maintenance/prepare_firmware_transition.py \
-  --state-partuuid "$STATE_PARTUUID" --approved-pcr7 "$APPROVED_PCR7" \
-  < private-premaintenance-luks.json > firmware-transition.json
-```
-
-Build independent `build-recovery` media with the existing disk binding,
-`--recovery-state-uuid`, `--recovery-passphrase-hash`, the same trusted PCR
-authority, and `--firmware-transition firmware-transition.json`. The signed
-initrd authorizes replacement of the named TPM token on this disk. It also
-reserves the first free LUKS2 token and keyslot for an interrupted enrollment.
-The current implementation handles a single strong TPM token with verified
-independent recovery methods.
-
-After applying the qualified firmware change, boot the recovery medium,
-authenticate on its configured console, and run `inspect-state` with the
-recorded offline key. Run `reenroll-tpm`, check the displayed PCR 7 against
-the approved value, type `REENROLL`, and enter the recorded key. The operation
-checks Secure Boot, verified root, the live PCR 7, state identity and bound
-keyslots. It enrolls the exact approved PCR 7 with signed PCR 11 and zero
-PCR 15. It tests early unlock and late denial before retiring the predecessor.
-The offline recovery key remains usable across the header writes. After
-interruption, cold boot the same recovery medium and repeat the command.
-
-Remove recovery media and cold boot twice. Check the current-boot early-unlock
-observation on each boot and read retained state. Include the authorized fallback
-in the platform rehearsal. A physical platform whose recovery and installed
-paths measure different PCR 7 values requires its own qualified procedure.
-Observing a denial on a target supplies no authority to sign a new destination.
+Firmware changes can change PCR 7 and prevent TPM unlock. Rehearse firmware and
+trust changes on disposable hardware, retain your offline state recovery key, and
+export the local data you need before changing firmware.
 
 ## An update with a usable fallback
 
@@ -122,7 +79,7 @@ lanrith build owner.yaml \
   --certificate /private/owner.crt --key /private/owner.key \
   --pcr-certificate /private/pcr.crt --pcr-key /private/pcr.key \
   --recovery-passphrase-hash /private/recovery.hash \
-  --fallback-release /releases/router-11 \
+  --fallback-release /private/verified-update-11 \
   --fallback-disk-by-id /dev/disk/by-id/EXAMPLE-router-disk \
   --fallback-esp-uuid 11111111-2222-3333-4444-555555555555
 ```
@@ -187,72 +144,12 @@ authentication, the menu shows the commands available for the current boot.
 The menu has no arbitrary command, filesystem path or root-login action.
 The serial menu preserves the persistent default. After acceptance the new
 release is the default. The serial menu then offers `status` and `exit`.
-For manual recovery, use the firmware console to reach the bootloader or
-boot the independently signed recovery medium.
+For manual rollback, use the firmware console to reach the bootloader.
 
-## Independent recovery media
+## Reinstall after hardware failure
 
-Prepare the medium before deployment. Select an accessible serial or
-hypervisor terminal in the recovery build's `hardware.boot.recovery_console`
-(for example, `ttyS0` or `hvc0`). A display-only `tty0` installation shows
-the hold message on its screen. To use interactive recovery, qualify access
-to the selected terminal and boot the prepared medium under the machine's
-Secure Boot trust policy.
-
-Use `lanrith build-recovery` with the same admitted platform and signing inputs
-as a normal build. Provide `--recovery-passphrase-hash`,
-`--recovery-disk-by-id` and, for encrypted-state inspection,
-`--recovery-state-uuid`. Optional `--recovery-offline-inputs` accepts a build-time
-JSON binding of the independently signed release disk for slot inspection.
-Obtain the installed disk aliases, ESP/state partition UUIDs and encrypted state
-UUID from the `recovery` object in `lanrith-image status`. These are observations,
-not credentials or boot authority; every recovery operation rechecks them.
-
-The dedicated recovery image removes the installer entry point. Its release
-has purpose `recovery`; the updater and factory installer reject it as an
-ordinary update or factory payload. Verify and write it using:
-
-```sh
-lanrith verify /releases/recovery --purpose recovery --certificate /private/owner.crt
-sudo python3 scripts/build/make_media.py /releases/recovery --purpose recovery \
-  --certificate /private/owner.crt --target /dev/disk/by-id/usb-EXAMPLE-recovery
-```
-
-The writer requires typed confirmation and verifies the signed partition bytes
-after writing. Boot the medium under Secure Boot using its trusted owner key.
-Firmware enrollment and physical media behavior require qualification on the
-target hardware.
-
-To admit OS slot repair, add `--allow-slot-repair` together with the offline
-release binding and encrypted state UUID. After serial authentication, `repair`
-asks for the offline state key, verifies the signed release and retained state
-formats, and asks for confirmation of the deployment number. For TPM images it
-also verifies the signed PCR policy and tests the existing TPM tokens against
-the recovery boot before writing.
-
-Repair selects the existing slot by its signed partition UUIDs and types. It
-writes and reads back the root, verity and signature partitions, then publishes
-the matching UKI on the ESP. It preserves the partition table, encrypted state
-and other OS slot and returns the target disk to read-only mode. The source
-release remains available for retry after interruption. Select the repaired
-deployment in the bootloader when leaving recovery. Repair requires intact GPT
-identities and a mountable EFI filesystem; it does not repartition the disk.
-
-For offline backup and restore, `--recovery-offline-backup` accepts a JSON file
-with schema `1`, `target_disk_by_id`, `backup_disk_by_id`, `state_partuuid`,
-`state_uuid` and `backup_partuuid`. The backup partition must be ext4, support
-fs-verity, and have label `lanrith-backup`. The recovery, target and backup disks
-must be separate. The image binds these identities; the menu cannot choose
-another target.
-
-`backup` copies the offline encrypted state, authenticates and protects the copy
-with fs-verity, and displays its backup ID and SHA-256 measurement. Retain that
-receipt independently of the backup disk. `restore` requires the offline
-recovery key, the matching receipt and typed confirmation of the backup ID.
-It validates the backup before opening the target for writes and restores the
-LUKS metadata last. An interrupted restore retains the independent backup for
-retry. Restore does not automatically authorize a boot or prove compatibility
-with another image.
-
-Backup age is an operator decision using the separately retained receipt.
-Neither a filename nor a timestamp on the backup media proves freshness.
+Use the latest owner-signed installer and its release passphrase, if protected.
+Boot it, review the replacement target disk, install, and record the new offline
+recovery key. Reinstallation erases existing state on the selected disk, including
+local logs, leases and keys. Restore any required data from your independent
+backups. [Installer instructions](operations.md#prepare-an-installer-or-update)

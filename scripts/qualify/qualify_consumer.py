@@ -5,6 +5,7 @@ import argparse
 import datetime as dt
 import hashlib
 import importlib.util
+import json
 import os
 import secrets
 import shutil
@@ -12,14 +13,20 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+from collections.abc import Iterable
 from pathlib import Path
+from typing import BinaryIO
 
 sys.path.insert(0, str(ROOT := Path(__file__).resolve().parents[2]))
+from lanrith.build import credential_image
 from lanrith.build.executables import build_tool
+from lanrith.build.media import downloads, media
 from lanrith.build.release import trust
 from lanrith.build.release.signing import SIGNING_TMPFS
+from lanrith.compiler import loader
 from lanrith.compiler import render as config
 from lanrith.contracts.release import release
+from lanrith.contracts.release.partitions import GUIDS
 
 MAX_ASSEMBLY_ENTRIES = 200_000
 
@@ -108,6 +115,128 @@ def disposable_authorities(owner: Path, keys: Path, *, tpm_required: bool) -> di
     return authorities
 
 
+def canary_credential(owner: Path, keys: Path) -> dict:
+    """Compile a disposable per-device SSH host key into the installed image."""
+    path = keys / 'canary-host-key'
+    subprocess.run(
+        [
+            build_tool('ssh-keygen'),
+            '-q',
+            '-t',
+            'ed25519',
+            '-N',
+            '',
+            '-C',
+            'lanrith-canary',
+            '-f',
+            path,
+        ],
+        check=True,
+        capture_output=True,
+    )
+    source = owner / 'config.yaml'
+    profile = loader.load(source)
+    name = 'qualification-ssh-key'
+    profile['administration']['host_key_credential'] = name
+    profile.setdefault('credentials', {})[name] = {'file': '/run/private-build/' + name}
+    source.write_bytes(release.canonical(profile))
+    return {name: path.read_bytes()}
+
+
+def check_markers(blocks: Iterable[bytes], markers: tuple[bytes, ...]) -> None:
+    """Look across block boundaries without recording any matched secret."""
+    previous = b''
+    overlap = max(map(len, markers)) - 1
+    for block in blocks:
+        window = previous + block
+        release.require(
+            not any(marker in window for marker in markers),
+            'Canary credentials appeared in the public handoff.',
+        )
+        previous = window[-overlap:]
+
+
+def initrd_blocks(stream: BinaryIO) -> Iterable[bytes]:
+    """Read every four-byte-aligned zstd frame in the UKI's initrd section."""
+    zstandard = importlib.import_module('zstandard')
+    decoder = None
+    for chunk in iter(lambda: stream.read(65536), b''):
+        block = chunk
+        while block:
+            if decoder is None:
+                block = block.lstrip(b'\0')
+                if not block:
+                    break
+                decoder = zstandard.ZstdDecompressor().decompressobj()
+            yield decoder.decompress(block)
+            block = decoder.unused_data
+            if decoder.eof:
+                decoder = None
+    release.require(decoder is None, 'Truncated canary initrd.')
+
+
+def check_canary_boot(image: Path, work: Path, markers: tuple[bytes, ...]) -> None:
+    """Inspect the flashable image's expanded boot root and embedded initrd."""
+    table = json.loads(media.command('sfdisk', '--json', image))['partitiontable']
+    sector = table['sectorsize']
+    (esp,) = [p for p in table['partitions'] if p['name'] == 'esp']
+    (root,) = [p for p in table['partitions'] if p['type'].lower() == GUIDS['root']]
+    split = work / 'bootstrap.erofs'
+    with image.open('rb') as source, split.open('xb') as target:
+        source.seek(root['start'] * sector)
+        remaining = root['size'] * sector
+        while remaining:
+            block = source.read(min(remaining, 1024**2))
+            release.require(block, 'Truncated canary root partition.')
+            target.write(block)
+            remaining -= len(block)
+    unpacked = work / 'root'
+    media.command(
+        'fsck.erofs',
+        '--extract=' + str(unpacked),
+        '--no-preserve-owner',
+        '--no-preserve-perms',
+        split,
+    )
+    for path in unpacked.rglob('*'):
+        if not path.is_symlink() and path.is_file():
+            with path.open('rb') as stream:
+                check_markers(iter(lambda: stream.read(1024**2), b''), markers)
+    binding = json.loads((unpacked / 'usr/share/lanrith/installed.json').read_bytes())
+    release.require(
+        binding['factory_payload']['protected'] is True,
+        'Canary boot root permits plaintext payloads.',
+    )
+    uki, initrd = work / 'boot.efi', work / 'initrd'
+    media.command(
+        'mcopy',
+        '-i',
+        str(image) + '@@' + str(esp['start'] * sector),
+        '::/EFI/Linux/' + binding['uki_name'],
+        uki,
+    )
+    media.command('objcopy', '--dump-section', '.initrd=' + str(initrd), uki)
+    with initrd.open('rb') as stream:
+        check_markers(initrd_blocks(stream), markers)
+
+
+def check_canary_artifacts(artifacts: Path, product: dict, credentials: dict, work: Path) -> None:
+    """Inspect the handoff before the workflow can publish a qualification result."""
+    key = next(iter(credentials.values()))
+    markers = (key.splitlines()[2], credential_image.digest(credentials).encode())
+    for path in artifacts.iterdir():
+        with path.open('rb') as stream:
+            check_markers(iter(lambda: stream.read(1024**2), b''), markers)
+    if len(product['parts']) == 1:
+        image = artifacts / product['name']
+        downloads.collect(artifacts, product)
+    else:
+        image = work / 'installer.img'
+        with image.open('xb') as stream:
+            downloads.collect(artifacts, product, stream)
+    check_canary_boot(image, work, markers)
+
+
 def qualification(owner: Path, output: Path) -> None:
     """Build and qualify the disposable consumer image for the selected owner checkout."""
     release.require(
@@ -119,7 +248,10 @@ def qualification(owner: Path, output: Path) -> None:
             value
             for name, value in os.environ.items()
             if name.startswith('LANRITH_')
-            and name.endswith(('_KEY', '_CERTIFICATE', '_PASSPHRASE_HASH'))
+            and (
+                name.endswith(('_KEY', '_CERTIFICATE', '_PASSPHRASE_HASH'))
+                or name in {'LANRITH_SERVICE_CREDENTIALS', 'LANRITH_RELEASE_PASSPHRASE'}
+            )
         ),
         'The isolated canary must not receive deployment credentials.',
     )
@@ -153,6 +285,7 @@ def qualification(owner: Path, output: Path) -> None:
         # These keys are generated for this test only. No image or private key is
         # uploaded, and this code cannot authorize a deployable owner release.
         os.environ['LANRITH_SIGNING_PROFILE'] = 'repository'
+        credentials = canary_credential(copied, keys)
         bundle = work / 'platform'
         request = consumer.preflight(copied, bundle)
         request_path = work / 'request.json'
@@ -171,6 +304,7 @@ def qualification(owner: Path, output: Path) -> None:
             release.canonical(
                 {
                     'request': request,
+                    'private_repository': False,
                     'admitted_at': dt.datetime.now(dt.UTC).isoformat(),
                     'assessment_sha256': release.file_record(bundle / 'security-assessment.json')[
                         'sha256'
@@ -187,12 +321,15 @@ def qualification(owner: Path, output: Path) -> None:
             os.environ['LANRITH_PCR_CERTIFICATE'] = (copied / 'trust/pcr.crt').read_text()
         if config.load(copied / 'config.yaml')['administration']['serial']['enabled']:
             os.environ['LANRITH_SERIAL_PASSPHRASE_HASH'] = disposable_serial_hash()
+        password = secrets.token_urlsafe(32)
+        os.environ['LANRITH_RELEASE_PASSPHRASE'] = password
+        os.environ['LANRITH_SERVICE_CREDENTIALS'] = credential_image.encode(credentials).decode()
         try:
-            # Both signed payloads are assembled and verified. The canary only
-            # needs their deployment record, so avoid duplicating large archives.
-            consumer.assemble(copied, bundle, request_path, work / 'image', archive_images=False)
+            consumer.assemble(copied, bundle, request_path, work / 'image')
         finally:
             for name in (
+                'LANRITH_RELEASE_PASSPHRASE',
+                'LANRITH_SERVICE_CREDENTIALS',
                 'LANRITH_BOOT_KEY',
                 'LANRITH_BOOT_CERTIFICATE',
                 'LANRITH_SERIAL_PASSPHRASE_HASH',
@@ -200,7 +337,23 @@ def qualification(owner: Path, output: Path) -> None:
                 'LANRITH_PCR_CERTIFICATE',
             ):
                 os.environ.pop(name, None)
-        deployment = release.read(work / 'image/deployment.json', 1024 * 1024)
+        artifacts = work / 'image'
+        index = downloads.verified_index(artifacts, copied / 'trust/boot.crt')
+        release.require(index['protected'], 'Canary distribution is missing protection.')
+        metadata = keys / 'deployment.json'
+        media.command(
+            build_tool('lanrith-age'),
+            'open',
+            artifacts / 'deployment.json.age',
+            metadata,
+            input_text=password,
+        )
+        deployment = release.read(metadata, 1024**2)
+        release.require(
+            json.loads(deployment)['credential_digest'] == credential_image.digest(credentials),
+            'Canary installation omitted its disposable SSH key.',
+        )
+        check_canary_artifacts(artifacts, index['products']['installer'], credentials, work)
         output.write_bytes(
             release.canonical(
                 {

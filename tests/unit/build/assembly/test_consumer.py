@@ -1,6 +1,7 @@
 """Private signing profiles preserve admission and identify their trust model."""
 
 import datetime as dt
+import hashlib
 import json
 import os
 import subprocess
@@ -17,6 +18,51 @@ from lanrith.contracts.release import release
 
 class ConsumerSigningTests(unittest.TestCase):
     """Exercise signing profiles, build failures and the cleanup of private inputs."""
+
+    def test_signing_runner_reconstructs_the_request_from_the_preflight_digest(self) -> None:
+        """Admit identical inputs without uploading a request or trusting a changed digest."""
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        request = root / 'request.json'
+        value = {'schema': 1, 'signing_profile': 'protected'}
+        data = release.canonical(value)
+        arguments = [
+            'consumer',
+            'qualify-signing',
+            '--owner',
+            str(root),
+            '--bundle',
+            str(root),
+            '--request',
+            str(request),
+            '--request-sha256',
+        ]
+        with (
+            patch.dict(os.environ, {'GITHUB_REPOSITORY': 'example/router'}),
+            patch.object(self.consumer, 'preflight', return_value=value),
+            patch.object(self.consumer, 'protections', return_value={'private': False}),
+            patch.object(
+                self.consumer.trust,
+                'lock',
+                return_value={'builder': 'fixture', 'builder_digest': 'a' * 64},
+            ),
+            patch.object(self.consumer, 'run') as invoke,
+        ):
+            with (
+                patch.object(self.consumer.sys, 'argv', [*arguments, 'b' * 64]),
+                self.assertRaisesRegex(release.ReleaseError, 'preflight digest'),
+            ):
+                self.consumer.main()
+            invoke.assert_not_called()
+            self.assertFalse(request.exists())
+
+            with patch.object(
+                self.consumer.sys, 'argv', [*arguments, hashlib.sha256(data).hexdigest()]
+            ):
+                self.consumer.main()
+        self.assertEqual(request.read_bytes(), data)
+        self.assertFalse(
+            json.loads((root / 'signing-admission.json').read_bytes())['private_repository']
+        )
 
     def test_failed_container_restores_cleanup_ownership_and_keeps_original_error(self) -> None:
         """Failed container restores cleanup ownership and keeps original error."""
@@ -155,17 +201,27 @@ class ConsumerSigningTests(unittest.TestCase):
                     self.consumer.protections('example/router')
                 run.assert_not_called()
 
-    def test_both_profiles_reject_public_repositories_and_wrong_release_branches(self) -> None:
-        """Both profiles reject public repositories and wrong release branches."""
+    def test_profiles_record_visibility_and_reject_other_release_branches(self) -> None:
+        """Bind public repository visibility before any signing decision."""
         for profile in ('protected', 'repository'):
-            for metadata in ({'private': False}, {'branch': 'other'}):
+            with (
+                self.subTest(profile=profile),
+                patch.dict(os.environ, {'LANRITH_SIGNING_PROFILE': profile}),
+            ):
+                with patch.object(self.consumer, 'run', side_effect=self.metadata(private=False)):
+                    self.assertFalse(self.consumer.protections('example/router')['private'])
                 with (
-                    self.subTest(profile=profile, metadata=metadata),
-                    patch.dict(os.environ, {'LANRITH_SIGNING_PROFILE': profile}),
-                    patch.object(self.consumer, 'run', side_effect=self.metadata(**metadata)),
+                    patch.object(self.consumer, 'run', side_effect=self.metadata(branch='other')),
                     self.assertRaises(release.ReleaseError),
                 ):
                     self.consumer.protections('example/router')
+
+    def test_public_handoff_requires_password_before_signing(self) -> None:
+        """A public handoff with no secret must stop before touching signing material."""
+        with tempfile.TemporaryDirectory() as temporary, patch.dict(os.environ, {}, clear=True):
+            with self.assertRaisesRegex(release.ReleaseError, 'public owner release'):
+                self.consumer.stage_release_password(Path(temporary), {'private_repository': False})
+            self.assertFalse(any(Path(temporary).iterdir()))
 
     def test_changed_profile_rejects_assembly_before_key_materialization(self) -> None:
         """Changed profile rejects assembly before key materialization."""

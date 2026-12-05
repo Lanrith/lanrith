@@ -38,6 +38,46 @@ jobs:
           python3 scripts/checks/check_source.py
           sudo python3 tests/native/platform/native.py
           sudo python3 tests/native/firewall/packets.py
+  workstation:
+    strategy:
+      matrix:
+        include:
+          - os: macos-15
+            python: python3.12
+          - os: windows-2025
+            python: py -3.12
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify signed downloads and private password entry on the native terminal
+        shell: bash
+        env:
+          LANRITH_WORKSTATION_PTY_TESTS: '1'
+          PYTHONPATH: ${{ runner.temp }}/terminal-driver
+        run: |
+          ${{ matrix.python }} -m pip install --target "$RUNNER_TEMP/terminal-driver" --only-binary=:all: --require-hashes -r tests/requirements-workstation.txt
+          case "$RUNNER_OS-$(uname -m)" in
+            macOS-arm64) package=darwin-arm64.tar.gz; digest=01120ea2cbf0463d4c6bd767f99f3271bbed1cdc8a9aa718a76ba1fe4f01998b ;;
+            macOS-x86_64) package=darwin-amd64.tar.gz; digest=2b233301ad21ab7b1eabd9ae1198a164005fa4928fcdd745d47c39f8593209d7 ;;
+            Windows-X86_64|Windows-x86_64) package=windows-amd64.zip; digest=c56e8ce22f7e80cb85ad946cc82d198767b056366201d3e1a2b93d865be38154 ;;
+            *) exit 1 ;;
+          esac
+          pushd "$RUNNER_TEMP"
+          curl -fsSL --proto '=https' --tlsv1.2 "https://github.com/FiloSottile/age/releases/download/v1.3.1/age-v1.3.1-$package" -o "$package"
+          ${{ matrix.python }} -c 'import hashlib, pathlib, sys; assert hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest() == sys.argv[2]' "$package" "$digest"
+          case "$package" in
+            *.zip) unzip -q "$package" ;;
+            *) tar -xzf "$package" ;;
+          esac
+          export PATH="$PWD/age:$PATH"
+          popd
+          age --version
+          ${{ matrix.python }} -m unittest tests.unit.build.release.test_workstation -v
   workflows:
     runs-on: ubuntu-24.04
     steps:
@@ -94,7 +134,7 @@ jobs:
   required:
     name: Required checks
     if: always()
-    needs: [source, workflows, cache-images]
+    needs: [source, workstation, workflows, cache-images]
     runs-on: ubuntu-24.04
     steps:
       - env:

@@ -89,7 +89,11 @@ def image(component: str, work: Path, inputs: dict) -> str:
         if key
         in (component.upper() + '_BUILDER_OCI', 'DEBIAN_SNAPSHOT', 'DEBIAN_SECURITY_SNAPSHOT')
     }
-    if component != 'mkosi':
+    if component == 'mkosi':
+        values['RELEASE_GO_IMAGE'] = json.loads(
+            (PROJECT / 'builders/alloy/source.json').read_bytes()
+        )['go_image']
+    else:
         values.update(locks(PROJECT / 'builders' / (component + '-source.lock')))
     identifier = hashlib.sha256(
         canonical(

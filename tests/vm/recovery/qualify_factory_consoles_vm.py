@@ -27,6 +27,7 @@ import select
 
 from lanrith.build.executables import build_tool
 from lanrith.build.recovery import media_policy
+from lanrith.build.runtime_files import FACTORY_MODULES, install_modules
 from lanrith.contracts.release.release import canonical, file_record, require
 
 PROJECT = Path(__file__).resolve().parents[3]
@@ -39,6 +40,8 @@ from typing import BinaryIO
 
 sys.path.insert(0, '/usr/lib/lanrith')
 from lanrith.runtime.factory.factory_console import Consoles, require_physical_input
+
+from lanrith.runtime.factory.wizard import Wizard
 
 installed = json.loads(Path('/usr/share/lanrith/installed.json').read_bytes())
 report = open('/dev/ttyS1', 'w', buffering=1)
@@ -59,9 +62,16 @@ try:
         console.write('VM-DISK-CHOICES synthetic-disk\n')
         assert b'VM-DISK-CHOICES' in Path('/dev/vcs1').read_bytes()
         note(stage='choices', monitor_visible=True)
-        selected = console.input('Select synthetic disk: ')
-        assert selected == 'synthetic-disk'
-        assert console.input('Confirm synthetic disk: ') == 'confirm-synthetic'
+        with console.screens() as terminals:
+            ui = Wizard(terminals)
+            note(stage='password')
+            assert ui.password('Unlock synthetic media') == 'synthetic-unlock'
+            note(stage='review')
+            assert ui.dialog('Review', '--defaultno', '--no-button','Back','--yes-button',
+                             'Erase and install', '--yesno', 'Confirm synthetic disk',
+                             '10', '68') is None
+            (console.owner,) = ui.terminals
+        note(stage='back')
         console.private(private)
         owner = console.devices[console.owner][0]
         visible = b'SYNTHETIC-PRIVATE-MATERIAL' in Path('/dev/vcs1').read_bytes()
@@ -113,13 +123,7 @@ def prepare(base: Path, initrd: Path, work: Path) -> None:
         archive.extractall(root, members=map(relative_link, modules), filter='data')
     library = root / 'usr/lib/lanrith/lanrith'
     library.mkdir(parents=True)
-    for name in (
-        '__init__.py',
-        'runtime/factory/factory_console.py',
-        'contracts/release/release.py',
-    ):
-        (library / name).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(PROJECT / 'lanrith' / name, library / name)
+    install_modules(library, FACTORY_MODULES)
     installed = root / 'usr/share/lanrith/installed.json'
     installed.parent.mkdir(parents=True, exist_ok=True)
     consoles = media_policy.specifications({'console': 'tty0', 'recovery_console': 'ttyS0'})
@@ -214,7 +218,13 @@ def _check_console_ownership(
         (b'SYNTHETIC-PRIVATE-MATERIAL' in buffers[serial]) == (owner == 'serial'),
         'Private output crossed physical consoles.',
     )
-    require(b'synthetic-passphrase' not in buffers[serial], 'Secret input was echoed.')
+    require(
+        all(
+            secret not in buffers[serial]
+            for secret in (b'synthetic-passphrase', b'synthetic-unlock')
+        ),
+        'Secret input was echoed.',
+    )
 
 
 @dataclass
@@ -256,6 +266,34 @@ def _qmp_command(
             return
 
 
+def _exercise_widgets(
+    output: _ConsoleOutput, owner: str, serial: socket.socket, enter: Callable[[str], None]
+) -> None:
+    """Unlock a private field and accept the review dialog's safe default."""
+    report = output.report
+    output.expect(report, b'"monitor_visible": true')
+    output.expect(report, b'"stage": "password"')
+    if owner == 'serial':
+        output.expect(serial, b'Unlock synthetic media')
+    else:
+        time.sleep(1)
+    enter('synthetic-unlock')
+    output.expect(report, b'"stage": "review"')
+    if owner == 'serial':
+        output.expect(serial, b'Erase and install')
+    else:
+        time.sleep(1)
+    enter('')
+    output.expect(report, b'"stage": "back"')
+    output.expect(serial, b'Private provisioning continues only')
+    if owner == 'serial':
+        output.expect(serial, b'Private input: ')
+    else:
+        # The VGA private prompt is deliberately absent from serial output.
+        time.sleep(1)
+    enter('synthetic-passphrase')
+
+
 def run_profile(work: Path, owner: str) -> dict:
     """Boot the factory profile and verify its serial ownership and console behavior."""
     args, profile = _factory_qemu_arguments(owner, work)
@@ -294,18 +332,7 @@ def run_profile(work: Path, owner: str) -> dict:
                     )
                     time.sleep(0.025)
 
-        output.expect(report, b'"monitor_visible": true')
-        output.expect(serial, b'Select synthetic disk: ')
-        enter('synthetic-disk')
-        output.expect(serial, b'Confirm synthetic disk: ')
-        enter('confirm-synthetic')
-        output.expect(serial, b'Private provisioning continues only')
-        if owner == 'serial':
-            output.expect(serial, b'Private input: ')
-        else:
-            # The VGA private prompt is deliberately absent from serial output.
-            time.sleep(1)
-        enter('synthetic-passphrase')
+        _exercise_widgets(output, owner, serial, enter)
         _check_console_ownership(owner, output.expect, report, buffers, serial)
         qmp_file.close()
         return {

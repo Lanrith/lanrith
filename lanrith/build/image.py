@@ -29,6 +29,8 @@ def initrd_configuration(snapshot: str, package_manager_tree: str | None = None)
         'udev',
         'bash',
         'less',
+        'whiptail',
+        'ncurses-base',
         'gzip',
         'kmod',
         'dmsetup',

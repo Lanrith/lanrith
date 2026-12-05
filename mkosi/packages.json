@@ -30,6 +30,8 @@
     "e2fsprogs",
     "dosfstools",
     "less",
+    "whiptail",
+    "ncurses-base",
     "gawk",
     "udev",
     "util-linux",

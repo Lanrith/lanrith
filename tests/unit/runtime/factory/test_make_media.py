@@ -1,124 +1,75 @@
-"""Exercise the writer's partition definition with real repart on regular files."""
+"""Exercise the complete image's payload layout using disposable regular files."""
 
-import importlib.util
-import io
 import json
 import shutil
 import subprocess
-import sys
 import tempfile
 import unittest
 from pathlib import Path
-from subprocess import CompletedProcess
-from unittest.mock import patch
 
-SCRIPT = Path(__file__).resolve().parents[4] / 'scripts/build/make_media.py'
-spec = importlib.util.spec_from_file_location('make_media', SCRIPT)
-writer = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(writer)
-
+from lanrith.build.media import distribution, downloads, media
 
 REPART = shutil.which('systemd-repart')
 
 
 class MediaWriterTests(unittest.TestCase):
-    """Check the native media writer with aligned and unaligned artifact sizes."""
+    """Check the GPT and payload that an ordinary raw-image writer receives."""
+
+    def test_only_hosted_downloads_split_the_flashable_image(self) -> None:
+        """Keep a large local image ready to flash and bind each hosted part in order."""
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            source = directory / 'provisioning.raw'
+            source.write_bytes(b'abcdefghijkl')
+            local, hosted = directory / 'local', directory / 'hosted'
+            local.mkdir()
+            hosted.mkdir()
+
+            complete = distribution.publish_file(source, local, 'installer.img', None)
+            split = distribution.publish_file(source, hosted, 'installer.img', 4)
+
+            self.assertEqual((local / 'installer.img').read_bytes(), source.read_bytes())
+            self.assertEqual(len(complete['parts']), 1)
+            self.assertEqual(len(split['parts']), 3)
+            self.assertEqual(split['sha256'], complete['sha256'])
+            downloads.collect(hosted, split)
 
     @unittest.skipUnless(
-        REPART and shutil.which('mkfs.ext4'),
+        REPART and shutil.which('mkfs.ext4') and shutil.which('sfdisk'),
         'native repart and ext4 tools are required',
     )
-    def test_native_payload_definition_accepts_aligned_and_unaligned_artifacts(self) -> None:
-        """Native payload definition accepts aligned and unaligned artifacts."""
+    def test_payload_partition_preserves_the_existing_boot_partitions(self) -> None:
+        """The complete flashable image includes its payload before flashing."""
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / 'payload'
+            source.mkdir()
+            (source / 'profile').write_bytes(b'x' * 4096)
+            (source / 'disk').write_bytes(b'y' * 17)
+            definitions = root / 'boot'
+            definitions.mkdir()
+            (definitions / '10-root.conf').write_text(
+                '[Partition]\nType=root-x86-64\nSizeMinBytes=4M\nSizeMaxBytes=4M\n'
+            )
+            image = root / 'installer.img'
+            subprocess.run(
+                [
+                    REPART,
+                    '--empty=create',
+                    '--dry-run=no',
+                    '--offline=yes',
+                    '--size=auto',
+                    '--definitions=' + str(definitions),
+                    str(image),
+                ],
+                check=True,
+                capture_output=True,
+            )
+            before = json.loads(media.command('sfdisk', '--json', image))['partitiontable']
 
-        def check_payload(size: int) -> None:
-            with self.subTest(artifact_bytes=size), tempfile.TemporaryDirectory() as temporary:
-                root = Path(temporary)
-                factory = root / 'factory'
-                factory.mkdir()
-                (factory / 'factory.raw').write_bytes(b'x' * size)
-                target = Path('/dev/disk/by-id/usb-synthetic-media')
-                manifest = {
-                    'artifacts': [
-                        {'role': 'disk', 'name': 'installed.raw', 'size': 1},
-                        {'role': 'provisioner', 'name': 'factory.raw', 'size': size},
-                    ]
-                }
-                executed = []
+            distribution.append_partition(image, source, root)
 
-                def run(*args: str | Path) -> CompletedProcess:
-                    executed.append(args)
-                    if args[0] == 'lsblk':
-                        return subprocess.CompletedProcess(
-                            args,
-                            0,
-                            json.dumps(
-                                {
-                                    'blockdevices': [
-                                        {
-                                            'name': str(target),
-                                            'type': 'disk',
-                                            'tran': 'usb',
-                                            'ro': False,
-                                            'log-sec': 512,
-                                            'size': 512 * 1024**2,
-                                            'mountpoints': [],
-                                        }
-                                    ]
-                                }
-                            ),
-                            '',
-                        )
-                    if args[0] == 'findmnt':
-                        return subprocess.CompletedProcess(args, 0, '{"filesystems": []}', '')
-                    if args[0] == 'systemd-repart':
-                        definitions = next(arg for arg in args if arg.startswith('--definitions='))
-                        # Only this regular disposable file reaches native repart.
-                        # All block-device writes, mounts and discovery are mocked.
-                        actual = subprocess.run(
-                            [
-                                REPART,
-                                definitions,
-                                '--empty=create',
-                                '--dry-run=yes',
-                                '--offline=yes',
-                                '--size=512M',
-                                str(root / 'disposable.raw'),
-                            ],
-                            check=False,
-                            capture_output=True,
-                            text=True,
-                            timeout=60,
-                        )
-                        self.assertEqual(actual.returncode, 0, actual.stderr)
-                    return subprocess.CompletedProcess(args, 0, '', '')
-
-                with (
-                    patch.object(
-                        sys,
-                        'argv',
-                        [
-                            str(SCRIPT),
-                            str(factory),
-                            '--certificate',
-                            str(root / 'controller.crt'),
-                            '--target',
-                            str(target),
-                        ],
-                    ),
-                    patch.object(writer.os, 'geteuid', return_value=0),
-                    patch.object(writer.release, 'verify', return_value=manifest),
-                    patch.object(writer, 'run', side_effect=run),
-                    patch('builtins.input', return_value='ERASE-AND-WRITE ' + str(target)),
-                    patch('sys.stdout', new_callable=io.StringIO),
-                    patch.object(writer.media, 'verify') as verify,
-                ):
-                    writer.main()
-                    verify.assert_called_once_with(
-                        str(target), factory, root / 'controller.crt', manifest
-                    )
-
-                self.assertEqual(sum(args[0] == 'systemd-repart' for args in executed), 1)
-
-        for size in (4096, 17):
-            check_payload(size)
+            after = json.loads(media.command('sfdisk', '--json', image))['partitiontable']
+            parts, payload = media.partitions(before, after)
+            self.assertEqual(len(parts), 1)
+            self.assertEqual(payload['name'], 'lanrith-factory-media')

@@ -6,9 +6,7 @@ or permission to install. Only synthetic signing material and disks are used.
 """
 
 import datetime as dt
-import hashlib
 import shlex
-import subprocess
 import sys
 import tempfile
 from contextlib import ExitStack
@@ -17,7 +15,6 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from lanrith.contracts.release import release
 from tests.vm.platform.vm import (
-    PROJECT,
     Guest,
     GuestHardware,
     ImageBuild,
@@ -32,65 +29,21 @@ from tests.vm.platform.vm import (
 )
 from tests.vm.recovery.fallback_fixture import serial_configuration
 
-CHECK = """import importlib.util, json, os, re, subprocess, sys, tempfile
+CHECK = """import hashlib, os, sys
 from pathlib import Path
-
-sys.path.insert(0, '/usr/lib/lanrith')
-from lanrith.contracts.release import release
-
-spec = importlib.util.spec_from_file_location(
-    'lanrith.build.media.media', '/run/lanrith-media-qualification.py'
-)
-media = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(media)
+size, expected = int(sys.argv[1]), sys.argv[2]
 target = Path('/dev/disk/by-id/virtio-lanrith-readback').resolve(strict=True)
-if target.parent != Path('/dev') or not re.fullmatch(r'[A-Za-z0-9_.-]+', target.name):
-    raise RuntimeError('Synthetic media device is unsafe')
-listing = json.loads(
-    subprocess.run(
-        ['lsblk', '--json', '--paths', '--output', 'NAME,TYPE,PARTLABEL', str(target)],
-        check=True,
-        capture_output=True,
-        timeout=30,
-    ).stdout
-)
-pending = list(listing['blockdevices'])
-matches = []
-while pending:
-    item = pending.pop()
-    pending.extend(item.get('children', []))
-    if item.get('type') == 'part' and item.get('partlabel') == 'lanrith-factory-media':
-        matches.append(item['name'])
-if len(matches) != 1:
-    raise RuntimeError('Synthetic payload device is ambiguous')
-point = Path(tempfile.mkdtemp(prefix='lanrith-test-release.', dir='/run'))
-try:
-    subprocess.run(
-        [
-            'mount',
-            '-t',
-            'ext4',
-            '-o',
-            'ro,noload,nodev,nosuid,noexec',
-            '--',
-            matches[0],
-            str(point),
-        ],
-        check=True,
-        capture_output=True,
-        timeout=30,
-    )
-    if not point.is_mount():
-        raise RuntimeError('Synthetic payload is not mounted')
-    certificate = Path('/usr/share/lanrith/owner.crt')
-    manifest = release.verify(point / 'release', certificate, purpose='factory', image_id='lanrith')
-    media.verify(str(target), point / 'release', certificate, manifest)
-finally:
-    if point.is_mount():
-        subprocess.run(['umount', '--', str(point)], check=True, capture_output=True, timeout=30)
-        if point.is_mount():
-            raise RuntimeError('Synthetic payload remains mounted')
-    point.rmdir()
+assert target.parent == Path('/dev') and target.is_block_device()
+digest = hashlib.sha256()
+with target.open('rb', buffering=0) as stream:
+    while size:
+        block = stream.read(min(1024**2, size))
+        if not block:
+            raise RuntimeError('Truncated synthetic medium')
+        digest.update(block)
+        size -= len(block)
+if digest.hexdigest() != expected:
+    raise RuntimeError('Synthetic medium differs from the signed provisioner')
 print('Synthetic media readback passed.')
 """
 
@@ -168,29 +121,11 @@ def main() -> None:
                     },
                 )
                 root(guest, 'udevadm settle --timeout=30')
-                module = (PROJECT / 'lanrith/build/media/media.py').read_bytes()
-                upload_command = 'sudo sh -c ' + shlex.quote(
-                    'umask 077; cat > /run/lanrith-media-qualification.py'
+                result = root(
+                    guest,
+                    shlex.join(['python3', '-I', '-c', CHECK, str(medium.stat().st_size), before]),
+                    timeout=900,
                 )
-                sent = subprocess.run(
-                    guest.ssh_arguments(upload_command),
-                    check=False,
-                    input=module,
-                    capture_output=True,
-                    env=guest.environment,
-                    timeout=60,
-                )
-                release.require(sent.returncode == 0, 'Synthetic verifier upload failed.')
-                uploaded_hash = root(
-                    guest, 'sha256sum /run/lanrith-media-qualification.py'
-                ).stdout.split()[0]
-                release.require(
-                    uploaded_hash == hashlib.sha256(module).hexdigest().encode('ascii'),
-                    'Synthetic verifier changed during upload.',
-                )
-                sys.stdout.write('Media VM: verifying the read-only virtual medium.\n')
-                sys.stdout.flush()
-                result = root(guest, 'python3 -I -c ' + shlex.quote(CHECK), timeout=900)
                 release.require(
                     b'Synthetic media readback passed.' in result.stdout,
                     'Synthetic media verifier did not complete.',

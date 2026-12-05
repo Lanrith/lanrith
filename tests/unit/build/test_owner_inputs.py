@@ -290,8 +290,8 @@ class OwnerInputTests(unittest.TestCase):
                     second['effective_configuration_sha256'],
                 )
 
-    def test_recovery_cli_loads_both_reviewed_sources_before_real_assembly(self) -> None:
-        """Read both reviewed recovery sources before handing them to assembly."""
+    def test_build_cli_loads_both_reviewed_sources_before_real_assembly(self) -> None:
+        """Read both reviewed owner sources before handing them to assembly."""
         value, options = declaration()
         value['hardware']['boot']['recovery_console'] = 'ttyS0'
         with tempfile.TemporaryDirectory() as temporary:
@@ -300,11 +300,8 @@ class OwnerInputTests(unittest.TestCase):
             write_inputs(root, options)
             base = root / 'base.tar'
             base.write_bytes(b'synthetic-base')
-            credential = root / 'recovery.hash'
-            credential.write_text('scrypt:32768:8:1:' + '1' * 32 + ':' + '2' * 64 + '\n')
-            credential.chmod(0o600)
             arguments = [
-                'build-recovery',
+                'build',
                 str(root / 'config.yaml'),
                 '--qualification',
                 '--base',
@@ -319,10 +316,6 @@ class OwnerInputTests(unittest.TestCase):
                 '1.0.0',
                 '--sequence',
                 '9',
-                '--recovery-passphrase-hash',
-                str(credential),
-                '--recovery-disk-by-id',
-                '/dev/disk/by-id/synthetic-owner-disk',
             ]
             for flag, name in (
                 ('hardware-facts', 'hardware-facts.json'),
@@ -357,4 +350,4 @@ class OwnerInputTests(unittest.TestCase):
                 'map 10.244.31.42 fd42:1000:1000:10::42\n',
                 (overlay / 'etc/tayga-nat64-internal.conf').read_text(),
             )
-            self.assertTrue((root / 'assembly/RECOVERY-ASSEMBLY').exists())
+            self.assertFalse((root / 'assembly/RECOVERY-ASSEMBLY').exists())

@@ -202,6 +202,8 @@ class QualificationTests(unittest.TestCase):
         (project / 'lanrith/runtime/factory/factory_console.py').write_text(
             'synthetic console implementation'
         )
+        for module in ('wizard', 'payload'):
+            (project / f'lanrith/runtime/factory/{module}.py').write_text('synthetic ' + module)
         (project / 'tests/vm/recovery/qualify_factory_consoles_vm.py').write_text(
             'synthetic console test'
         )
@@ -226,6 +228,12 @@ class QualificationTests(unittest.TestCase):
             ],
             'source_sha256': release.file_record(project / 'tests/vm/platform/vm.py')['sha256'],
             'factory_consoles': {
+                'wizard_sha256': release.file_record(project / 'lanrith/runtime/factory/wizard.py')[
+                    'sha256'
+                ],
+                'payload_sha256': release.file_record(
+                    project / 'lanrith/runtime/factory/payload.py'
+                )['sha256'],
                 'implementation_sha256': release.file_record(
                     project / 'lanrith/runtime/factory/factory_console.py'
                 )['sha256'],

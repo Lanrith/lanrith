@@ -17,6 +17,7 @@ from typing import NamedTuple
 
 from lanrith.build import build_inputs, credential_image, owner_inputs
 from lanrith.build.executables import build_tool
+from lanrith.build.media import distribution
 from lanrith.build.qualification import admission
 from lanrith.build.release import archive, trust
 from lanrith.build.release.signing import SIGNING_TMPFS
@@ -320,6 +321,7 @@ class SigningInputs(NamedTuple):
     key: Path
     certificate: str | Path
     serial_hash: Path | None = None
+    release_passphrase: str | None = None
 
 
 def assemble(
@@ -395,6 +397,10 @@ def assemble(
     name = 'lanrith-local-' + uuid.uuid4().hex
     controller = build_tool(engine)
     with signing_space(controller, name) as private:
+        if signing.release_passphrase is not None:
+            path = private / 'release.passphrase'
+            path.write_text(signing.release_passphrase)
+            path.chmod(0o600)
         _stage_service_credentials(private, snapshot, actual)
         _stage_signing_key(private, snapshot, signing.key, signing.certificate)
         if boot_options is not None:
@@ -500,17 +506,20 @@ def assemble(
         image_id = (
             config.load(snapshot / 'config.yaml').get('release', {}).get('image_id', 'lanrith')
         )
+        manifests = {}
         for purpose in ('update', 'factory'):
-            release.verify(
+            manifests[purpose] = release.verify(
                 paths.work / purpose,
                 private / 'boot.crt',
                 policy=release.ReleasePolicy(purpose=purpose, image_id=image_id),
             )
             if actual['credential_digest'] is not None:
                 restrict_release(paths.work / purpose)
-    paths.output.mkdir(mode=0o700, parents=True)
-    for purpose in ('update', 'factory'):
-        shutil.move(paths.work / purpose, paths.output / purpose)
-    (paths.output / 'build-request.json').write_bytes(release.canonical(actual))
-    (paths.output / 'build-request.json').chmod(0o600)
+        distribution.export_verified(
+            paths.work / 'products',
+            paths.output,
+            private / 'boot.crt',
+            manifests['factory'],
+            protected=signing.release_passphrase is not None,
+        )
     return actual

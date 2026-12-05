@@ -1,14 +1,10 @@
 # Reduce the Python deployed on Lanrith routers
 
-The runtime tree contains **59 implementations and 15 package initializers** in 14 service directories plus the package root. The installed-router builder can select 33 implementations. External media and the optional console account for the other 26. The minimal first-install router uses nine. [File-by-file review](runtime-file-review.md) · [Replacement trials](runtime-trial-results.md) · [Image selection](../lanrith/build/runtime_files.py)
+The runtime tree contains **61 implementations and 15 package initializers** in 14 service directories plus the package root. The installed-router builder can select 33 implementations. External media and the optional console account for the other 28. The minimal first-install router uses nine. [File-by-file review](runtime-file-review.md) · [Replacement trials](runtime-trial-results.md) · [Image selection](../lanrith/build/runtime_files.py)
 
 ## What ships
 
 Changing a configured service credential now means deploying a new private image. Its slot contains the final FRR, FreeRADIUS, BIND, directory reader, Alloy and SNMP inputs. The daemons can restart with the signed filesystem mounted read-only. User-supplied SSH host keys follow the same rule. Leases, dynamic DNS updates, generated device identities, SNMP engine history and update transactions have their own persistence rules.
-
-On a production router with Secure Boot enforced, the firmware authenticates the signed boot image and the installed system mounts its EROFS root through dm-verity. A write to a regular file on that root fails, including a write by root. Changing the file for a deployment requires building and signing a new image.
-
-If the underlying storage changes, dm-verity checks each affected block when the kernel reads it. Damage to a block needed for boot can stop that slot from starting. Damage confined to an optional service file can first appear when the service starts later. Persistent service data under `/var` and transient data under `/run` are outside the signed root. A privileged process can also change live kernel or service state. [Image assembly](../lanrith/build/assembly.py) · [Security model](security-model.md#guarantees-after-root-compromise) · [Kernel dm-verity documentation](https://docs.kernel.org/admin-guide/device-mapper/verity.html#theory-of-operation)
 
 | Assembled environment | Runtime modules | Source bytes | Python entry points |
 | --- | ---: | ---: | ---: |
@@ -19,7 +15,7 @@ If the underlying storage changes, dm-verity checks each affected block when the
 | Minimal router with a VPP-owned PCI port | 10 | 153,801 | 4 |
 | Same hardware with diagnostics enabled | 11 | 164,302 | 5 |
 | Default installed initrd | 0 | 0 | 0 |
-| Default external USB provisioner | 7 | 74,785 | 1 |
+| Default external USB provisioner | 9 | 103,374 | 1 |
 
 These counts come from freshly generated overlays. The minimal router still has nine implementations. Sharing the namespace controller across the two network topologies increased its total by 3,351 bytes. The VPP fixture drops one implementation and 7,150 bytes against the reviewed overlay. Selecting a per-device image-supplied SSH host key removes the retained-key helper. Selecting directory policy adds the offline policy-store writer to the USB provisioner.
 
@@ -36,9 +32,9 @@ adds a PID 1 ownership check. Credentialed policy adds retained-state enrollment
 and live binding collection. The DNS observation decoder starts on socket activity.
 The VPP handoff runs for declared hardware. The installed initrd invokes packaged
 systemd programs for normal boot. Provisioning calls `lanrith-factory provision`
-on USB, and independent recovery starts `lanrith-recovery`. [Image selection](../lanrith/build/runtime_files.py)
+on USB. [Image selection](../lanrith/build/runtime_files.py)
 
-## Where the 59 source files go
+## Where the 61 source files go
 
 The columns give each implementation one primary home. Code shared by the router and a recovery medium appears in the router column. The final column includes the optional initrd console, external provisioning and independent recovery. [Router and provisioner](../lanrith/build/runtime_files.py) · [Recovery media](../lanrith/build/recovery/recovery_build.py)
 
@@ -48,7 +44,7 @@ The columns give each implementation one primary home. Code shared by the router
 | `boot/` | 2 | 0 | 0 | 2 |
 | `dhcp/` | 1 | 0 | 1 | 0 |
 | `directory/` | 1 | 0 | 1 | 0 |
-| `factory/` | 4 | 0 | 0 | 4 |
+| `factory/` | 6 | 0 | 0 | 6 |
 | `hardware/` | 2 | 0 | 2 | 0 |
 | `host_access/` | 3 | 1 | 2 | 0 |
 | `logs/` | 1 | 0 | 1 | 0 |
@@ -59,7 +55,7 @@ The columns give each implementation one primary home. Code shared by the router
 | `recovery/` | 19 | 0 | 0 | 19 |
 | `translation/` | 1 | 0 | 1 | 0 |
 | `update/` | 8 | 6 | 1 | 1 |
-| **Total** | **59** | **9** | **24** | **26** |
+| **Total** | **61** | **9** | **24** | **28** |
 
 The source tree also has 15 package initializers. The retired boot and enrollment implementations that historical tests still exercise are under `tests/support/legacy`.
 
@@ -114,7 +110,7 @@ The file-by-file review describes every runtime implementation, its image select
 | --- | --- |
 | `records.py` | Bounds reads from mutable state, including the current boot receipt. |
 | Installed initrd | Uses native verity, crypttab, mount, PCR extension and EFI predecessor checks. Optional authenticated serial failure access adds only its console and authentication modules. |
-| `factory/installer.py`, `factory_console.py`, `deadline.py` | Only the external provisioner selects, confirms, copies and partitions a physical target. The console owns private input. The deadline helper bounds operator input and communicates with PID 1. |
+| `factory/installer.py`, `wizard.py`, `payload.py`, `factory_console.py`, `deadline.py` | Only the external provisioner selects, confirms, copies and partitions a physical target. Newt handles private input on the selected console. The payload reader decrypts and decompresses each signed artifact. The deadline helper bounds operator input and communicates with PID 1. |
 | `boot/device.py`, `boot/measured_boot.py`, `recovery/recovery_key.py` | External environments identify the verified boot disk and validate the release and selected recovery keyslot before an authorized operation. |
 | `update/image_operation.py`, `operations.py`, `slot_state.py` | Authenticate selection, serialize changes, bless counted boots and reconcile interrupted promotion. The same atomic writer publishes private promotion records with mode 0600 and public boot receipts with mode 0644. Status reads PID 1’s latest readiness result. |
 | `update/update.py`, `staging.py` | Verify incoming bytes, select the actual inactive partitions and apply the signed sysupdate definitions on the installed router. |
