@@ -1,7 +1,7 @@
 name: Security freshness watchdog
 on:
   workflow_run:
-    workflows: [Retained release security, Release, Propose dependency updates]
+    workflows: [Retained release security, Release, Propose dependency updates, Security automation canary]
     types: [completed]
   schedule:
     - cron: '43 */6 * * *'

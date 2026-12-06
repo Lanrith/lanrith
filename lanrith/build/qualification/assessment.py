@@ -28,6 +28,7 @@ REVIEWED_WORKFLOWS = frozenset(
         '.github/workflows/build-base.yml',
         '.github/workflows/release.yml',
         '.github/workflows/check.yml',
+        '.github/workflows/automation-canary.yml',
         '.github/workflows/restore-cache.yml',
         '.github/workflows/publish-release.yml',
         '.github/workflows/archive-evidence.yml',

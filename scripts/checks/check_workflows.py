@@ -110,9 +110,31 @@ def check_archive_workflow(value: dict) -> None:
         raise AssertionError(message)
 
 
+def check_automation_canary(value: dict, text: str) -> None:
+    """Canary fixtures can test approval logic but must have no approval or release authority."""
+    job = value['jobs']['exercise']
+    if not (
+        value['permissions'] == {'contents': 'read'}
+        and set(value['jobs']) == {'exercise'}
+        and set(job) == {'runs-on', 'timeout-minutes', 'steps'}
+        and job['runs-on'] == 'ubuntu-24.04'
+        and value[True]['push']['branches'] == ['main']
+        and set(value[True]) == {'push', 'schedule', 'workflow_dispatch'}
+        and 'secrets.' not in text
+        and all(
+            not step.get('uses') or step['uses'].startswith('actions/checkout@')
+            for step in job['steps']
+        )
+    ):
+        message = 'Automation canary must remain read-only, without signing or App authority.'
+        raise AssertionError(message)
+
+
 for path in (root / '.github/workflows').glob('*.yml'):
     text = path.read_text()
     value = yaml.safe_load(text)
+    if path.name == 'automation-canary.yml':
+        check_automation_canary(value, text)
     if not (isinstance(value, dict) and 'permissions' in value):
         raise AssertionError(path.name)
     if 'pull_request_target' in text:

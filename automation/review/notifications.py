@@ -172,7 +172,9 @@ def request_review(repo: str, number: int, head: str, reason: str) -> dict:
     endpoint = 'repos/' + repo + '/pulls/' + str(number)
     pr = api(endpoint)
     require(
-        pr['number'] == number and pr['head']['sha'] == head and pr['base']['ref'] == 'main',
+        pr['number'] == number
+        and pr['head']['sha'] == head
+        and pr['base']['repo']['full_name'] == repo,
         'Human-review subject changed.',
     )
     record = {
@@ -187,6 +189,17 @@ def request_review(repo: str, number: int, head: str, reason: str) -> dict:
     }
     if pr['state'] != 'open' or pr['draft']:
         return record | {'state': 'deferred-draft-or-closed'}
+    return _request_open_review(endpoint, record, pr)
+
+
+def _request_open_review(endpoint: str, record: dict, pr: dict) -> dict:
+    repo, head = record['repository'], record['head_sha']
+    if pr['base']['ref'] != 'main':
+        return record | {
+            'state': 'deferred-non-main-base',
+            'base_ref': pr['base']['ref'],
+            'base_sha': pr['base']['sha'],
+        }
     readiness = qualification(repo, pr)
     if readiness['state'] != 'qualified':
         return defer_request(endpoint, record, readiness)
