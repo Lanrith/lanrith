@@ -470,6 +470,13 @@ def track(repo: str, candidate_path: Path, pr: int | None = None) -> None:
 def resolver_recovered(repo: str, report: Path) -> None:
     """Close only the resolver incident, never the security findings themselves."""
     value = evidence.read(report)
+    if value.get('kind') == 'proposal-result' and value.get('state') == 'proposed-with-blockers':
+        require(
+            value.get('candidate') and value.get('blocked_scans') and value.get('error'),
+            'Partial proposal must retain its candidate and blocked scan evidence.',
+        )
+        blocked_issue(repo, report)
+        return
     require(
         value.get('kind') == 'proposal-result' and value.get('state') in ('current', 'proposed'),
         'Resolver recovery needs a successful complete evaluation.',

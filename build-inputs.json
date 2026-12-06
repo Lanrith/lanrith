@@ -37,7 +37,7 @@
     "builders/alloy/patches/github.com_grafana_snowflake-prometheus-exporter.patch": "94fd8d639043bbbcae3880190c02d39542c92074cae0afab735455bde17eb8ba",
     "builders/alloy/patches/github.com_influxdata_telegraf.patch": "f2c83e89048e58e95cf8570f6e6696380c76f477cfa6d4fd1888b8e788bea95b",
     "builders/alloy/source.json": "0bf0aa88decf5b7c3a11e7ef25faf536a3e2583e33d8b5184bb44bae67647928",
-    "builders/alloy/ui-dependencies.patch": "0652f32a6abf0ce5e5dea5f38bedc704f0c117955794daa2aec58499d505f381",
+    "builders/alloy/ui-dependencies.patch": "bcfe291f9a820d2b1291b57eb22666f52f601950983e8ae7b9a85d968549a855",
     "builders/apt-security.json": "328cd550f3270b439a83b19cd93b3adf9353a5edd8b9c6b4a2fd6318cd9dfb01",
     "builders/build-inputs.lock": "13d9ee9c865cce2824b67e3380adeba61f3161a759d98dd7625b4bd3ee3459fb",
     "builders/chrony-exporter/build.sh": "3bdaca49102efd53f2e659932efd18d8744ac8411cc29facec89daa4bf408578",

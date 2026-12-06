@@ -345,6 +345,7 @@ def main() -> None:
         'package_policy': json.loads((directory / 'package-policy.json').read_text()),
         'custom': custom,
         'debian': (directory / 'debian-security.txt').read_text(),
+        'debian_feed': json.loads((directory / 'debian-feed.json').read_bytes()),
         'package_sources_sha256': file_record(directory / 'package-sources.json')['sha256'],
         'apt_metadata_sha256': file_record(directory / 'apt-metadata')['sha256'],
         'embedded_beyla': embedded_record,

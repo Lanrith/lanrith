@@ -553,6 +553,10 @@ def qualify(
     )
     if not hosted_main:
         return False
+    require(
+        security.get('debian_feed', {}).get('mode', 'current') == 'current',
+        'Production qualification requires current Debian coverage; PR snapshots are ineligible.',
+    )
     commit, run_id, attempt = (
         environment.get(name, '') for name in ('GITHUB_SHA', 'GITHUB_RUN_ID', 'GITHUB_RUN_ATTEMPT')
     )

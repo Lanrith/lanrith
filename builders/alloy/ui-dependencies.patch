@@ -1,5 +1,5 @@
 diff --git a/internal/web/ui/package-lock.json b/internal/web/ui/package-lock.json
-index 46ec505..1873d4c 100644
+index 46ec505..702dea4 100644
 --- a/internal/web/ui/package-lock.json
 +++ b/internal/web/ui/package-lock.json
 @@ -15,7 +15,7 @@
@@ -279,9 +279,9 @@ index 46ec505..1873d4c 100644
 -      "version": "7.0.6",
 -      "resolved": "https://registry.npmjs.org/cross-spawn/-/cross-spawn-7.0.6.tgz",
 -      "integrity": "sha512-uV2QOWP2nWzsy2aMp8aRibhi9dlzF5Hgh5SHaB9OiTGEyDTiJJyx0uy51QXdyWbtAHNua4XJzUKca3OzKUd3vA==",
-+      "version": "7.1.2",
-+      "resolved": "https://registry.npmjs.org/cross-spawn/-/cross-spawn-7.1.2.tgz",
-+      "integrity": "sha512-8BPK2r+sKWC8sDinRwLwrFMq2lXTBBwzYYEB9LiCznfMurOi4FOvQflq3XOLGG+HPdMSVpe+k/s96+AtDEOgPg==",
++      "version": "7.1.1",
++      "resolved": "https://registry.npmjs.org/cross-spawn/-/cross-spawn-7.1.1.tgz",
++      "integrity": "sha512-5C1f5EJPk6MZcJQRmWrfv8T5Vo+9H/OIZTOJdrTAZlmQDeMdmZxMQD6IHJMkvmF253SajbDvJ8UHJy3xjj9tyA==",
        "dev": true,
        "license": "MIT",
        "dependencies": {

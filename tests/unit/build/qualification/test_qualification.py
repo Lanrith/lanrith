@@ -457,6 +457,23 @@ class QualificationTests(unittest.TestCase):
                 )
                 self.assertFalse((directory / 'qualification.json').exists())
 
+    def test_pr_snapshot_allows_behavior_checks_but_blocks_hosted_production_promotion(
+        self,
+    ) -> None:
+        """The same qualified filesystem cannot promote fallback evidence on main."""
+        with tempfile.TemporaryDirectory() as temporary:
+            directory, project, now, _ = self.fixture(Path(temporary))
+            path = directory / 'security.json'
+            security = json.loads(path.read_bytes())
+            security['debian_feed'] = {'mode': 'snapshot'}
+            path.write_bytes(release.canonical(security))
+
+            self.assertFalse(qualification.qualify(directory, project, {}, now=now))
+            with self.assertRaisesRegex(release.ReleaseError, 'current Debian coverage'):
+                qualification.qualify(directory, project, self.hosted_environment(), now=now)
+            self.assertFalse(json.loads(path.read_bytes())['production_qualified'])
+            self.assertFalse((directory / 'qualification.json').exists())
+
     def test_hosted_main_claim_is_bound_to_native_subjects_and_the_new_security_manifest(
         self,
     ) -> None:

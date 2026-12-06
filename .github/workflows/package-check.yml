@@ -90,6 +90,8 @@ jobs:
   build:
     needs: packages
     name: Unsigned filesystem and native qualification
+    outputs:
+      security-current: ${{ steps.qualification.outputs.security-current }}
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     steps:
@@ -112,12 +114,15 @@ jobs:
           artifact-ids: ${{ needs.packages.outputs.artifact-id }}
           path: ${{ runner.temp }}/lanrith-package-stage
           merge-multiple: true
-      - name: Assemble and qualify the exact package stage on a separate VM
+      - id: qualification
+        name: Assemble and qualify the exact package stage on a separate VM
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          args=()
+          if [[ "$GITHUB_EVENT_NAME" == 'pull_request' ]]; then args+=(--pr-advisory-snapshot); fi
           python3 scripts/build/build_base.py --phase image --work "$RUNNER_TEMP/lanrith-work" --output "$RUNNER_TEMP/lanrith-output" \
-            --package-stage "$RUNNER_TEMP/lanrith-package-stage/package-stage.tar.gz"
+            --package-stage "$RUNNER_TEMP/lanrith-package-stage/package-stage.tar.gz" "${args[@]}"
       - name: Retain small qualification reports, including on failure
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -128,3 +133,10 @@ jobs:
             ${{ runner.temp }}/lanrith-output/*.txt
           if-no-files-found: warn
           retention-days: 1
+  current-security:
+    needs: build
+    if: needs.build.outputs.security-current == 'true'
+    name: Current security feeds
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo 'Current security feeds passed in the qualified build.'

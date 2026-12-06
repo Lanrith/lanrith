@@ -35,10 +35,13 @@ KERNEL_PAYLOAD_RE = re.compile(r'linux-image-[0-9][a-z0-9.+~:-]*')
 SCANNER_VERSION = '4'
 
 
+class DebianAuditError(ValueError):
+    """The Debian audit could not establish the required security evidence."""
+
+
 def fail(message: str) -> NoReturn:
-    """Report a Debian vulnerability gate failure and exit with the data error status."""
-    sys.stderr.write(f'Debian vulnerability gate failed: {message}\n')
-    raise SystemExit(65)
+    """Let callers preserve the failure reason before their command exits."""
+    raise DebianAuditError(message)
 
 
 def regular_file(path: Path, maximum_bytes: int | None = None) -> int:
@@ -620,4 +623,8 @@ def main() -> None:
 
 
 if __name__ == '__main__':
-    main()
+    try:
+        main()
+    except DebianAuditError as error:
+        sys.stderr.write(f'Debian vulnerability gate failed: {error}\n')
+        raise SystemExit(65) from None

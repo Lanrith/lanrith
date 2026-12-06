@@ -29,6 +29,7 @@ from automation.review.controller import (
     manual_validation_policy,
     validation_runs,
 )
+from lanrith.build.packages import debian_feed
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -128,12 +129,17 @@ def _branch_refresh(pr: dict, kind: str | None, budget: _RetryBudget) -> tuple:
 
 
 def _validation_recovery(
-    pr: dict, policy: dict, budget: _RetryBudget, clock: dt.datetime
+    pr: dict, policy: dict, budget: _RetryBudget, clock: dt.datetime, *, automatic: bool = False
 ) -> tuple | None:
     repo, number = policy['repository'], pr['number']
     actions, blockers = [], []
     try:
-        validation_runs(repo, pr, manual_validation_policy(repo, number, policy), manual=True)
+        validation_runs(
+            repo,
+            pr,
+            policy if automatic else manual_validation_policy(repo, number, policy),
+            manual=not automatic,
+        )
     except ValidationPendingError as waiting:
         if pr.get('updated_at') and clock - timestamp(pr['updated_at']) > dt.timedelta(hours=24):
             return [], [
@@ -145,12 +151,46 @@ def _validation_recovery(
         return [], []
     except MaintenanceError as failure:
         blockers.append('#' + str(number) + ': ' + str(failure))
+        stale = str(failure).startswith('Validation is stale')
+        if (
+            automatic
+            and repo == 'Lanrith/lanrith'
+            and (
+                stale
+                or str(failure) == 'A mandatory validation job did not pass: Current security feeds'
+            )
+        ):
+            actions.extend(_feed_validation_recovery(pr, policy, budget, stale=stale))
         # A previous successful run can expire before review. Refresh it once per
         # subject; failed/cancelled runs always require a real fix instead.
-        if str(failure).startswith('Validation is stale') and 'validation' not in budget.used:
+        elif stale and 'validation' not in budget.used:
             actions.extend(_stale_validation_actions(pr, policy, budget.subject))
         return actions, blockers
     return None
+
+
+def _feed_validation_recovery(
+    pr: dict, policy: dict, budget: _RetryBudget, *, stale: bool
+) -> list[dict]:
+    if policy['repository'] != 'Lanrith/lanrith' or 'feed-validation' in budget.used:
+        return []
+    try:
+        raw = common.fetch(debian_feed.URL, maximum=debian_feed.MAX_JSON)
+        debian_feed.coverage(raw)
+    except (ValueError, OSError, TypeError):
+        return []
+    selected = dict(
+        policy,
+        required_workflows={
+            path: jobs
+            for path, jobs in policy['required_workflows'].items()
+            if stale or path.endswith('/package-check.yml')
+        },
+    )
+    actions = _stale_validation_actions(pr, selected, budget.subject)
+    for action in actions:
+        action.update(kind='feed-validation', feed_sha256=common.digest(raw), feed_checked_at=now())
+    return actions
 
 
 def _review_recovery(
@@ -237,6 +277,63 @@ def maintenance_decisions(
     return actions, blockers, subjects
 
 
+def build_failure_decisions(
+    repo: str, main: str, attempts: dict, *, get: Callable = api, clock: dt.datetime | None = None
+) -> tuple[list, set]:
+    """Use build failures only as a bounded signal to rescan trusted main."""
+    if repo != 'Lanrith/lanrith':
+        return [], set()
+    subject = 'maintenance:build-security:' + main
+    subjects = {subject}
+    if attempts.get(subject):
+        return [], subjects
+    observed = clock or dt.datetime.now(dt.UTC)
+    failed = []
+    for workflow in ('release.yml', 'package-check.yml'):
+        rows = get(
+            'repos/' + repo + '/actions/workflows/' + workflow + '/runs?status=failure&per_page=100'
+        )['workflow_runs']
+        for row in rows:
+            current = row.get('head_sha') == main or any(
+                p.get('base', {}).get('sha') == main for p in row.get('pull_requests', [])
+            )
+            if (
+                current
+                and row.get('path') == '.github/workflows/' + workflow
+                and row.get('status') == 'completed'
+                and row.get('conclusion') == 'failure'
+                and dt.timedelta(0)
+                <= observed - timestamp(row['updated_at'])
+                <= dt.timedelta(days=1)
+            ):
+                failed.append(row)
+    if not failed:
+        return [], subjects
+    latest = max(failed, key=lambda row: timestamp(row['updated_at']))
+    proposals = get(
+        'repos/' + repo + '/actions/workflows/update-inputs.yml/runs?branch=main&per_page=100'
+    )['workflow_runs']
+    actual = [r for r in proposals if r.get('conclusion') != 'skipped']
+    if any(
+        r['status'] != 'completed' or timestamp(r['created_at']) >= timestamp(latest['updated_at'])
+        for r in actual
+    ):
+        return [], subjects
+    return [
+        {
+            'kind': 'security-scan',
+            'subject': subject,
+            'head': main,
+            'workflow': 'update-inputs.yml',
+            'previous_run': latest['id'],
+            'reason': 'Reassess trusted main after failed build https://github.com/'
+            + repo
+            + '/actions/runs/'
+            + str(latest['id']),
+        }
+    ], subjects
+
+
 def decision(
     pr: dict, policy: dict, attempts: dict, *, main: str, clock: dt.datetime | None = None
 ) -> tuple:
@@ -283,7 +380,7 @@ def decision(
             + str(number)
             + ': PR base metadata is stale; current-main validation is not established.'
         ]
-    validation = _validation_recovery(pr, policy, budget, clock)
+    validation = _validation_recovery(pr, policy, budget, clock, automatic=automatic)
     if validation is not None:
         return validation
     latest = _latest_admission_check(pr, policy)
@@ -330,8 +427,11 @@ def _dispatch_recovery(repo: str, main: str, action: dict) -> None:
         api('repos/' + repo + '/commits/main')['sha'] == main,
         'Protected main advanced before recovery dispatch.',
     )
-    if action['kind'] == 'maintenance':
-        current, _, _ = maintenance_decisions(repo, main, {}, get=api)
+    if action['kind'] in ('maintenance', 'security-scan'):
+        if action['kind'] == 'maintenance':
+            current, _, _ = maintenance_decisions(repo, main, {}, get=api)
+        else:
+            current, _ = build_failure_decisions(repo, main, {}, get=api)
         if any(item['subject'] == action['subject'] for item in current):
             api(
                 'repos/' + repo + '/actions/workflows/' + action['workflow'] + '/dispatches',
@@ -350,7 +450,9 @@ def _dispatch_recovery(repo: str, main: str, action: dict) -> None:
     if action['kind'] in ('refresh', 'merge'):
         # This API operation uses the updater App, so subsequent PR CI runs.
         _update_branch(repo, action)
-    elif action['kind'] == 'validation':
+    elif action['kind'] in ('validation', 'feed-validation'):
+        if action['kind'] == 'feed-validation':
+            debian_feed.coverage(common.fetch(debian_feed.URL, maximum=debian_feed.MAX_JSON))
         api('repos/' + repo + '/actions/runs/' + str(action['run']) + '/rerun', method='POST')
     else:
         workflow = {
@@ -402,6 +504,10 @@ def reconcile(repo: str, output: Path, *, apply: bool = False) -> dict:
     }
     actions, blockers, archives = archive_recovery.decisions(repo, attempts, get=api)
     maintenance, stale, evaluations = maintenance_decisions(repo, main, attempts, get=api)
+    security_scans, scan_subjects = build_failure_decisions(repo, main, attempts, get=api)
+    evaluations.update(scan_subjects)
+    if not any(a.get('workflow') == 'update-inputs.yml' for a in maintenance):
+        actions.extend(security_scans)
     actions.extend(maintenance)
     blockers.extend(stale)
     attempts = {

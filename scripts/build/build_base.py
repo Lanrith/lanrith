@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import argparse
-import gzip
 import hashlib
 import json
 import os
@@ -14,14 +13,13 @@ import stat
 import subprocess
 import sys
 import tarfile
-import urllib.request
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from lanrith.build import components as component_contract
 from lanrith.build import image as image_module
-from lanrith.build.packages import apt_security, frozen_apt, ids_package, package_stage
+from lanrith.build.packages import apt_security, debian_feed, frozen_apt, ids_package, package_stage
 from lanrith.build.resources import build_cache, build_resources
 from lanrith.build.runtime_boundary import verify_runtime
 from lanrith.build.runtime_files import (
@@ -566,12 +564,19 @@ def _collect_security_evidence(
     shutil.copyfile(packages / 'alloy-beyla.scan', args.output / 'alloy-beyla.scan')
     shutil.copyfile(PROJECT / 'build-inputs.json', args.output / 'inputs.json')
     shutil.copyfile(args.work / 'custom-security.json', args.output / 'custom-security.json')
-    with urllib.request.urlopen(
-        'https://security-tracker.debian.org/tracker/data/json', timeout=90
-    ) as response:
-        tracker = response.read(256 * 1024 * 1024 + 1)
-    require(0 < len(tracker) <= 256 * 1024 * 1024, 'Debian tracker exceeds the admission limit.')
-    (args.output / 'tracker.json.gz').write_bytes(gzip.compress(tracker, mtime=0))
+    feed = debian_feed.prepare(args.output, pr_snapshot=args.pr_advisory_snapshot)
+    if feed['mode'] == 'snapshot':
+        message = (
+            'Debian live feed unavailable; unsigned PR qualification uses verified snapshot '
+            + feed['snapshot']['release']
+            + ' assessed at '
+            + feed['snapshot']['assessed_at']
+            + '. Current security evidence is still required for automatic approval and release.'
+        )
+        sys.stdout.write(message + '\n')
+        if os.environ.get('GITHUB_STEP_SUMMARY'):
+            with Path(os.environ['GITHUB_STEP_SUMMARY']).open('a') as summary:
+                summary.write(message + '\n')
     run(
         'docker',
         'run',
@@ -712,6 +717,19 @@ def _qualify_storage(args: argparse.Namespace, builder: str) -> None:
     )
 
 
+def _qualification_outputs(directory: Path) -> None:
+    """Publish separate current-security and production qualification decisions."""
+    if os.environ.get('GITHUB_OUTPUT'):
+        current = json.loads((directory / 'debian-feed.json').read_bytes())['mode'] == 'current'
+        with Path(os.environ['GITHUB_OUTPUT']).open('a') as output:
+            output.write('security-current=' + str(current).lower() + '\n')
+    if json.loads((directory / 'security.json').read_text()).get(
+        'production_qualified'
+    ) is True and os.environ.get('GITHUB_OUTPUT'):
+        with Path(os.environ['GITHUB_OUTPUT']).open('a') as output:
+            output.write('production-qualified=true\n')
+
+
 def main() -> None:
     """Build the base filesystem from the selected package snapshot and build inputs."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -721,7 +739,12 @@ def main() -> None:
     parser.add_argument('--cache-output', type=Path)
     parser.add_argument('--phase', choices=('all', 'packages', 'image'), default='all')
     parser.add_argument('--package-stage', type=Path)
+    parser.add_argument('--pr-advisory-snapshot', action='store_true')
     args = parser.parse_args()
+    require(
+        not args.pr_advisory_snapshot or debian_feed.allow_pr_snapshot(os.environ),
+        'Advisory snapshot fallback is restricted to unsigned pull-request qualification.',
+    )
     args.work = args.work.resolve()
     args.output = args.output.resolve()
     require(not args.work.exists() and not args.output.exists(), 'Build directories must be new.')
@@ -770,11 +793,7 @@ def main() -> None:
         '--directory',
         str(args.output),
     )
-    if json.loads((args.output / 'security.json').read_text()).get(
-        'production_qualified'
-    ) is True and os.environ.get('GITHUB_OUTPUT'):
-        with Path(os.environ['GITHUB_OUTPUT']).open('a') as output:
-            output.write('production-qualified=true\n')
+    _qualification_outputs(args.output)
 
 
 if __name__ == '__main__':

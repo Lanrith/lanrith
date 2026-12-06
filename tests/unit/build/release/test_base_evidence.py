@@ -118,6 +118,7 @@ class BaseArchiveEvidenceTests(unittest.TestCase):
                 member.size = len(metadata)
                 archive.addfile(member, io.BytesIO(metadata))
         (directory / 'inventory.json').write_text(json.dumps({'packages': []}))
+        (directory / 'debian-feed.json').write_text(json.dumps({'mode': 'current'}))
         digest = hashlib.sha256(b'synthetic fixture').hexdigest()
         components = {
             'alloy': {

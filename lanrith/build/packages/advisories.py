@@ -4,7 +4,7 @@ import hashlib
 import json
 import os
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from urllib.parse import quote
 
@@ -211,7 +211,23 @@ def _advisory_details(identities: Sequence[str]) -> tuple:
     return details, complete
 
 
-def report(queries: list, *, diagnostic: Path | None = None) -> dict:
+def _query_response(queries: list, request: Callable | None) -> bytes:
+    if request is not None:
+        return request(
+            'https://api.osv.dev/v1/querybatch', data={'queries': queries}, maximum=16 * 1024 * 1024
+        )
+    http_request = HTTPSRequest(
+        'https://api.osv.dev/v1/querybatch',
+        data=json.dumps({'queries': queries}).encode(),
+        headers={'Content-Type': 'application/json'},
+    )
+    with http_request.open(timeout=90) as response:
+        return response.read(16 * 1024 * 1024 + 1)
+
+
+def report(
+    queries: list, *, diagnostic: Path | None = None, request: Callable | None = None
+) -> dict:
     """Query dependency advisories and retain the findings and optional diagnostics."""
     require(
         isinstance(queries, list) and 0 < len(queries) <= MAX_BATCH_QUERIES,
@@ -225,14 +241,8 @@ def report(queries: list, *, diagnostic: Path | None = None) -> dict:
         'queries_sha256': hashlib.sha256(query_data).hexdigest(),
         'queries': queries,
     }
-    request = HTTPSRequest(
-        'https://api.osv.dev/v1/querybatch',
-        data=json.dumps({'queries': queries}).encode(),
-        headers={'Content-Type': 'application/json'},
-    )
     try:
-        with request.open(timeout=90) as response:
-            raw = response.read(16 * 1024 * 1024 + 1)
+        raw = _query_response(queries, request)
     except OSError as error:
         _write_diagnostic(diagnostic, {**base, 'result': 'error', 'error': type(error).__name__})
         raise
