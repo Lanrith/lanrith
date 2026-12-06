@@ -522,6 +522,16 @@ def validate_npm_manifests(
                     new[path].get(group) == new_package.get(group), 'UI manifest and lock disagree.'
                 )
             continue
+        require(
+            set(old[path]) == set(new[path]),
+            'npm lock metadata changed for '
+            + path
+            + ': added '
+            + ', '.join(sorted(set(new[path]) - set(old[path])))
+            + '; removed '
+            + ', '.join(sorted(set(old[path]) - set(new[path])))
+            + '. Preserve the reviewed toolchain or request a metadata review.',
+        )
         fields = changed_fields(old[path], new[path])
         require(
             fields

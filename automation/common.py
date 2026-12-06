@@ -125,14 +125,44 @@ def safe_path(value: str) -> str:
 def run(
     *arguments: str | bytes | Path, **kwargs: Unpack[RunOptions]
 ) -> subprocess.CompletedProcess:
-    """Run a CI tool with a deadline and report a nonzero exit to the caller."""
-    return subprocess.run(
-        arguments,
-        check=True,
-        stdin=subprocess.DEVNULL,
-        timeout=kwargs.pop('timeout', 120),
-        **kwargs,
-    )
+    """Run a bounded tool; retry only temporary read-only release downloads."""
+    downloading = arguments[:3] == ('gh', 'release', 'download')
+    delays = (1, 3) if downloading else ()
+    timeout = kwargs.pop('timeout', 60 if downloading else 120)
+    for attempt in range(len(delays) + 1):
+        try:
+            return subprocess.run(
+                arguments, check=True, stdin=subprocess.DEVNULL, timeout=timeout, **kwargs
+            )
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+            transient = isinstance(error, subprocess.TimeoutExpired) or transient_api_error(
+                error.stderr or b''
+            )
+            if attempt == len(delays) or not transient:
+                if downloading:
+                    status = re.search(r'HTTP [0-9]{3}\b', str(error.stderr))
+                    category = (
+                        status[0]
+                        if status
+                        else 'transport timeout'
+                        if transient
+                        else 'download error'
+                    )
+                    error.add_note(
+                        'Release evidence download failed after '
+                        + str(attempt + 1)
+                        + ' attempt(s): '
+                        + category
+                        + '. Evidence verification remains required.'
+                    )
+                raise
+            # A failed multi-asset download may already have written its first file.
+            # These are the same requested assets; their digest/signature checks still follow.
+            if '--clobber' not in arguments:
+                arguments = (*arguments, '--clobber')
+            time.sleep(delays[attempt])
+    message = 'Unreachable bounded tool invocation.'
+    raise AssertionError(message)
 
 
 def transient_api_error(error: bytes | str) -> bool:

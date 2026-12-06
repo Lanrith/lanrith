@@ -86,6 +86,23 @@ class WorkflowAssessmentPreflightTests(unittest.TestCase):
         )
         self.assertIn('before the package build', result.stderr)
 
+    def test_canary_cannot_gain_write_authority_even_with_an_updated_assessment_hash(self) -> None:
+        """Recorded test advisories must never carry production approval or release authority."""
+
+        def change(root: Path) -> None:
+            name = '.github/workflows/automation-canary.yml'
+            path = root / name
+            path.write_text(path.read_text().replace('contents: read', 'contents: write'))
+            assessment = root / 'security/slsa-assessment.json'
+            value = json.loads(assessment.read_bytes())
+            value['reviewed_workflows'][name] = hashlib.sha256(path.read_bytes()).hexdigest()
+            assessment.write_text(json.dumps(value))
+
+        result = self.check(change)
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('canary must remain read-only', result.stderr)
+
     def test_deleting_an_assessed_workflow_cannot_bypass_the_preflight(self) -> None:
         """Deleting an assessed workflow cannot bypass the preflight."""
 

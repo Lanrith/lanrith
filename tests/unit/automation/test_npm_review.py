@@ -252,6 +252,7 @@ class NpmReviewTests(unittest.TestCase):
             patch.object(inputs, 'reason', return_value=self.reason),
             patch.object(inputs, 'fetch_json', return_value=metadata),
             patch.object(proposal, 'run', side_effect=run),
+            patch.object(proposal.npm_toolchain, 'environment', return_value={'PATH': '/reviewed'}),
         ):
             result, reasons = proposal.npm_updates(
                 {'commit': PRODUCER}, existing_patch, self.policy
@@ -409,7 +410,8 @@ class NpmReviewTests(unittest.TestCase):
                 'head': {
                     'ref': self.policy['proposal_branch'],
                     'repo': {'full_name': 'Lanrith/lanrith'},
-                }
+                },
+                'base': {'ref': 'main', 'sha': BASE},
             }
             writes = []
 

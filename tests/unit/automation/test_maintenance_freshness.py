@@ -86,9 +86,9 @@ class MaintenanceFreshnessTests(unittest.TestCase):
     def test_first_evaluation_is_recovered_and_other_repositories_are_not_dispatched(self) -> None:
         """Recover a first evaluation only for the platform repository."""
         self.rows = []
-        self.assertEqual(len(self.decide()[0]), 2)
+        self.assertEqual(len(self.decide()[0]), 3)
         self.reads = []
-        self.assertEqual(self.decide(repo='Lanrith/discovery-bridge'), ([], [], set()))
+        self.assertEqual(self.decide(repo='Lanrith/unrelated-repository'), ([], [], set()))
         self.assertEqual(self.reads, [])
 
     def test_clock_anomaly_is_reported_without_dispatch(self) -> None:
@@ -96,4 +96,7 @@ class MaintenanceFreshnessTests(unittest.TestCase):
         self.rows[0]['updated_at'] = (self.clock + dt.timedelta(hours=1)).isoformat()
         actions, blockers, _ = self.decide()
         self.assertEqual(actions, [])
-        self.assertEqual(len(blockers), 2)
+        self.assertEqual(
+            {item.split(':', 1)[0] for item in blockers},
+            {'security-audit.yml', 'update-inputs.yml', 'automation-canary.yml'},
+        )
