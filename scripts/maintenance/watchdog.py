@@ -10,11 +10,55 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from automation.common import api, digest, document, pages, require, run, timestamp
+from automation.common import api, canonical, digest, document, pages, require, run, timestamp
 from automation.review import notifications
 
 TITLE = 'Security maintenance requires attention'
 OLD_TITLE = 'Security assessment has not succeeded within 48 hours'
+
+
+def notification_state(
+    findings: list[str],
+    issues: list[dict],
+    stable: dict | None,
+    *,
+    clock: dt.datetime | None = None,
+) -> tuple[dict, bool]:
+    """Alert on new conditions and daily reminders while retaining the unresolved incident."""
+    observed = clock or dt.datetime.now(dt.UTC)
+    signature = digest(
+        canonical(
+            {
+                'release': stable['tag_name'] if stable else None,
+                'conditions': sorted(f.split(' — ', 1)[0] for f in findings),
+            }
+        )
+    )
+    for issue in issues:
+        match = re.search(r'<!-- watchdog-notification\n(\{[^\n]+\})\n-->', issue.get('body') or '')
+        if match:
+            try:
+                previous = document(match[1].encode())
+                age = observed - timestamp(previous['last_notified_at'])
+                if previous['signature'] == signature and dt.timedelta(0) <= age < dt.timedelta(
+                    hours=24
+                ):
+                    return previous, False
+            except (ValueError, KeyError, TypeError):
+                pass
+    return {'signature': signature, 'last_notified_at': observed.isoformat()}, True
+
+
+def report_blocked(body: str, *, changed: bool) -> None:
+    """Keep the incident visible while issuing only new-condition and reminder alerts."""
+    sys.stdout.write('Security maintenance remains blocked; the assigned incident is open.\n')
+    if os.environ.get('GITHUB_STEP_SUMMARY'):
+        with Path(os.environ['GITHUB_STEP_SUMMARY']).open('a') as summary:
+            summary.write(body)
+    if changed:
+        msg = 'Security maintenance requires attention: new condition or daily reminder.'
+        raise SystemExit(msg)
+    sys.stdout.write('Unchanged incident recorded; duplicate failure notification suppressed.\n')
 
 
 def assess(
@@ -37,6 +81,7 @@ def assess(
         'maintenance-reconcile.yml',
         'prepare-workflow-updates.yml',
         'cleanup-artifacts.yml',
+        'automation-canary.yml',
     ):
         rows = api(
             'repos/' + repo + '/actions/workflows/' + workflow + '/runs?branch=main&per_page=100'
@@ -81,6 +126,13 @@ def assess(
                 'No completed dependency evaluation within 8 hours; the six-hour proposal '
                 'schedule needs attention.'
             )
+        if workflow == 'automation-canary.yml' and (
+            not latest
+            or not dt.timedelta(0)
+            <= observed_at - timestamp(latest['updated_at'])
+            <= dt.timedelta(hours=30)
+        ):
+            findings.append('No completed security automation canary within 30 hours.')
     return findings, max(
         stable, key=lambda r: tuple(map(int, r['tag_name'][1:].split('.')))
     ) if stable else None
@@ -166,6 +218,7 @@ def main() -> None:
         if i['title'] in (TITLE, OLD_TITLE) and 'pull_request' not in i
     ]
     if findings:
+        notice, changed = notification_state(findings, issues, stable)
         body = (
             'State: **blocked; no claim of completed remediation**.\n\n'
             + '\n'.join('- ' + f for f in findings)
@@ -174,6 +227,9 @@ def main() -> None:
             'a PR is created only when a verified update candidate is available. '
             'This issue closes only after a healthy assessment and verified immutable '
             'publication.\n'
+            + '\n<!-- watchdog-notification\n'
+            + canonical(notice).decode().replace('\n', '').strip()
+            + '\n-->\n'
         )
         payload = {'title': TITLE, 'body': body}
         if issues:
@@ -191,8 +247,8 @@ def main() -> None:
         ):
             if issue['title'] == TITLE and 'pull_request' not in issue:
                 notifications.assign_attention(repo, issue['number'])
-        msg = 'Security maintenance requires attention.'
-        raise SystemExit(msg)
+        report_blocked(body, changed=changed)
+        return
     if issues:
         audit = verified_publication(repo, releases, stable)
         if audit:

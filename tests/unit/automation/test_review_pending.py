@@ -284,7 +284,10 @@ class PendingAdmissionTests(unittest.TestCase):
     def setUp(self) -> None:
         """Prepare completed and pending validation results for the manual admission check."""
         self.policy = policy()
-        self.pr = {'head': {'ref': 'security/manual-repair', 'repo': {'full_name': REPO}}}
+        self.pr = {
+            'head': {'ref': 'security/manual-repair', 'repo': {'full_name': REPO}},
+            'base': {'ref': 'main', 'sha': BASE, 'repo': {'full_name': REPO}},
+        }
         self.record = evidence.decision(
             {},
             head=HEAD,
@@ -377,6 +380,27 @@ class PendingAdmissionTests(unittest.TestCase):
         self.assertIn('Waiting', self.checks[0]['output']['title'])
         self.assertIn(str(self.waiting[0]['run_id']), self.checks[0]['output']['summary'])
         self.assertFalse(any(endpoint.endswith('/reviews') for endpoint, _ in self.writes))
+
+    def test_stacked_pr_waits_for_main_without_claiming_qualification_or_approval(self) -> None:
+        """A non-main base needs action, without a crashing notification or green admission."""
+        self.pr['base']['ref'] = 'feature/parent'
+        self.record['findings'] = []
+
+        result, validation = self.admit()
+
+        validation.assert_not_called()
+        self.assertEqual(result['admission_check']['conclusion'], 'action_required')
+        self.assertEqual(result['admission_state'], 'awaiting-main-base')
+        self.assertFalse(result['eligible'])
+        self.assertIsNone(result['approval'])
+        self.assertIn('fresh qualification', self.checks[0]['output']['summary'])
+
+        self.pr['base']['ref'] = 'main'
+        result, validation = self.admit()
+
+        validation.assert_called_once()
+        self.assertIsNone(result['admission_check']['conclusion'])
+        self.assertEqual(result['validation_pending'], self.waiting)
 
     def test_snapshot_candidate_can_receive_human_review_without_app_approval(self) -> None:
         """An outage does not prevent a qualified candidate from taking the human path."""

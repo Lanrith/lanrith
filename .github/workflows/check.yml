@@ -33,6 +33,8 @@ jobs:
           sudo install -m 0755 "$RUNNER_TEMP/ntp-tools/chrony_exporter" /usr/bin/prometheus-chrony-exporter
       - name: Python formatting, lint, package boundaries and unit tests
         run: make -k check-python PYTHON="$RUNNER_TEMP/test-env/bin/python" RUFF="$RUNNER_TEMP/test-env/bin/ruff"
+      - name: Replay a security update with the pinned npm resolver and offline feeds
+        run: '"$RUNNER_TEMP/test-env/bin/python" tests/native/automation/npm_resolver.py'
       - name: Source checks and native service parsers
         run: |
           python3 scripts/checks/check_source.py

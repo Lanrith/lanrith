@@ -22,7 +22,7 @@ from automation.common import (
     sha,
     timestamp,
 )
-from automation.maintenance import archive_recovery
+from automation.maintenance import archive_recovery, controller_recovery
 from automation.review import notifications
 from automation.review.controller import (
     ValidationPendingError,
@@ -236,9 +236,13 @@ def maintenance_decisions(
 ) -> tuple[list, list, set]:
     """Recover missed cron evaluations once per observed run, never a PR build."""
     if repo != 'Lanrith/lanrith':
-        return [], [], set()
+        return controller_recovery.decisions(repo, main, attempts, get=get, clock=clock)
     actions, blockers, subjects = [], [], set()
-    for workflow, hours in (('security-audit.yml', 12), ('update-inputs.yml', 6)):
+    for workflow, hours in (
+        ('security-audit.yml', 12),
+        ('update-inputs.yml', 6),
+        ('automation-canary.yml', 24),
+    ):
         rows = get(
             'repos/' + repo + '/actions/workflows/' + workflow + '/runs?branch=main&per_page=100'
         )['workflow_runs']
