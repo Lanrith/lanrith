@@ -827,6 +827,13 @@ def update_check(
     return api(endpoint, method='PATCH', payload=payload)
 
 
+def _record_stacked_admission(record: dict, *, stacked: bool) -> None:
+    if stacked:
+        record['eligible'] = False
+        record['validation_pending'] = []
+        record['admission_state'] = 'awaiting-main-base'
+
+
 def admission(
     pull_request: PullRequest,
     decision_path: Path,
@@ -838,6 +845,7 @@ def admission(
     """Publish qualification status for manual PRs without granting them App approval."""
     record, policy = inspect(pull_request.repo, pull_request.number, reviewer_source, decision_path)
     pr = api('repos/' + pull_request.repo + '/pulls/' + str(pull_request.number))
+    stacked = pr['base']['ref'] != 'main'
     qualified_manual = (
         record.get('candidate', {}).get('requires_human') is True
         and bool(record['findings'])
@@ -851,9 +859,10 @@ def admission(
         and pr['head']['repo']['full_name'] == pull_request.repo
         and not qualified_manual
         and not snapshot_manual
+        and not stacked
     )
-    error, pending = None, record.get('validation_pending', [])
-    if not automatic:
+    error, pending = None, [] if stacked else record.get('validation_pending', [])
+    if not automatic and not stacked:
         pending = []
         try:
             manual_policy = manual_validation_policy(pull_request.repo, pull_request.number, policy)
@@ -865,10 +874,11 @@ def admission(
             record['validation'] = waiting.completed
         except (MaintenanceError, KeyError, OSError, ValueError) as failure:
             error = str(failure)
-    elif not record['eligible'] and (record['findings'] or not pending):
+    elif automatic and not record['eligible'] and (record['findings'] or not pending):
         error = '; '.join(record['findings'])
         require(error, 'Ineligible decision has no failure or pending validation.')
     record['validation_pending'] = pending
+    _record_stacked_admission(record, stacked=stacked)
     if notify and (not automatic or policy['mode'] == 'report-only' or error):
         record['human_review_request'] = notifications.request_review(
             pull_request.repo,
@@ -936,7 +946,7 @@ def admission(
     else:
         check = api('repos/' + pull_request.repo + '/check-runs', method='POST', payload=payload)
     require(check['app']['id'] == app_id, 'Check did not come from the configured reviewer App.')
-    conclusion = 'failure' if error else 'success'
+    conclusion = 'action_required' if stacked else 'failure' if error else 'success'
     # In enforcement mode an automatic candidate needs the separately submitted approval too.
     if not error and (pending or (automatic and policy['mode'] == 'enforce')):
         conclusion = None
@@ -956,7 +966,12 @@ def admission(
                 'completed_at': now(),
                 'output': {
                     'title': 'Qualification ' + conclusion,
-                    'summary': error
+                    'summary': (
+                        'This stacked PR must target main and pass fresh qualification before '
+                        'admission or a human review request. No automatic approval was granted.'
+                    )
+                    if stacked
+                    else error
                     or (
                         'Policy-eligible pilot; human approval required.'
                         if automatic

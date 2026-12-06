@@ -3,7 +3,6 @@
 import datetime as dt
 import importlib.util
 import json
-import os
 import re
 import subprocess
 import sys
@@ -31,6 +30,7 @@ from automation.dependencies import (
     go_dependencies,
     inputs,
     native_sources,
+    npm_toolchain,
     published_go,
     python_dependencies,
 )
@@ -343,6 +343,7 @@ def npm_updates(pin: dict, patch: bytes, policy: dict) -> tuple:
     targets = {**fixes, **direct}
     with tempfile.TemporaryDirectory(prefix='lanrith-ui-proposal.') as temporary:
         root = Path(temporary)
+        npm_environment = npm_toolchain.environment(pin, root)
         ui = root / 'internal/web/ui'
         ui.mkdir(parents=True)
         for name in ('package.json', 'package-lock.json'):
@@ -365,7 +366,7 @@ def npm_updates(pin: dict, patch: bytes, policy: dict) -> tuple:
             '--save-exact',
             *(name + '@' + value for name, value in sorted(targets.items())),
             cwd=ui,
-            env={**os.environ, 'npm_config_cache': str(root / 'npm-cache')},
+            env=npm_environment,
             capture_output=True,
             timeout=300,
         )
@@ -379,7 +380,7 @@ def npm_updates(pin: dict, patch: bytes, policy: dict) -> tuple:
             '--no-audit',
             '--no-fund',
             cwd=ui,
-            env={**os.environ, 'npm_config_cache': str(root / 'npm-cache')},
+            env=npm_environment,
             capture_output=True,
             timeout=300,
         )

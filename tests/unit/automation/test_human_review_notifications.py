@@ -182,6 +182,22 @@ class HumanNotificationTests(unittest.TestCase):
         ):
             return notify.route(REPO, 12, SOURCE, enabled)
 
+    def test_stacked_pr_defers_without_requesting_review_or_crashing(self) -> None:
+        """A feature base cannot inherit main qualification or trigger premature review."""
+        self.pr['base']['ref'] = 'feature/parent'
+
+        record = self.request()
+
+        self.assertEqual(record['state'], 'deferred-non-main-base')
+        self.assertEqual(record['base_sha'], BASE)
+        self.assertEqual(self.writes, [])
+
+        self.pr['base']['ref'] = 'main'
+        self.jobs[100]['jobs'][0]['conclusion'] = 'failure'
+
+        self.assertEqual(self.request()['state'], 'deferred-ci-unqualified')
+        self.assertEqual(self.requests, [])
+
     def test_request_posts_only_the_configured_human_and_never_an_approval(self) -> None:
         """Request posts only the configured human and never an approval."""
         self.assertEqual(self.request()['state'], 'requested')

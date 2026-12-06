@@ -1,0 +1,53 @@
+name: Security automation canary
+on:
+  schedule:
+    - cron: '11 3 * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - automation/**
+      - scripts/maintenance/**
+      - tests/native/automation/**
+      - tests/fixtures/automation/**
+      - tests/unit/automation/**
+      - security/update-policy.json
+      - builders/alloy/source.json
+      - .github/workflows/automation-canary.yml
+permissions:
+  contents: read
+concurrency:
+  group: security-automation-canary
+  cancel-in-progress: false
+jobs:
+  exercise:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install reviewed test dependencies
+        run: |
+          python3 -m venv "$RUNNER_TEMP/canary-env"
+          "$RUNNER_TEMP/canary-env/bin/pip" install --only-binary=:all: --require-hashes -r requirements.txt
+      - name: Resolve the recorded security update with offline feeds
+        run: '"$RUNNER_TEMP/canary-env/bin/python" tests/native/automation/npm_resolver.py'
+      - name: Exercise approval, immutable publication and recovery boundaries
+        run: |
+          "$RUNNER_TEMP/canary-env/bin/python" -m unittest \
+            tests.unit.automation.test_maintenance.CandidateTests \
+            tests.unit.automation.test_maintenance.ApprovalBoundaryTests \
+            tests.unit.automation.test_maintenance.DurableApprovalTests \
+            tests.unit.automation.test_maintenance.PublicationCompletionTests \
+            tests.unit.automation.test_review_pending \
+            tests.unit.automation.test_human_review_notifications \
+            tests.unit.automation.test_controller_recovery \
+            tests.unit.automation.test_release_downloads
+      - name: Record canary scope
+        if: always()
+        run: |
+          printf '%s\n' \
+            'This canary uses recorded advisories and a real offline npm resolution.' \
+            'GitHub approval, publication and outage cases use isolated test responses.' \
+            'It grants no repository approval and publishes no production artifacts.' >> "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "manual-automation-reliability-repair",
+  "date": "2026-12-06",
+  "incidents": [
+    {
+      "run": "https://github.com/Lanrith/lanrith/actions/runs/47626436521",
+      "reason": "Hosted runner npm 10.9.9 removed libc compatibility metadata from unrelated locked packages during the two Alloy security fixes. Reproduced against the exact prior source revision.",
+      "repair": "Extract Node 24.22.3/npm 11.19.1 from the already reviewed official Node image digest. Execute resolution without workflow credentials or installation hooks, and retain strict graph and registry-integrity checks."
+    },
+    {
+      "run": "https://github.com/Lanrith/lanrith/actions/runs/47554868767",
+      "reason": "Stacked PR #144 targets a feature branch and the human-review notifier assumed main.",
+      "repair": "Record deferred-non-main-base and an action-required admission. Retargeting main still requires current qualification and independent review."
+    },
+    {
+      "runs": [
+        "https://github.com/Lanrith/lanrith/actions/runs/47583049083",
+        "https://github.com/Lanrith/lanrith/actions/runs/47567303523"
+      ],
+      "reason": "Release evidence downloads failed; later identical downloads succeeded. The original HTTP error was not retained.",
+      "repair": "Retry only temporary read-only downloads, at most three attempts with a sixty-second default per attempt; retain explicitly configured large-asset deadlines. Re-fetch partial assets without bypassing digest, signature or immutable-publication checks. Keep bounded error categories."
+    },
+    {
+      "reason": "Component workflow preparation waited on the vulnerable published platform, but reported an implementation failure.",
+      "repair": "Record waiting only after authenticating matching evidence; malformed, revoked, future-dated and scanner-error evidence remains fatal. Reconciliation resumes preparation once per new healthy controller release and protected component head."
+    },
+    {
+      "reason": "Repeated watchdog executions generated duplicate failure notifications for an unchanged incident.",
+      "repair": "Keep the assigned incident open with current evidence. Notify on changed conditions, a new release or a daily reminder. This does not alter security admission or publication gates."
+    }
+  ],
+  "qualification": {
+    "live_replay": "The exact prior Alloy update succeeds with the pinned resolver: cross-spawn 7.1.0 to 7.1.1 and minimatch 11.0.8 to 11.0.10; all unrelated locked records remain unchanged.",
+    "offline_canary": "A reduced recorded-advisory fixture performs a real offline npm update and fails on unavailable feeds. Runs in PR source checks, after automation changes on main, and daily.",
+    "approval_publication_canary": "Scheduled isolated tests cover candidate identity, independent exact-head approval, durable approval evidence, immutable publication completion, interrupted evidence downloads and deferred review. They do not claim to exercise live GitHub approval or publish a production release.",
+    "required_checks": [
+      "make format-python",
+      "make check-python",
+      "python3 scripts/checks/check_workflows.py",
+      "python3 scripts/checks/check_source.py",
+      "actionlint v1.7.12",
+      "python3 tests/native/automation/npm_resolver.py"
+    ],
+    "denied_paths": [
+      "Mutable or foreign Node images",
+      "Missing or tampered update evidence",
+      "Changed lock graph, install hooks or registry integrity",
+      "Premature human review or automatic approval for stacked PRs",
+      "Invalid controller assessment presented as benign waiting",
+      "Canary workflow acquiring write or signing authority"
+    ],
+    "results": {
+      "python": {
+        "status": "passed",
+        "tests": 1653,
+        "skipped": 48
+      },
+      "scheduled_boundary_cases": {
+        "status": "passed",
+        "tests": 77
+      },
+      "scheduled_clean_environment": "Exact workflow steps passed with only hash-pinned requirements.txt installed.",
+      "static_checks": "Workflow trust boundaries, public source checks, actionlint with existing repository configuration and git diff --check passed."
+    }
+  },
+  "related_feature_repair": {
+    "pull_request": 144,
+    "parent_fix": "5cd891ed0a12777d41d1f377410ecff2f7b16856",
+    "refresh": "aac21c7a32d41458a7653934f166fc97fa20e5e6",
+    "validation": "1660 Python tests passed with 50 skips; workflow and source checks passed. Original three owner commits are unchanged by range-diff. Fresh hosted qualification is required."
+  },
+  "approval": "These control changes require independent human approval after current-head checks pass. This record grants no approval.",
+  "rollout": "After merge, verify immutable platform publication and its retained assessment. Components then propose the newly qualified controller with matching provenance and request human review after CI. Confirm the live approval/merge/release cycle on the next eligible security update."
+}

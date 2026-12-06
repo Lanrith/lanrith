@@ -70,8 +70,9 @@
   "result": "design-assessed",
   "reviewed_workflows": {
     ".github/workflows/archive-evidence.yml": "57767221fbec91e620559625267c0b9865a8ebd9b3cf0ba68b9683ed24a056d4",
+    ".github/workflows/automation-canary.yml": "f596af19a8632cb0d5fce6aaca71e4d5e9566d8143d4874911394dd7c8888876",
     ".github/workflows/build-base.yml": "9e2f8cfd75079aad561afee5a3dc038da33de3b8111fbc40bc906c355d8a1e13",
-    ".github/workflows/check.yml": "62e4aae31bbfb7bb2ad0a22fe7e2cab513446290c127d3e684dbda4d86ec4bdc",
+    ".github/workflows/check.yml": "12c3cfafb298d75fbd530b4c0876833bfd8c5947f170bdc5b1bbb9b153788def",
     ".github/workflows/consumer-qualification.yml": "3e60d5fede055fa7a712e30ef3759f18e814146b22850becbf02cb498288b023",
     ".github/workflows/maintenance-reconcile.yml": "906d5d6b13f1fa869c1ee4ee49005505684c2447e9b726deb77fbbcc41b52d75",
     ".github/workflows/prepare-workflow-updates.yml": "2fcd45f39a3bc8b7ad8ec2455f4e5763e9d2fab8f936c958db8a815f5c4b113f",

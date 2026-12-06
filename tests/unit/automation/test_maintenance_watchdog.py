@@ -6,6 +6,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from automation.common import canonical
+
 spec = importlib.util.spec_from_file_location(
     'maintenance_watchdog', Path(__file__).parents[3] / 'scripts/maintenance/watchdog.py'
 )
@@ -19,6 +21,43 @@ class MaintenanceWatchdogTests(unittest.TestCase):
     def setUp(self) -> None:
         """Pin the watchdog clock so run ages and retry windows are reproducible."""
         self.clock = dt.datetime(2026, 11, 26, 10, tzinfo=dt.UTC)
+
+    def test_duplicate_incident_alerts_are_suppressed_but_new_conditions_and_reminders_are_not(
+        self,
+    ) -> None:
+        """Changing run IDs cannot generate another email for the same unresolved incident."""
+        findings = ['security-audit.yml: failure — https://example.test/runs/1']
+        state, changed = watchdog.notification_state(findings, [], None, clock=self.clock)
+        self.assertTrue(changed)
+        issue = {
+            'body': '<!-- watchdog-notification\n'
+            + canonical(state).decode().replace('\n', '')
+            + '\n-->'
+        }
+
+        _, changed = watchdog.notification_state(
+            ['security-audit.yml: failure — https://example.test/runs/2'],
+            [issue],
+            None,
+            clock=self.clock + dt.timedelta(hours=1),
+        )
+        self.assertFalse(changed)
+        for selected, stable, clock in (
+            ([*findings, 'update-inputs.yml: failure'], None, self.clock),
+            (findings, {'tag_name': 'v0.1.47'}, self.clock),
+            (findings, None, self.clock + dt.timedelta(hours=24)),
+            (findings, None, self.clock - dt.timedelta(hours=1)),
+        ):
+            with self.subTest(findings=selected, stable=stable, clock=clock):
+                self.assertTrue(
+                    watchdog.notification_state(selected, [issue], stable, clock=clock)[1]
+                )
+
+    def test_missing_or_invalid_notification_state_cannot_suppress_attention(self) -> None:
+        """Legacy and malformed issue records require a fresh notification."""
+        for body in ('legacy issue', '<!-- watchdog-notification\n{"bad":true}\n-->'):
+            with self.subTest(body=body):
+                self.assertTrue(watchdog.notification_state(['failure'], [{'body': body}], None)[1])
 
     def row(
         self, identity: int = 1, conclusion: str = 'success', event: str = 'schedule', age: int = 1

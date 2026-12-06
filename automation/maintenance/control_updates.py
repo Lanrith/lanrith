@@ -7,6 +7,7 @@ import tempfile
 from pathlib import Path
 
 from automation.common import (
+    MaintenanceError,
     api,
     canonical,
     contents,
@@ -31,6 +32,32 @@ PIN = re.compile(
     r'([0-9a-f]{40})( # v([0-9]+\.[0-9]+\.[0-9]+))$'
 )
 CONTROLLER = re.compile(r'Lanrith/lanrith/\.github/workflows/[a-z-]+\.yml@[0-9a-f]{40}')
+
+
+class ControllerAssessmentPendingError(MaintenanceError):
+    """An authenticated controller release is still waiting for a healthy assessment."""
+
+
+def assessment_ready(report: dict, selection: dict) -> None:
+    """Separate known waiting conditions from invalid evidence and scanner failures."""
+    require(
+        report['platform_version'] == selection['version']
+        and report['inventory_sha256'] == selection['files']['inventory.json']
+        and not set(selection['files'].values()) & set(report['revoked_sha256'])
+        and not report['scanner_errors']
+        and report['result'] == ('fail' if report['failures'] else 'pass'),
+        'Controller retained security assessment is incomplete or invalid.',
+    )
+    age = dt.datetime.now(dt.UTC) - timestamp(report['assessed_at'])
+    require(age >= dt.timedelta(0), 'Controller assessment is future-dated.')
+    if report['result'] == 'fail' or age > dt.timedelta(hours=18):
+        message = (
+            'Controller '
+            + selection['version']
+            + ' is awaiting a fresh passing security assessment.'
+        )
+        raise ControllerAssessmentPendingError(message)
+    require(not report['failures'], 'Passing controller assessment contains failures.')
 
 
 def proposal_paths(root: Path, repo: str) -> list:
@@ -236,7 +263,13 @@ def controller_source(tools: Path, chosen: dict, releases: list[dict]) -> dict:
             and r['tag_name'].startswith('assessment-')
             and r['tag_name'].endswith(suffix)
         ]
-        require(assessments, 'Controller needs a fresh retained security assessment.')
+        if not assessments:
+            message = (
+                'Controller '
+                + selection['version']
+                + ' is awaiting its retained security assessment.'
+            )
+            raise ControllerAssessmentPendingError(message)
         assessment = max(assessments, key=lambda r: r['tag_name'])
         require(assessment.get('immutable') is True, 'Controller assessment is mutable.')
         download(
@@ -265,18 +298,7 @@ def controller_source(tools: Path, chosen: dict, releases: list[dict]) -> dict:
             '--deny-self-hosted-runners',
             capture_output=True,
         )
-        require(
-            report['result'] == 'pass'
-            and not report['failures']
-            and not report['scanner_errors']
-            and report['platform_version'] == selection['version']
-            and report['inventory_sha256'] == selection['files']['inventory.json']
-            and not set(selection['files'].values()) & set(report['revoked_sha256'])
-            and dt.timedelta(0)
-            <= dt.datetime.now(dt.UTC) - timestamp(report['assessed_at'])
-            <= dt.timedelta(hours=18),
-            'Controller retained security assessment is stale, incomplete or failed.',
-        )
+        assessment_ready(report, selection)
         return {
             'schema': 2,
             'repository': REPO,
