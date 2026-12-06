@@ -2266,7 +2266,7 @@ def boot(guest: Guest, *, manual: bool = False, root_access: bool = True) -> Non
 
     if manual:
         expect(
-            rb'(?:Please enter passphrase|Please enter password|Password:).*',
+            rb'(?:Please enter (?:recovery key|passphrase|password)|Password:).*',
             guest.state_passphrase,
         )
     guest.ready(root_access=root_access)
