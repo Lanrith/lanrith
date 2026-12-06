@@ -113,6 +113,12 @@ def manual_validation_policy(
     """Use the same build-path requirements for admission and review readiness."""
     result = dict(policy)
     if repo == 'Lanrith/lanrith':
+        # A human-reviewed PR may qualify against an attested recent snapshot.
+        # Automatic approval still requires the unmodified policy's live-feed job.
+        result['required_workflows'] = {
+            path: [name for name in jobs if name != 'Current security feeds']
+            for path, jobs in policy['required_workflows'].items()
+        }
         files = (
             pages('repos/' + repo + '/pulls/' + str(number) + '/files?per_page=100')
             if files is None
@@ -136,7 +142,7 @@ def manual_validation_policy(
         )
         if not needs_image:
             result['required_workflows'] = {
-                p: j for p, j in policy['required_workflows'].items() if p.endswith('/check.yml')
+                p: j for p, j in result['required_workflows'].items() if p.endswith('/check.yml')
             }
     return result
 
@@ -837,10 +843,14 @@ def admission(
         and bool(record['findings'])
         and set(record['findings']) <= inputs.HUMAN_REVIEW_FINDINGS
     )
+    snapshot_manual = pull_request.repo == 'Lanrith/lanrith' and record['findings'] == [
+        'A mandatory validation job did not pass: Current security feeds'
+    ]
     automatic = (
         pr['head']['ref'] == policy['proposal_branch']
         and pr['head']['repo']['full_name'] == pull_request.repo
         and not qualified_manual
+        and not snapshot_manual
     )
     error, pending = None, record.get('validation_pending', [])
     if not automatic:

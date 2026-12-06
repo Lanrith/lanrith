@@ -25,8 +25,22 @@ def check_archive_recovery(value: dict) -> None:
     if recovery['permissions'] != {'contents': 'read', 'actions': 'read'}:
         message = 'maintenance-reconcile.yml'
         raise AssertionError(message)
-    if recovery['if'] != "github.ref == 'refs/heads/main'":
+    expected_gate = (
+        "github.ref == 'refs/heads/main' && (github.event_name != 'workflow_run' || "
+        "github.event.workflow_run.name == 'Security freshness watchdog' || "
+        "github.event.workflow_run.conclusion == 'failure')"
+    )
+    if recovery['if'] != expected_gate:
         message = 'maintenance-reconcile.yml'
+        raise AssertionError(message)
+    if value[True]['workflow_run'] != {
+        'workflows': ['Security freshness watchdog', 'Package qualification', 'Release'],
+        'types': ['completed'],
+    }:
+        message = 'Security failures must reach trusted, bounded maintenance reconciliation'
+        raise AssertionError(message)
+    if value['jobs']['reconcile']['if'] != 'always() && ' + expected_gate:
+        message = 'Failure recovery must retain its protected main gate'
         raise AssertionError(message)
     checkout = recovery['steps'][0]['with']
     if checkout != {
@@ -228,6 +242,16 @@ for path in (root / '.github/workflows').glob('*.yml'):
             )
             raise AssertionError(message)
         jobs = value['jobs']
+        current = jobs['current-security']
+        if (
+            current['needs'] != 'build'
+            or current['if'] != "needs.build.outputs.security-current == 'true'"
+            or current['name'] != 'Current security feeds'
+            or jobs['build']['outputs'].get('security-current')
+            != '${{ steps.qualification.outputs.security-current }}'
+        ):
+            msg = 'Automatic approval must distinguish current feeds from PR snapshots'
+            raise AssertionError(msg)
         if jobs['preflight']['uses'] != './.github/workflows/check.yml':
             raise AssertionError(path.name)
         if jobs['cache']['needs'] != 'preflight':

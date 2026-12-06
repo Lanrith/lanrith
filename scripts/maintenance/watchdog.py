@@ -169,7 +169,9 @@ def main() -> None:
         body = (
             'State: **blocked; no claim of completed remediation**.\n\n'
             + '\n'.join('- ' + f for f in findings)
-            + '\n\nInspect the security-update PR and its attested audit records. '
+            + '\n\nInspect the failed runs and their attested audit records. '
+            'A blocked scan or resolver may prevent a security-update PR from being created; '
+            'a PR is created only when a verified update candidate is available. '
             'This issue closes only after a healthy assessment and verified immutable '
             'publication.\n'
         )

@@ -85,6 +85,39 @@ class PendingValidationTests(unittest.TestCase):
             source=review.ValidationSource(get=self.get, clock=self.clock),
         )
 
+    def test_snapshot_job_allows_human_review_but_never_automatic_approval(self) -> None:
+        """The same successful build has separate human and automated admission rules."""
+        self.policy = json.loads((ROOT / 'security/update-policy.json').read_text())
+        self.policy['required_workflows'] = {PACKAGE: self.policy['required_workflows'][PACKAGE]}
+        self.run.update(path=PACKAGE, status='completed', conclusion='success')
+        self.runs = {PACKAGE: [self.run]}
+        self.jobs = {
+            'total_count': 3,
+            'jobs': [
+                {
+                    'id': index,
+                    'name': name,
+                    'status': 'completed',
+                    'conclusion': 'skipped' if name == 'Current security feeds' else 'success',
+                }
+                for index, name in enumerate(self.policy['required_workflows'][PACKAGE])
+            ],
+        }
+        manual = review.manual_validation_policy(
+            REPO, 16, self.policy, files=[{'filename': 'automation/example.py'}]
+        )
+        source = review.ValidationSource(get=self.get, clock=self.clock)
+
+        with self.assertRaisesRegex(MaintenanceError, 'mandatory validation job did not pass'):
+            self.evaluate()
+        result = review.validation_runs(REPO, self.pr, manual, source=source, manual=True)
+        self.assertEqual(len(result), 1)
+        self.assertIn('Current security feeds', self.policy['required_workflows'][PACKAGE])
+        self.assertNotIn('Current security feeds', manual['required_workflows'][PACKAGE])
+        self.jobs['jobs'][0]['conclusion'] = 'failure'
+        with self.assertRaisesRegex(MaintenanceError, 'mandatory validation job did not pass'):
+            review.validation_runs(REPO, self.pr, manual, source=source, manual=True)
+
     def test_validation_finishing_during_a_read_is_compared_with_observation_time(self) -> None:
         """Validation finishing during a read is compared with observation time."""
         current = self.clock
@@ -343,6 +376,25 @@ class PendingAdmissionTests(unittest.TestCase):
         self.assertEqual(self.checks[0]['details_url'], self.waiting[0]['url'])
         self.assertIn('Waiting', self.checks[0]['output']['title'])
         self.assertIn(str(self.waiting[0]['run_id']), self.checks[0]['output']['summary'])
+        self.assertFalse(any(endpoint.endswith('/reviews') for endpoint, _ in self.writes))
+
+    def test_snapshot_candidate_can_receive_human_review_without_app_approval(self) -> None:
+        """An outage does not prevent a qualified candidate from taking the human path."""
+        self.automatic('enforce')
+        self.validation_error = None
+        self.record.update(
+            eligible=False,
+            findings=['A mandatory validation job did not pass: Current security feeds'],
+            validation_pending=[],
+        )
+
+        result, validation = self.admit()
+
+        self.assertEqual(result['admission_check']['conclusion'], 'success')
+        self.assertTrue(result['admission_check']['manual_review_required'])
+        self.assertFalse(result['eligible'])
+        self.assertTrue(validation.call_args.kwargs['manual'])
+        self.assertIsNone(result['approval'])
         self.assertFalse(any(endpoint.endswith('/reviews') for endpoint, _ in self.writes))
 
     def test_automatic_pending_blocks_report_only_and_enforcement_lanes(self) -> None:

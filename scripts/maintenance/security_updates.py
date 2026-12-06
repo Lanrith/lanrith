@@ -18,16 +18,27 @@ from automation.review import notifications, proposal
 
 def _propose(args: argparse.Namespace) -> None:
     repo = args.repository
+    blocked = []
     try:
-        record = proposal.propose(args.owner.resolve(), TOOLS, repo, args.source)
+        record = proposal.propose(args.owner.resolve(), TOOLS, repo, args.source, blocked=blocked)
         evidence.write(
             args.output,
             {
                 'schema': 1,
                 'kind': 'proposal-result',
                 'created_at': now(),
-                'state': 'proposed' if record else 'current',
+                'state': 'proposed-with-blockers'
+                if blocked
+                else 'proposed'
+                if record
+                else 'current',
                 'candidate': record,
+                'blocked_scans': blocked,
+                'error': '; '.join(item['scanner'] + ': ' + item['error'] for item in blocked),
+                'run_url': 'https://github.com/'
+                + repo
+                + '/actions/runs/'
+                + os.environ.get('GITHUB_RUN_ID', 'local'),
             },
         )
         if os.environ.get('GITHUB_OUTPUT'):
@@ -48,6 +59,7 @@ def _propose(args: argparse.Namespace) -> None:
                 'created_at': now(),
                 'state': 'blocked',
                 'error': str(error)[-2000:],
+                'blocked_scans': blocked,
                 'run_url': 'https://github.com/'
                 + repo
                 + '/actions/runs/'

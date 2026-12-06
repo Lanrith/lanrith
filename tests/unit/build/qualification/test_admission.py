@@ -98,6 +98,17 @@ class AdmissionTests(unittest.TestCase):
         security['qualification']['record_sha256'] = digest
         (root / 'security.json').write_bytes(release.canonical(security))
 
+    def test_snapshot_cannot_be_admitted_even_with_other_valid_production_claims(self) -> None:
+        """A fallback marker independently blocks production consumption."""
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            selection, record, security = self.fixture(root)
+            security['debian_feed'] = {'mode': 'snapshot'}
+            self.bind(root, selection, record, security)
+
+            with self.assertRaisesRegex(release.ReleaseError, 'snapshots cannot authorize'):
+                admission.assess(root, selection, NOW)
+
     def test_qualification_freshness_inventory_and_revocation_are_independent_gates(self) -> None:
         """Qualification freshness inventory and revocation are independent gates."""
         with tempfile.TemporaryDirectory() as temporary:
