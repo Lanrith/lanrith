@@ -609,6 +609,24 @@ def directory_metrics(anchors: dict[str, int], endpoints: int) -> str:
     )
 
 
+def _directory_authorities(root: Path, manifest: dict) -> dict[str, int]:
+    ca = root / manifest['ca_file'].lstrip('/')
+    if ca.resolve() != ca or not ca.is_file():
+        msg = 'Directory observer trust bundle is missing or unsafe.'
+        raise ValueError(msg)
+    return directory_trust_metadata(ca.read_bytes())
+
+
+def _finalize_directory(root: Path, formats: set[str]) -> None:
+    placement = root / 'usr/share/lanrith/radius-placement.json'
+    if placement.is_file():
+        _directory_authorities(root, json.loads(placement.read_bytes()))
+    if 'directory-password' in formats and (
+        not placement.is_file() or (root / 'etc/router-policy-agent/runtime/runtime.json').is_file()
+    ):
+        _finalize_reader(root)
+
+
 def finalize_private_configs(root: Path) -> None:
     """Set target service ownership using only the assembled image's group registry."""
     catalog = root / 'usr/share/lanrith/credentials.json'
@@ -619,11 +637,7 @@ def finalize_private_configs(root: Path) -> None:
     manifest = root / 'usr/share/lanrith/directory-health.json'
     if manifest.is_file():
         directory = json.loads(manifest.read_bytes())
-        ca = root / directory['ca_file'].lstrip('/')
-        if ca.resolve() != ca or not ca.is_file():
-            msg = 'Directory observer trust bundle is missing or unsafe.'
-            raise ValueError(msg)
-        metadata = directory_trust_metadata(ca.read_bytes())
+        metadata = _directory_authorities(root, directory)
         textfiles = manifest.parent / 'metrics'
         textfiles.mkdir(exist_ok=True)
         (textfiles / 'directory.prom').write_text(
@@ -649,8 +663,7 @@ def finalize_private_configs(root: Path) -> None:
             os.chown(path, 0, groups[group])
             path.chmod(0o640)
 
-    if 'directory-password' in formats:
-        _finalize_reader(root)
+    _finalize_directory(root, formats)
 
 
 def _finalize_reader(root: Path) -> None:
@@ -1089,6 +1102,7 @@ def finalize_image(
         ('router-metrics', 'runtime/metrics/router_metrics_runtime.py'),
         ('ntp-health', 'runtime/ntp/ntp_health_runtime.py'),
         ('directory-health', 'runtime/directory/directory_runtime.py'),
+        ('radius-placement', 'runtime/directory/placement.py'),
         ('policy-status', 'runtime/policy/status.py'),
         ('policy-runtime', 'runtime/policy/policy_runtime.py'),
     ):

@@ -8,6 +8,9 @@ on:
       signing-profile:
         type: string
         default: protected
+    outputs:
+      request-sha256:
+        value: ${{ jobs.preflight.outputs.request-sha256 }}
     secrets:
       LANRITH_RELEASE_PASSPHRASE:
         required: false
@@ -81,7 +84,7 @@ jobs:
     needs: preflight
     runs-on: ubuntu-24.04
     timeout-minutes: 60
-    environment: ${{ inputs.signing-profile == 'protected' && 'lanrith-signing' || '' }}
+    environment: ${{ inputs.signing-profile != 'repository' && 'lanrith-signing' || '' }}
     permissions:
       contents: read
       actions: read
@@ -122,7 +125,8 @@ jobs:
           sudo apt-get install --yes python3-yaml
       - name: Check the selected private signing profile
         run: python3 tools/scripts/build/consumer.py check-setup --owner owner
-      - name: Reverify the request and fetch the builder before accessing keys
+      - id: admission
+        name: Reverify the request and fetch the builder before accessing keys
         env:
           REQUEST_SHA256: ${{ needs.preflight.outputs.request-sha256 }}
         run: |
@@ -132,6 +136,106 @@ jobs:
         env:
           LANRITH_RELEASE_PASSPHRASE: ${{ secrets.LANRITH_RELEASE_PASSPHRASE }}
           LANRITH_SERVICE_CREDENTIALS: ${{ secrets.LANRITH_SERVICE_CREDENTIALS }}
+          OWNER_SERVICE_0: ${{ secrets[steps.admission.outputs.service_0] }}
+          OWNER_SERVICE_1: ${{ secrets[steps.admission.outputs.service_1] }}
+          OWNER_SERVICE_2: ${{ secrets[steps.admission.outputs.service_2] }}
+          OWNER_SERVICE_3: ${{ secrets[steps.admission.outputs.service_3] }}
+          OWNER_SERVICE_4: ${{ secrets[steps.admission.outputs.service_4] }}
+          OWNER_SERVICE_5: ${{ secrets[steps.admission.outputs.service_5] }}
+          OWNER_SERVICE_6: ${{ secrets[steps.admission.outputs.service_6] }}
+          OWNER_SERVICE_7: ${{ secrets[steps.admission.outputs.service_7] }}
+          OWNER_SERVICE_8: ${{ secrets[steps.admission.outputs.service_8] }}
+          OWNER_SERVICE_9: ${{ secrets[steps.admission.outputs.service_9] }}
+          OWNER_SERVICE_10: ${{ secrets[steps.admission.outputs.service_10] }}
+          OWNER_SERVICE_11: ${{ secrets[steps.admission.outputs.service_11] }}
+          OWNER_SERVICE_12: ${{ secrets[steps.admission.outputs.service_12] }}
+          OWNER_SERVICE_13: ${{ secrets[steps.admission.outputs.service_13] }}
+          OWNER_SERVICE_14: ${{ secrets[steps.admission.outputs.service_14] }}
+          OWNER_SERVICE_15: ${{ secrets[steps.admission.outputs.service_15] }}
+          OWNER_SERVICE_16: ${{ secrets[steps.admission.outputs.service_16] }}
+          OWNER_SERVICE_17: ${{ secrets[steps.admission.outputs.service_17] }}
+          OWNER_SERVICE_18: ${{ secrets[steps.admission.outputs.service_18] }}
+          OWNER_SERVICE_19: ${{ secrets[steps.admission.outputs.service_19] }}
+          OWNER_SERVICE_20: ${{ secrets[steps.admission.outputs.service_20] }}
+          OWNER_SERVICE_21: ${{ secrets[steps.admission.outputs.service_21] }}
+          OWNER_SERVICE_22: ${{ secrets[steps.admission.outputs.service_22] }}
+          OWNER_SERVICE_23: ${{ secrets[steps.admission.outputs.service_23] }}
+          OWNER_SERVICE_24: ${{ secrets[steps.admission.outputs.service_24] }}
+          OWNER_SERVICE_25: ${{ secrets[steps.admission.outputs.service_25] }}
+          OWNER_SERVICE_26: ${{ secrets[steps.admission.outputs.service_26] }}
+          OWNER_SERVICE_27: ${{ secrets[steps.admission.outputs.service_27] }}
+          OWNER_SERVICE_28: ${{ secrets[steps.admission.outputs.service_28] }}
+          OWNER_SERVICE_29: ${{ secrets[steps.admission.outputs.service_29] }}
+          OWNER_SERVICE_30: ${{ secrets[steps.admission.outputs.service_30] }}
+          OWNER_SERVICE_31: ${{ secrets[steps.admission.outputs.service_31] }}
+          OWNER_SERVICE_32: ${{ secrets[steps.admission.outputs.service_32] }}
+          OWNER_SERVICE_33: ${{ secrets[steps.admission.outputs.service_33] }}
+          OWNER_SERVICE_34: ${{ secrets[steps.admission.outputs.service_34] }}
+          OWNER_SERVICE_35: ${{ secrets[steps.admission.outputs.service_35] }}
+          OWNER_SERVICE_36: ${{ secrets[steps.admission.outputs.service_36] }}
+          OWNER_SERVICE_37: ${{ secrets[steps.admission.outputs.service_37] }}
+          OWNER_SERVICE_38: ${{ secrets[steps.admission.outputs.service_38] }}
+          OWNER_SERVICE_39: ${{ secrets[steps.admission.outputs.service_39] }}
+          OWNER_SERVICE_40: ${{ secrets[steps.admission.outputs.service_40] }}
+          OWNER_SERVICE_41: ${{ secrets[steps.admission.outputs.service_41] }}
+          OWNER_SERVICE_42: ${{ secrets[steps.admission.outputs.service_42] }}
+          OWNER_SERVICE_43: ${{ secrets[steps.admission.outputs.service_43] }}
+          OWNER_SERVICE_44: ${{ secrets[steps.admission.outputs.service_44] }}
+          OWNER_SERVICE_45: ${{ secrets[steps.admission.outputs.service_45] }}
+          OWNER_SERVICE_46: ${{ secrets[steps.admission.outputs.service_46] }}
+          OWNER_SERVICE_47: ${{ secrets[steps.admission.outputs.service_47] }}
+          OWNER_SERVICE_48: ${{ secrets[steps.admission.outputs.service_48] }}
+          OWNER_SERVICE_49: ${{ secrets[steps.admission.outputs.service_49] }}
+          OWNER_SERVICE_50: ${{ secrets[steps.admission.outputs.service_50] }}
+          OWNER_SERVICE_51: ${{ secrets[steps.admission.outputs.service_51] }}
+          OWNER_SERVICE_52: ${{ secrets[steps.admission.outputs.service_52] }}
+          OWNER_SERVICE_53: ${{ secrets[steps.admission.outputs.service_53] }}
+          OWNER_SERVICE_54: ${{ secrets[steps.admission.outputs.service_54] }}
+          OWNER_SERVICE_55: ${{ secrets[steps.admission.outputs.service_55] }}
+          OWNER_SERVICE_56: ${{ secrets[steps.admission.outputs.service_56] }}
+          OWNER_SERVICE_57: ${{ secrets[steps.admission.outputs.service_57] }}
+          OWNER_SERVICE_58: ${{ secrets[steps.admission.outputs.service_58] }}
+          OWNER_SERVICE_59: ${{ secrets[steps.admission.outputs.service_59] }}
+          OWNER_SERVICE_60: ${{ secrets[steps.admission.outputs.service_60] }}
+          OWNER_SERVICE_61: ${{ secrets[steps.admission.outputs.service_61] }}
+          OWNER_SERVICE_62: ${{ secrets[steps.admission.outputs.service_62] }}
+          OWNER_SERVICE_63: ${{ secrets[steps.admission.outputs.service_63] }}
+          OWNER_SERVICE_64: ${{ secrets[steps.admission.outputs.service_64] }}
+          OWNER_SERVICE_65: ${{ secrets[steps.admission.outputs.service_65] }}
+          OWNER_SERVICE_66: ${{ secrets[steps.admission.outputs.service_66] }}
+          OWNER_SERVICE_67: ${{ secrets[steps.admission.outputs.service_67] }}
+          OWNER_SERVICE_68: ${{ secrets[steps.admission.outputs.service_68] }}
+          OWNER_SERVICE_69: ${{ secrets[steps.admission.outputs.service_69] }}
+          OWNER_SERVICE_70: ${{ secrets[steps.admission.outputs.service_70] }}
+          OWNER_SERVICE_71: ${{ secrets[steps.admission.outputs.service_71] }}
+          OWNER_SERVICE_72: ${{ secrets[steps.admission.outputs.service_72] }}
+          OWNER_SERVICE_73: ${{ secrets[steps.admission.outputs.service_73] }}
+          OWNER_SERVICE_74: ${{ secrets[steps.admission.outputs.service_74] }}
+          OWNER_SERVICE_75: ${{ secrets[steps.admission.outputs.service_75] }}
+          OWNER_SERVICE_76: ${{ secrets[steps.admission.outputs.service_76] }}
+          OWNER_SERVICE_77: ${{ secrets[steps.admission.outputs.service_77] }}
+          OWNER_SERVICE_78: ${{ secrets[steps.admission.outputs.service_78] }}
+          OWNER_SERVICE_79: ${{ secrets[steps.admission.outputs.service_79] }}
+          OWNER_SERVICE_80: ${{ secrets[steps.admission.outputs.service_80] }}
+          OWNER_SERVICE_81: ${{ secrets[steps.admission.outputs.service_81] }}
+          OWNER_SERVICE_82: ${{ secrets[steps.admission.outputs.service_82] }}
+          OWNER_SERVICE_83: ${{ secrets[steps.admission.outputs.service_83] }}
+          OWNER_SERVICE_84: ${{ secrets[steps.admission.outputs.service_84] }}
+          OWNER_SERVICE_85: ${{ secrets[steps.admission.outputs.service_85] }}
+          OWNER_SERVICE_86: ${{ secrets[steps.admission.outputs.service_86] }}
+          OWNER_SERVICE_87: ${{ secrets[steps.admission.outputs.service_87] }}
+          OWNER_SERVICE_88: ${{ secrets[steps.admission.outputs.service_88] }}
+          OWNER_SERVICE_89: ${{ secrets[steps.admission.outputs.service_89] }}
+          OWNER_SERVICE_90: ${{ secrets[steps.admission.outputs.service_90] }}
+          OWNER_SERVICE_91: ${{ secrets[steps.admission.outputs.service_91] }}
+          OWNER_SERVICE_92: ${{ secrets[steps.admission.outputs.service_92] }}
+          OWNER_SERVICE_93: ${{ secrets[steps.admission.outputs.service_93] }}
+          OWNER_SERVICE_94: ${{ secrets[steps.admission.outputs.service_94] }}
+          OWNER_SERVICE_95: ${{ secrets[steps.admission.outputs.service_95] }}
+          OWNER_SERVICE_96: ${{ secrets[steps.admission.outputs.service_96] }}
+          OWNER_SERVICE_97: ${{ secrets[steps.admission.outputs.service_97] }}
+          OWNER_SERVICE_98: ${{ secrets[steps.admission.outputs.service_98] }}
+          OWNER_SERVICE_99: ${{ secrets[steps.admission.outputs.service_99] }}
           LANRITH_BOOT_KEY: ${{ secrets.LANRITH_BOOT_KEY }}
           LANRITH_BOOT_CERTIFICATE: ${{ secrets.LANRITH_BOOT_CERTIFICATE }}
           LANRITH_SERIAL_PASSPHRASE_HASH: ${{ secrets.LANRITH_SERIAL_PASSPHRASE_HASH }}
@@ -152,7 +256,7 @@ jobs:
     needs: sign
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    environment: ${{ inputs.signing-profile == 'protected' && 'lanrith-evidence' || '' }}
+    environment: ${{ inputs.signing-profile != 'repository' && 'lanrith-evidence' || '' }}
     permissions:
       contents: read
       actions: read
@@ -224,8 +328,18 @@ jobs:
           artifact-ids: ${{ needs.evidence.outputs.artifact-id }}
           path: release
           merge-multiple: true
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: owner
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: tools
+          persist-credentials: false
       - name: Publish the owner deployment release
         run: |
-          sequence=$(python3 -c 'import json; v=json.load(open("release/distribution.json"))["deployment_sequence"]; assert type(v) is int and 1 <= v <= 999999999; print(v)')
-          gh release create "deployment-$sequence" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title "Router deployment $sequence" --notes "Owner-signed installer and update with verified provenance." release/*
+          sudo apt-get update -qq
+          sudo apt-get install --yes python3-yaml
+          PYTHONPATH=tools /usr/bin/python3 -m scripts.release.publish_owner

@@ -88,10 +88,15 @@ def require_enabled(directories: dict, key: str) -> None:
 
 
 def selected(value: dict) -> dict | None:
-    """Look up the directory used by the enabled identity policy."""
+    """Look up the directory used by the firewall policy reader or VLAN placement."""
     identity = value.get('identity', {})
     policy = identity.get('policy', {})
-    return identity['directories'][policy['directory']] if policy.get('enabled', False) else None
+    if policy.get('enabled', False):
+        return identity['directories'][policy['directory']]
+    radius = identity.get('radius', {})
+    if radius.get('enabled') and 'vlan_groups' in radius['admission']:
+        return identity['directories'][radius['admission']['directory']]
+    return None
 
 
 def endpoint(settings: dict) -> dict:
@@ -201,6 +206,7 @@ def firewall_rules(value: dict) -> tuple:
     identities = (
         '{ "router-policy-reader", "lanrith-directory-health" }'
         if value.get('observability', {}).get('metrics', {}).get('enabled', False)
+        and value.get('identity', {}).get('policy', {}).get('enabled', False)
         else '"router-policy-reader"'
     )
     output, translations = [], []
@@ -253,7 +259,10 @@ def render(value: dict) -> dict:
     if settings is None:
         return {}
     paths(value)
-    if not value.get('observability', {}).get('metrics', {}).get('enabled', False):
+    if not (
+        value.get('observability', {}).get('metrics', {}).get('enabled', False)
+        and value['identity'].get('policy', {}).get('enabled', False)
+    ):
         return {}
     policy = {
         'schema': 1,

@@ -29,6 +29,34 @@ from tests.support.routing.declarations import declaration as routing_declaratio
 class ImageCredentialsTests(unittest.TestCase):
     """Bind image credentials before creating the private build workspace."""
 
+    def test_environment_sources_match_private_files_and_rotate_individually(self) -> None:
+        """Bind each active service independently without expanding YAML or shell metacharacters."""
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        value = fixture(root)
+        expected = credential_image.resolve(value, {})
+        environment = {}
+        for reference, raw in expected.items():
+            name = 'LANRITH_SERVICE_' + reference.upper()
+            value['credentials'][reference] = '${' + name + '}'
+            environment[name] = raw.decode()
+        config.normalize(value)
+
+        with patch.dict(os.environ, environment):
+            self.assertEqual(credential_image.resolve(value, {}, environment_only=True), expected)
+            reference = next(
+                key for key, data in expected.items() if data.startswith(b'synthetic-directory-')
+            )
+            rotated = b'rotated-dollar-${HOME}-literal'
+            os.environ['LANRITH_SERVICE_' + reference.upper()] = rotated.decode()
+            self.assertEqual(credential_image.resolve(value, {}), {**expected, reference: rotated})
+            os.environ.pop('LANRITH_SERVICE_' + reference.upper())
+            with self.assertRaisesRegex(ReleaseError, reference):
+                credential_image.resolve(value, {})
+        for expression in ('${LANRITH_BOOT_KEY}', '${LANRITH_SERVICE_CREDENTIALS}', 'prefix${X}'):
+            value['credentials'][reference] = expression
+            with self.assertRaisesRegex(ReleaseError, reference):
+                config.normalize(value)
+
     def test_supplied_ssh_identity_is_admitted_and_owned_by_the_slot(self) -> None:
         """Install a specific key and reject encrypted keys or a mismatched pin."""
         with tempfile.TemporaryDirectory() as tmp:

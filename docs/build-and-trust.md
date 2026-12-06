@@ -138,17 +138,23 @@ Assembly runs offline in the admitted builder with keys in private tmpfs.
 Compiler inputs cannot install packages or execute owner hooks. GitHub owner
 boot signing and evidence signing use separate keys and fresh runners. The
 default `protected` profile requires main-branch reviews/checks and separate
-environments restricted to protected branches. An explicit `repository`
+environments restricted to protected branches. The `solo` profile requires a PR
+and passing Configuration checks and limits each deployment environment to main.
+The repository owner can merge their own PR. An explicit `repository`
 profile uses repository Actions secrets. It trusts every repository writer; a writer can change a
 workflow to request those secrets. There is no automatic fallback from the
-protected profile. Both modes permit signing only for a main-branch push or
+protected profile. All three profiles permit signing only for a main-branch push or
 manual run, and bind the chosen profile into the admitted request and private
 provenance. The evidence job validates the owner signature and request identities
 without executing an image or builder. A public owner repository requires a
 `LANRITH_RELEASE_PASSPHRASE` signing and evidence secret. Private owners can opt in.
-Store service credentials in `LANRITH_SERVICE_CREDENTIALS` in the signing scope as a JSON
-object mapping declared references to base64-encoded bytes. The repository contains only
-the references. Anyone with repository access can still read the committed network intent.
+Service credential references such as `${LANRITH_SERVICE_DIRECTORY_BIND}` resolve
+on the signing step using the active inventory. The updater installs the qualified
+platform's signing and evidence jobs into the owner workflow so environment
+secrets resolve in their repository. The public platform verifies the admission
+request, and each owner job checks out the same immutable tooling revision.
+Existing file-based owners can supply `LANRITH_SERVICE_CREDENTIALS` as a JSON
+map of logical references to base64-encoded bytes. Anyone with repository access can still read the committed network intent.
 
 Preflight passes a request digest to the signing job, which verifies the inputs again.
 The signing job seals protected payloads before the first artifact upload. A protected

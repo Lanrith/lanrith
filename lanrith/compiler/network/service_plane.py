@@ -156,7 +156,7 @@ def egress(value: dict) -> list:
                 ]
             result.append(entry)
     radius = value.get('identity', {}).get('radius', {})
-    if radius.get('enabled', False):
+    if radius.get('enabled', False) and 'proxy' in radius:
         destination = ip.ip_address(radius['proxy']['address'])
         source = next(
             address
@@ -498,7 +498,7 @@ def namespace_firewall(value: dict, plane: dict, *, extension_rules: dict | None
                 )
     lines += metrics.backend_rule(value, namespace=True)
     radius = value.get('identity', {}).get('radius', {})
-    if radius.get('enabled', False):
+    if radius.get('enabled', False) and 'proxy' in radius:
         proxy = radius['proxy']['address']
         spelling = 'ip6' if ':' in proxy else 'ip'
         source = next(a for a in plane['endpoints']['radius'] if (':' in a) == (':' in proxy))

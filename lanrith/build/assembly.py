@@ -252,6 +252,11 @@ class _Workspace:
         )
 
         self.value = config.normalize(self.value)
+        inline = config.inline_inputs(self.value)
+        if self.target_facts is None:
+            self.target_facts = inline.get('target_facts')
+        if self.retained_allocations is None:
+            self.retained_allocations = inline.get('retained_allocations')
         if isinstance(self.retained_allocations, dict) and 'schema' in self.retained_allocations:
             history_sequence = self.retained_allocations.get('deployment_sequence')
             require(
@@ -954,6 +959,8 @@ def _install_runtime_commands(overlay: Path, value: dict) -> None:
                 library / 'directory-health', 'directory.directory_runtime', isolated=True
             )
 
+    if (overlay / 'usr/share/lanrith/radius-placement.json').is_file():
+        _write_runtime_command(library / 'radius-placement', 'directory.placement', isolated=True)
     if policy_enabled:
         _write_runtime_command(library / 'policy-runtime', 'policy.policy_runtime', isolated=False)
     if (overlay / 'usr/lib/systemd/system/lanrith-log-health.service').is_file():

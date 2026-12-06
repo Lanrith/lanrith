@@ -16,12 +16,68 @@ from tests.support.credentials.credential_image import fixture
 from tests.support.radius.declarations import (
     OTHER_GROUP,
     declaration,
+    group_placement,
     provider_export,
 )
 
 
 class RadiusContractTests(unittest.TestCase):
     """Exercise RADIUS policy admission, credentials and fallback decisions."""
+
+    def test_literal_vlan_groups_with_and_without_firewall_policy(self) -> None:
+        """Install a directory lookup and the NAS credential files in either image."""
+        for firewall in (True, False):
+            value = group_placement()
+            if not firewall:
+                del value['identity']['policy']
+                value['access']['rules'] = []
+            with self.subTest(firewall=firewall), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                value = fixture(root, value)
+                base = root / 'base.tar'
+                base.write_bytes(b'synthetic')
+                build.assembly(value, base, root / 'image', version='0.1.0', sequence=1)
+                tree = root / 'image/mkosi.extra'
+                manifest = json.loads(
+                    (tree / 'usr/share/lanrith/radius-placement.json').read_bytes()
+                )
+                worker = (
+                    tree / 'usr/lib/systemd/system/lanrith-radius-placement@.service'
+                ).read_text()
+
+                self.assertEqual(manifest['groups'], {'vlan-untrusted': 22, 'Workshop devices': 1})
+                self.assertEqual(manifest['default_vlan'], 22)
+                self.assertEqual(
+                    set(value['credentials']), {'radius_wired', 'radius_wireless', 'directory_bind'}
+                )
+                self.assertIn(
+                    'LoadCredential=directory-password:/usr/lib/lanrith/credentials/core/directory_bind',
+                    worker,
+                )
+                self.assertTrue((tree / 'usr/lib/lanrith/radius-placement').is_file())
+                self.assertNotIn(
+                    'home_server ', (tree / 'etc/freeradius/3.0/proxy.conf').read_text()
+                )
+
+    def test_invalid_placement_group_declarations(self) -> None:
+        """Reject wildcard, ambiguous and unresolved group mappings."""
+        for groups in (
+            {},
+            {'vlan-*': 'devices'},
+            {'devices': 'missing'},
+            {'Workshop': 'home', 'workshop': 'devices'},
+            {'  vlan-untrusted': 'devices'},
+        ):
+            value = group_placement()
+            value['identity']['radius']['admission']['vlan_groups'] = groups
+
+            with self.subTest(groups=groups), self.assertRaises(ReleaseError):
+                config.normalize(value)
+
+        value = group_placement()
+        value['identity']['radius']['proxy'] = declaration()['identity']['radius']['proxy']
+        with self.assertRaisesRegex(ReleaseError, 'cannot use a proxy'):
+            config.normalize(value)
 
     def test_backend_requires_both_credential_roles_and_skips_disabled_service(self) -> None:
         """An enabled proxy requires credentials for the NAS and the upstream server."""
