@@ -127,13 +127,11 @@ removing its file references or keeping those files available. Values do not bel
 in YAML, command arguments or logs. The local builder checks the set again
 against preflight and passes it to the offline container through private tmpfs.
 
-The factory image, update root, installer USB and build workspace contain the
-embedded credentials. Anyone with raw read access can recover their values.
-Local builds with credentials set the release directories to mode `0700` and
-each verified artifact to `0600`. Track every copy, its readers, restore and
-export operators, storage location and retirement date. Include CI artifacts,
-snapshots and removable media. Keep working copies on protected storage and
-exclude them from public releases and shared caches.
+The configured router root, private build workspace, and prepared update directory contain
+the embedded credentials. Anyone with raw read access to these can recover their values.
+Unprotected release downloads and copies of their installer USB also contain them.
+Keep the release passphrase separately from protected media and track copies of decrypted
+files, snapshots and backups.
 
 For offline retention, encrypt the release for a separately held restore key.
 For example, on a controller using Bash and GnuPG, verify the recovery
@@ -155,10 +153,7 @@ Verify both restored release signatures and artifact hashes with the
 independently trusted boot certificate before using either image. Rehearse
 restore with synthetic media and check that an unrelated user cannot open a
 raw copy or decrypt the archive. Retire plaintext staging copies and snapshots
-under the owner's retention policy. An installer left unattended still carries
-a readable root. A deployment requiring confidentiality after loss of that
-media needs separate provisioning or a device-bound design qualified for
-replacement and fallback.
+under the owner's retention policy.
 
 Private assembly writes the FRR and FreeRADIUS configurations and BIND's TSIG
 include. Alloy receives its password through systemd. The directory reader
@@ -344,50 +339,47 @@ candidate-specific resource, malformed-state and clock campaign in
 `qualification.md` and retain its external alarms in the signed evidence
 bundle.
 
-Initial factory installation verifies media against the certificate embedded
-in the booted verified root, checks matching root identities, excludes the boot
-disk and mounted/in-use devices, and requires the full stable target identity
-in the destructive confirmation. It reads the copied image back before
-power-off. Never substitute an ordinary raw writer for those checks.
+## Prepare an installer or update
 
-The installer displays disk choices, confirmation prompts and progress on the
-connected monitor and configured serial consoles. Either keyboard can select a
-disk. The console that submits the first answer owns the remaining prompts;
-the other consoles display status but cannot confirm erasure. Disconnecting the
-active console stops the operation instead of moving its confirmation elsewhere.
-An unavailable serial port does not prevent installation through the monitor.
-
-Paste each answer only after its prompt appears. The erase confirmation must
-include `ERASE-AND-INSTALL` followed by the complete selected disk path, with
-matching case. An empty or mismatched answer displays the prompt again; after
-three failed attempts installation stops. Type `CANCEL` to stop immediately.
-No disk write occurs until the exact confirmation and final disk checks pass.
-
-Keep console recording disabled while entering secrets. The USB installer
-displays a unique offline recovery key on the selected console. Record it
-offline and retype it at the hidden prompt. The installer checks that copy
-against its own keyslot before retiring the temporary TPM-profile password and
-powering off. On passphrase profiles it also asks you to choose the passphrase
-for ordinary boot. Remove the USB before starting the installed disk.
-
-The signed factory manifest identifies two disk images. The media writer
-boots the provisioner on USB. Its installer copies the separate installed
-disk image to the confirmed target. Installed boot requires the existing state
-partition and holds on failure. A counted candidate may reboot to its signed
-predecessor when the EFI selection and predecessor UKI match. [Boot recovery](recovery.md)
-
-Create a USB installer from the owner's authenticated factory release directory:
+Download the release assets to one directory. Obtain the owner's boot certificate from your
+existing trust store. The Python helper ships in the platform's verified `tools.tar.gz`
+and runs directly from a matching Lanrith checkout. On Linux, macOS or Windows,
+use Python 3.11 or later with OpenSSL on your path. A protected update also
+needs the upstream `age` command on your path. On Windows you can substitute `py -3` for
+`python3` in these commands.
 
 ```sh
-sudo python3 scripts/build/make_media.py /path/to/factory --certificate /independent/trust/boot.crt \
-  --target /dev/disk/by-id/usb-selected-device
+python3 scripts/release/lanrith_release.py prepare-installer downloads --certificate trust/boot.crt --output installer.img
+python3 scripts/release/lanrith_release.py prepare-update downloads --certificate trust/boot.crt --output verified-update
 ```
 
-The writer requires a typed destructive confirmation and rejects mounted,
-in-use, read-only, undersized and incompatible targets. It preserves and reads
-back every original partition, then mounts the payload read-only and verifies
-its complete signed file set. Add `--verify-only` to repeat verification without
-writing. Do not run either command until a qualified factory release exists.
+Use a new output path. The helper verifies the signed distribution and joins split parts in
+order. For an update it prompts privately if needed, verifies the inner manifest and checks
+every payload file. For a custom image identity, add `--image-id NAME` to `prepare-update`.
+Upload the contents of `verified-update` to your normal A/B staging directory. Treat this
+decrypted directory as private. Booting or staging the installed router uses its existing
+credentials.
+
+Write the verified `installer.img` to USB with a raw-image writer. On Linux, Lanrith's
+optional writer checks the USB target before erasure and reads the written image back.
+
+```sh
+sudo python3 scripts/build/make_media.py downloads --certificate trust/boot.crt --target /dev/disk/by-id/usb-selected-device
+```
+
+Boot the USB in UEFI mode. The installer opens on the monitor and configured serial
+ports. Use either to unlock protected media with its release passphrase. The console
+where you submit the first dialog handles the rest of the installation.
+The installer verifies the media, checks the firmware and any required TPM, and matches the
+configured network ports against attached devices. If a port is missing or matches more
+than once, check the cabling, hardware and selectors, then choose **Rescan**.
+
+Without a TPM, the generated recovery key also unlocks encrypted state at boot. To
+use a separate passphrase, choose **Boot passphrase** in the disk menu. **Back** lets
+you change it before erasing the disk. Select the target disk and review its identity
+and capacity. **Back** is selected initially. Select **Erase and install** to start writing.
+After read-back, save the displayed offline recovery key and choose **I saved the key**.
+Remove the USB after power-off. A fresh install erases the selected disk and its local state.
 
 For boot-key rotation, first enroll and qualify the new trust while retaining
 the old accepted fallback. For evidence-key rotation, review the new public

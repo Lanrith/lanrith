@@ -312,6 +312,8 @@ for path in (root / '.github/workflows').glob('*.yml'):
             {
                 'LANRITH_BOOT_KEY',
                 'LANRITH_BOOT_CERTIFICATE',
+                'LANRITH_SERVICE_CREDENTIALS',
+                'LANRITH_RELEASE_PASSPHRASE',
                 'LANRITH_SERIAL_PASSPHRASE_HASH',
                 'LANRITH_PCR_KEY',
                 'LANRITH_PCR_CERTIFICATE',
@@ -344,11 +346,17 @@ for path in (root / '.github/workflows').glob('*.yml'):
                         name.startswith(('LANRITH_BOOT_', 'LANRITH_PCR_'))
                         or name
                         in (
+                            'LANRITH_SERVICE_CREDENTIALS',
                             'LANRITH_SERIAL_PASSPHRASE_HASH',
                             'LANRITH_RECOVERY_PASSPHRASE_HASH',
                         )
                     ) and (
                         not (job_name == 'sign' and 'consumer.py assemble' in step.get('run', ''))
+                    ):
+                        raise AssertionError(path.name)
+                    if name == 'LANRITH_RELEASE_PASSPHRASE' and not (
+                        (job_name == 'sign' and 'consumer.py assemble' in step.get('run', ''))
+                        or (job_name == 'evidence' and 'private_evidence.py' in step.get('run', ''))
                     ):
                         raise AssertionError(path.name)
                     if name.startswith('LANRITH_EVIDENCE_') and not (

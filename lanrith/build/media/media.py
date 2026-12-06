@@ -14,11 +14,21 @@ SECTOR_BYTES = 512
 RECOVERY_PARTITION_COUNT = 4
 
 
-def command(*arguments: str | bytes | Path) -> str:
+def command(
+    *arguments: str | bytes | Path, input_text: str | None = None, interactive: bool = False
+) -> str:
     """Run a media assembly command and return its standard output as text."""
-    return subprocess.run(
-        arguments, check=True, capture_output=True, text=True, timeout=1800
-    ).stdout
+    return (
+        subprocess.run(
+            arguments,
+            check=True,
+            capture_output=not interactive,
+            text=True,
+            input=input_text,
+            timeout=1800,
+        ).stdout
+        or ''
+    )
 
 
 def partitions(original: dict, written: dict) -> tuple:

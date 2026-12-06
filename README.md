@@ -1,7 +1,7 @@
 # Lanrith
 
 Lanrith builds a reusable router OS from Debian, systemd and mkosi. The public
-build contains the routing tools and generic runtime. An owner's private
+build contains the routing tools and generic runtime. An owner's configuration
 repository supplies hardware selectors, network intent, administrator public
 keys and optional integrations. Final assembly creates a new verified root and
 UKI signed by that owner.
@@ -14,7 +14,7 @@ that a router is ready for production.
 
 ## Configuration
 
-Start a **private** repository from [config-template](https://github.com/Lanrith/config-template).
+Create an owner repository from [config-template](https://github.com/Lanrith/config-template).
 [The minimal example](examples/minimal.yaml) has a DHCP uplink, a dual-stack LAN,
 DNS and DHCP. [The segmented example](examples/segmented.yaml) has independent
 networks and explicit management access. Both use synthetic addresses,
@@ -57,6 +57,11 @@ results for its profile.
 The template provides reviewed update proposals and protected signing jobs.
 [Local builds](docs/build-and-trust.md) use the same compiler and contracts with
 an owner's existing key-management process.
+
+The owner build produces a flashable UEFI installer and a signed A/B update. Local builds
+accept `--protect` or `--release-passphrase-file`. Hosted public owner builds require a
+release passphrase. Use the Python workstation helper to verify downloads, join split images,
+and unlock updates. [Installation and update instructions](docs/operations.md#prepare-an-installer-or-update)
 
 ## Releases and security
 

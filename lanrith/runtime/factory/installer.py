@@ -1,10 +1,13 @@
 """Select and provision the installation target in the verified initrd."""
 
 import argparse
+import contextlib
 import getpass
 import hashlib
 import json
 import os
+import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -13,15 +16,18 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from lanrith.contracts.boot import pcr
+from lanrith.contracts.release.partitions import GUIDS
 from lanrith.contracts.release.release import (
     ReleaseError,
     ReleasePolicy,
+    file_record,
     read,
     require,
     verify,
 )
 from lanrith.runtime.boot import measured_boot
 from lanrith.runtime.boot.device import secure_boot, verified_root
+from lanrith.runtime.factory import payload
 from lanrith.runtime.factory.deadline import (
     BOOT_SECONDS,
     OPERATOR_SECONDS,
@@ -29,6 +35,7 @@ from lanrith.runtime.factory.deadline import (
     input_deadline,
 )
 from lanrith.runtime.factory.factory_console import Consoles, require_physical_input
+from lanrith.runtime.factory.wizard import Wizard, label, network_checks, transfer
 from lanrith.runtime.recovery.recovery_key import matches
 from lanrith.runtime.update.update import (
     command,
@@ -190,14 +197,18 @@ def target(installed: dict, boot_disk: str, console: Consoles) -> str:
     return device
 
 
-def provision_state(installed: dict, disk: str) -> None:
+def provision_state(
+    installed: dict, disk: str, state_secret: bytes | None = None, definitions: Path | None = None
+) -> None:
     """Prepare the confirmed disk and verify its independent offline recovery key."""
     require_physical_input(installed)
     tpm = installed['boot'].get('tpm', 'required') == 'required'
     with tempfile.TemporaryDirectory(prefix='lanrith-install-key.', dir='/run') as tmp:
         keyfile = Path(tmp) / 'unlock'
-        if tpm:
+        if tpm or (definitions is not None and state_secret is None):
             secret = os.urandom(64)
+        elif state_secret is not None:
+            secret = state_secret
         else:
             password = getpass.getpass('State encryption passphrase (at least 24 characters): ')
             require(
@@ -212,7 +223,7 @@ def provision_state(installed: dict, disk: str) -> None:
         command(
             [
                 'systemd-repart',
-                '--definitions=/usr/lib/lanrith/provisioning/repart.d',
+                '--definitions=' + str(definitions or '/usr/lib/lanrith/provisioning/repart.d'),
                 '--empty=refuse',
                 '--dry-run=no',
                 '--offline=no',
@@ -231,37 +242,81 @@ def provision_state(installed: dict, disk: str) -> None:
             'Provisioned state identity differs.',
         )
         device = states[0]['device']
-        enroll = ['systemd-cryptenroll', '--unlock-key-file=' + str(keyfile)]
-        if tpm:
-            command(
-                [
-                    *enroll,
-                    '--tpm2-device=/dev/tpmrm0',
-                    '--tpm2-pcrs=7:sha256+15:sha256=' + '0' * 64,
-                    '--tpm2-public-key=/sysroot/usr/lib/systemd/tpm2-pcr-public-key.pem',
-                    '--tpm2-public-key-pcrs=11',
-                    device,
+        with contextlib.ExitStack() as mounts:
+            if definitions is not None:
+                roots = [
+                    p
+                    for p in geometry(disk)
+                    if p['type'] == GUIDS['root']
+                    and p['label'] == installed['active_labels']['root']
                 ]
+                require(len(roots) == 1, 'Written owner root partition is ambiguous.')
+                command(
+                    [
+                        'mount',
+                        '-t',
+                        'erofs',
+                        '-o',
+                        'ro,nodev,nosuid,noexec',
+                        roots[0]['device'],
+                        '/sysroot',
+                    ]
+                )
+                mounts.callback(command, ['umount', '/sysroot'])
+            enroll = ['systemd-cryptenroll', '--unlock-key-file=' + str(keyfile)]
+            if tpm:
+                command(
+                    [
+                        *enroll,
+                        '--tpm2-device=/dev/tpmrm0',
+                        '--tpm2-pcrs=7:sha256+15:sha256=' + '0' * 64,
+                        '--tpm2-public-key=/sysroot/usr/lib/systemd/tpm2-pcr-public-key.pem',
+                        '--tpm2-public-key-pcrs=11',
+                        device,
+                    ]
+                )
+            if definitions is None:
+                command(
+                    [*enroll, '--recovery-key', device], terminal=True, timeout=OPERATOR_SECONDS
+                )
+            else:
+                offline_key = command([*enroll, '--recovery-key', device]).strip()
+                require(
+                    re.fullmatch(
+                        r'(?:[cbdefghijklnrtuv]{8}-){7}[cbdefghijklnrtuv]{8}', offline_key
+                    ),
+                    'Could not read the generated offline recovery key.',
+                )
+            metadata = json.loads(
+                command(['cryptsetup', 'luksDump', '--dump-json-metadata', device])
             )
-        # systemd prints the new recovery key exclusively on the selected private tty.
-        command([*enroll, '--recovery-key', device], terminal=True, timeout=OPERATOR_SECONDS)
-        metadata = json.loads(command(['cryptsetup', 'luksDump', '--dump-json-metadata', device]))
-        slots = [
-            slot
-            for token in metadata['tokens'].values()
-            if token['type'] == 'systemd-recovery'
-            for slot in token['keyslots']
-        ]
-        require(len(slots) == 1, 'Provisioned recovery keyslot is ambiguous.')
-        offline = getpass.getpass('Enter the recorded offline recovery key: ').encode()
-        require(
-            matches(device, slots[0], bytearray(offline)),
-            'The offline recovery copy did not unlock its slot.',
-        )
-        finish_state(installed, device, keyfile, tpm=tpm)
+            slots = [
+                slot
+                for token in metadata['tokens'].values()
+                if token['type'] == 'systemd-recovery'
+                for slot in token['keyslots']
+            ]
+            require(len(slots) == 1, 'Provisioned recovery keyslot is ambiguous.')
+            if definitions is None:
+                offline_key = getpass.getpass('Enter the recorded offline recovery key: ')
+            require(
+                matches(device, slots[0], bytearray(offline_key, 'ascii')),
+                'The offline recovery copy did not unlock its slot.',
+            )
+            if definitions is not None:
+                with os.fdopen(os.dup(0), 'r+b', buffering=0) as terminal:
+                    Wizard({terminal.fileno(): terminal}).recovery_key(
+                        offline_key, boot_key=not tpm and state_secret is None
+                    )
+            finish_state(
+                installed,
+                device,
+                keyfile,
+                retire_password=tpm or (definitions is not None and state_secret is None),
+            )
 
 
-def finish_state(installed: dict, device: str, keyfile: Path, *, tpm: bool) -> None:
+def finish_state(installed: dict, device: str, keyfile: Path, *, retire_password: bool) -> None:
     """Seed writable zones and record completed external provisioning on the new volume."""
     command(['cryptsetup', 'open', '--key-file=' + str(keyfile), device, 'provision-var'])
     try:
@@ -282,7 +337,7 @@ def finish_state(installed: dict, device: str, keyfile: Path, *, tpm: bool) -> N
                         '/sysroot/var',
                     ]
                 )
-            if tpm:
+            if retire_password:
                 command(['systemd-cryptenroll', '--wipe-slot=password', device])
             directory = SYSROOT / Path(installed['state_directory']).relative_to('/')
             directory.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -318,7 +373,10 @@ def provision() -> None:
         'Factory payload must be on the single verified boot disk.',
     )
     with Consoles(installed) as console:
-        install_media(installed, disk, media, console)
+        if 'factory_payload' in installed:
+            guided_install(installed, disk, media[0]['name'], console)
+        else:
+            install_media(installed, disk, media, console)
 
 
 def check_tpm_capability(policy: dict) -> None:
@@ -412,6 +470,355 @@ def install_media(installed: dict, disk: str, media: Sequence[dict], console: Co
     # All target writes are synced and the read-only payload is unmounted first.
     command(['systemctl', '--force', 'poweroff'])
     # Never return into initrd-switch-root on the removable installation medium.
+    while True:
+        time.sleep(60)
+
+
+def disk_choices(installed: dict, boot: str, minimum: int) -> dict:
+    """Return one stable identity per eligible whole disk."""
+    rows = json.loads(
+        command(
+            [
+                'lsblk',
+                '--json',
+                '--bytes',
+                '--paths',
+                '--output',
+                'NAME,TYPE,SIZE,RO,LOG-SEC,MOUNTPOINTS,MODEL,SERIAL,TRAN,MAJ:MIN',
+            ]
+        )
+    )['blockdevices']
+    allowed = {
+        r['name']: r for r in rows if profile_allows(installed, r) and eligible(r, boot, minimum)
+    }
+    selected = {}
+    pinned = installed['storage'].get('target')
+    for path in sorted(Path('/dev/disk/by-id').glob('*')):
+        name = str(path.resolve())
+        if (
+            name in allowed
+            and path.is_symlink()
+            and '-part' not in path.name
+            and (not pinned or str(path) == pinned)
+        ):
+            row = allowed[name]
+            row['diskseq'] = (
+                (Path('/sys/dev/block') / row['maj:min'] / 'diskseq').read_text().strip()
+            )
+            selected.setdefault(name, (str(path), row))
+    return dict(selected.values())
+
+
+def choose_disk(
+    ui: Wizard, installed: dict, boot: str, size: int
+) -> tuple[str, dict, bytes | None]:
+    """Repeat the selection after Back or a change in the target inventory."""
+    secret = None
+    manual = installed.get('boot', {}).get('tpm', 'required') != 'required'
+    while True:
+        disks = disk_choices(installed, boot, size)
+        if not disks:
+            ui.rescan(
+                'No eligible disk. Check the configured target, capacity, mounts '
+                'and write protection.\nRequired: ' + str(size // (1024**2)) + ' MiB.'
+            )
+            continue
+        options = []
+        for identity, row in disks.items():
+            summary = (
+                f'{label(row.get("model"))}  {label(row.get("serial"))}  '
+                f'{row["size"] // 1024**2} MiB  {row["name"]}'
+            )
+            options.extend((identity, summary))
+        if manual:
+            options.extend(
+                (
+                    'Boot passphrase',
+                    'Change passphrase' if secret else 'Set a passphrase (optional)',
+                )
+            )
+        selected = ui.dialog(
+            'Select disk',
+            '--menu',
+            'Select the disk to erase:',
+            '18',
+            '76',
+            '9',
+            *options,
+        )
+        if manual and selected == 'Boot passphrase':
+            secret = state_password(ui, secret)
+            continue
+        require(selected in disks, 'Installation cancelled before writing.')
+        row = disks[selected]
+        message = (
+            f'All data on this disk will be erased.\n\n{label(row.get("model"))}  '
+            f'{label(row.get("serial"))}\n{row["size"] // 1024**2} MiB\n{selected}'
+        )
+        if manual:
+            message += (
+                '\n\nUse your passphrase at boot.'
+                if secret
+                else '\n\nUse the generated recovery key at boot.'
+            )
+        if (
+            ui.dialog(
+                'Review installation',
+                '--defaultno',
+                '--yes-button',
+                'Erase and install',
+                '--no-button',
+                'Back',
+                '--yesno',
+                message,
+                '16',
+                '74',
+            )
+            is None
+        ):
+            continue
+        require(
+            disk_choices(installed, boot, size).get(selected) == row,
+            'Selected disk changed before writing.',
+        )
+        return selected, row, secret
+
+
+def unlock_profile(ui: Wizard, media: Path, *, protected: bool) -> tuple[dict, str | None]:
+    """Unlock verified media on the owning console, allowing password corrections."""
+    while True:
+        password = (
+            ui.password('Enter the release passphrase to unlock this installer.')
+            if protected
+            else None
+        )
+        try:
+            with payload.contents(media / 'profile', password) as source:
+                raw = source.read(2**20 + 1)
+                require(0 < len(raw) <= 2**20, 'Invalid factory profile length.')
+            return json.loads(raw), password
+        except (ReleaseError, EOFError):
+            if not protected:
+                raise
+            require(
+                ui.dialog(
+                    'Unlock',
+                    '--yes-button',
+                    'Retry',
+                    '--no-button',
+                    'Cancel',
+                    '--yesno',
+                    'Could not unlock this installer. Try the release passphrase again.',
+                    '10',
+                    '70',
+                )
+                is not None,
+                'Installation cancelled before writing.',
+            )
+
+
+def state_password(ui: Wizard, previous: bytes | None) -> bytes | None:
+    """Allow edits before erasure and preserve the current choice on Back."""
+    while True:
+        password = ui.dialog(
+            'Boot passphrase',
+            '--cancel-button',
+            'Back',
+            '--passwordbox',
+            'Choose a boot passphrase (at least 24 characters). '
+            'Leave empty to use the generated recovery key.',
+            '12',
+            '70',
+        )
+        if password is None:
+            return previous
+        if not password:
+            return None
+        if len(password) >= MIN_STATE_PASSPHRASE_LENGTH:
+            repeat = ui.dialog(
+                'Confirm boot passphrase',
+                '--cancel-button',
+                'Back',
+                '--passwordbox',
+                'Repeat the boot passphrase.',
+                '10',
+                '68',
+            )
+            if repeat is None:
+                continue
+            if repeat == password:
+                return password.encode()
+        ui.dialog(
+            'Boot passphrase',
+            '--msgbox',
+            'Passphrases must match and be at least 24 characters.',
+            '10',
+            '70',
+        )
+
+
+def check_install_profile(
+    profile: dict, media: Path, password: str | None, ui: Wizard, private: Path
+) -> None:
+    """Verify the installed UKI, signed disk bytes and offline NIC selectors."""
+    installed = profile['installed']
+    if 'tpm_policy' in installed:
+        with (
+            payload.contents(media / 'uki', password) as source,
+            (private / 'installed.efi').open('xb') as uki,
+        ):
+            shutil.copyfileobj(source, uki)
+        measured_boot.verify(private / 'installed.efi', installed['tpm_policy'])
+        check_tpm_capability(installed['tpm_policy'])
+    artifact = profile['disk']
+    extend_startup(io_seconds(artifact['size']))
+    with (
+        payload.contents(media / 'disk', password) as source,
+        ui.progress('Checking installation image') as progress,
+    ):
+        require(
+            transfer(source, artifact['size'], progress) == artifact['sha256']
+            and not source.read(1),
+            'Installation image failed verification.',
+        )
+    while issues := network_checks(profile['interfaces']):
+        ui.rescan('\n'.join(issues))
+    require(
+        ui.dialog(
+            'Hardware checks',
+            '--ok-button',
+            'Continue',
+            '--msgbox',
+            'Verified installation media\nFirmware boot policy passed\n'
+            + (
+                'Required TPM measurements passed\n'
+                if 'tpm_policy' in installed
+                else 'State unlock at boot: generated recovery key or optional passphrase\n'
+            )
+            + 'All configured network ports matched.',
+            '13',
+            '68',
+        )
+        is not None,
+        'Installation cancelled before writing.',
+    )
+
+
+def copy_install(
+    ui: Wizard, storage: dict, source_path: Path, password: str | None, row: dict
+) -> None:
+    """Write through the checked disk descriptor and hash its bytes back."""
+    budget = io_seconds(storage['size'])
+    descriptor = os.open(row['name'], os.O_RDWR | os.O_EXCL | os.O_NOFOLLOW)
+    with os.fdopen(descriptor, 'r+b', buffering=0) as target:
+        info = os.fstat(target.fileno())
+        require(
+            f'{os.major(info.st_rdev)}:{os.minor(info.st_rdev)}' == row['maj:min'],
+            'Target disk device changed.',
+        )
+        require(
+            (Path('/sys/dev/block') / row['maj:min'] / 'diskseq').read_text().strip()
+            == str(row['diskseq']),
+            'Target disk generation changed.',
+        )
+        extend_startup(budget)
+        with (
+            payload.contents(source_path, password) as source,
+            ui.progress('Writing installation image') as progress,
+        ):
+            require(
+                transfer(source, storage['size'], progress, target) == storage['sha256']
+                and not source.read(1),
+                'Source changed while writing the target.',
+            )
+        os.fsync(target.fileno())
+        target.seek(0)
+        extend_startup(budget)
+        with ui.progress('Reading back the installed disk') as progress:
+            require(
+                transfer(target, storage['size'], progress) == storage['sha256'],
+                'Target read-back failed.',
+            )
+
+
+def verify_factory_files(binding: dict, media: Path, ui: Wizard) -> None:
+    """Check the payload against records from the signed boot filesystem before unlock."""
+    records = binding['files']
+    total = sum(records[name]['size'] for name in ('profile', 'uki', 'disk'))
+    extend_startup(io_seconds(total))
+    with ui.progress('Checking signed installation media') as progress:
+        completed = previous = 0
+
+        def advance(size: int) -> None:
+            nonlocal previous
+            require(size <= record['size'], 'Payload exceeds its signed size.')
+            percent = (completed + size) * 100 // total
+            if percent != previous:
+                progress(percent)
+                previous = percent
+
+        for name in ('profile', 'uki', 'disk'):
+            record = records[name]
+            require(
+                file_record(media / name, progress=advance) == record,
+                'Payload differs from the signed installer.',
+            )
+            completed += record['size']
+
+
+def guided_install(bootstrap: dict, boot: str, partition: str, console: Consoles) -> None:
+    """Run the guided factory flow with the payload bound to the verified root."""
+    with tempfile.TemporaryDirectory(dir='/run') as temporary, console.screens() as terminals:
+        ui = Wizard(terminals)
+        directory = Path(temporary)
+        media = directory / 'media'
+        media.mkdir()
+        command(
+            ['mount', '-t', 'ext4', '-o', 'ro,noload,nodev,nosuid,noexec', partition, str(media)]
+        )
+        try:
+            binding = bootstrap['factory_payload']
+            verify_factory_files(binding, media, ui)
+            extend_startup(OPERATOR_SECONDS)
+            profile, password = unlock_profile(ui, media, protected=binding['protected'])
+            installed = profile['installed']
+            check_install_profile(profile, media, password, ui, directory)
+            extend_startup(OPERATOR_SECONDS)
+            definitions = directory / 'repart.d'
+            definitions.mkdir()
+            for name, value in profile['definitions'].items():
+                require(
+                    re.fullmatch(r'[a-zA-Z0-9_-]+\.conf', name), 'Invalid partition definition.'
+                )
+                (definitions / name).write_text(value)
+            _, row, secret = choose_disk(
+                ui, installed, boot, max(minimum_size(installed), profile['disk']['size'])
+            )
+            (console.owner,) = ui.terminals
+            stage = 'writing and verifying the selected disk'
+            try:
+                copy_install(ui, profile['disk'], media / 'disk', password, row)
+                stage = 'updating the partition table'
+                command(['sfdisk', '--relocate', 'gpt-bak-std', row['name']])
+                command(['udevadm', 'settle', '--timeout=30'])
+                stage = 'enrolling encrypted state'
+                console.write('Preparing encrypted state and the offline recovery key.\n')
+                extend_startup(OPERATOR_SECONDS + PARTITION_SECONDS)
+                with input_deadline():
+                    console.private(
+                        lambda: provision_state(installed, row['name'], secret, definitions)
+                    )
+            except (OSError, ValueError, subprocess.SubprocessError):
+                console.write(
+                    f'Installation interrupted while {stage}. '
+                    'The disk may contain a partial install. Boot this medium to reinstall.\n'
+                )
+                raise
+        finally:
+            command(['umount', str(media)])
+    command(['sync'])
+    console.write('Installation read-back passed. Remove the factory medium after power-off.\n')
+    command(['systemctl', '--force', 'poweroff'])
     while True:
         time.sleep(60)
 

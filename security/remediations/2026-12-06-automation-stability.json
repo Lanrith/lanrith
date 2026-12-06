@@ -71,5 +71,19 @@
     "validation": "1660 Python tests passed with 50 skips; workflow and source checks passed. Original three owner commits are unchanged by range-diff. Fresh hosted qualification is required."
   },
   "approval": "These control changes require independent human approval after current-head checks pass. This record grants no approval.",
-  "rollout": "After merge, verify immutable platform publication and its retained assessment. Components then propose the newly qualified controller with matching provenance and request human review after CI. Confirm the live approval/merge/release cycle on the next eligible security update."
+  "rollout": "After merge, verify immutable platform publication and its retained assessment. Components then propose the newly qualified controller with matching provenance and request human review after CI. Confirm the live approval/merge/release cycle on the next eligible security update.",
+  "refresh_after_pr_143": {
+    "main_commit": "73156c1c9dc0f03ab8f62f8c1f2352cd415cec64",
+    "previous_head": "de0501cec4daaa08d8537881f93447bdf2e5f72f",
+    "reason": "PR143 merged after this PR completed qualification, creating a conflict in the recorded workflow hashes.",
+    "resolution": "Preserve PR143 workstation and protected-distribution checks, preserve this PR npm canary and recompute the combined check workflow hash. Keep the reviewed consumer qualification hash from main.",
+    "validation": {
+      "python_tests": 1669,
+      "skipped": 50,
+      "result": "passed",
+      "real_offline_npm_replay": "passed",
+      "workflow_source_actionlint_checks": "passed"
+    },
+    "approval": "Fresh current-head CI and independent approval are required after the resolution is pushed."
+  }
 }
