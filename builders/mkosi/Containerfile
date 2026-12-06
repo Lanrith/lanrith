@@ -40,6 +40,7 @@ RUN apt-get update \
       freeradius \
       freeradius-utils \
       freeradius-ldap \
+      ldap-utils \
       iproute2 \
       iputils-ping \
       kea-admin \

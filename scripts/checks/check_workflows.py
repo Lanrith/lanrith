@@ -310,18 +310,27 @@ for path in (root / '.github/workflows').glob('*.yml'):
         for job, environment in (('sign', 'lanrith-signing'), ('evidence', 'lanrith-evidence')):
             if (
                 jobs[job]['environment']
-                != "${{ inputs.signing-profile == 'protected' && '" + environment + "' || '' }}"
+                != "${{ inputs.signing-profile != 'repository' && '" + environment + "' || '' }}"
             ):
                 raise AssertionError(path.name)
         if not (jobs['evidence']['needs'] == 'sign' and jobs['publish']['needs'] == 'evidence'):
             raise AssertionError(path.name)
         if value.get('cache-mode') != 'none':
             raise AssertionError(path.name)
+        assembly = next(
+            step for step in jobs['sign']['steps'] if 'consumer.py assemble' in step.get('run', '')
+        )
+        for index in range(100):
+            if (
+                assembly['env'].get(f'OWNER_SERVICE_{index}')
+                != '${{ secrets[steps.admission.outputs.service_' + str(index) + '] }}'
+            ):
+                raise AssertionError(path.name)
         for job_name, job in jobs.items():
             for step in job.get('steps', []):
                 for name in step.get('env', {}):
                     if (
-                        name.startswith(('LANRITH_BOOT_', 'LANRITH_PCR_'))
+                        name.startswith(('LANRITH_BOOT_', 'LANRITH_PCR_', 'OWNER_SERVICE_'))
                         or name
                         in (
                             'LANRITH_SERVICE_CREDENTIALS',

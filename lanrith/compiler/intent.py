@@ -492,7 +492,7 @@ def translations(value: dict) -> dict:
     for name, settings in declarations.items():
         fields(
             settings,
-            {'enabled', 'internet_pool', 'private_pool'}
+            {'enabled', 'internet_pool', 'private_pool', 'retained_allocations'}
             if name == 'nat64'
             else {'enabled', 'pool', 'mappings'},
         )

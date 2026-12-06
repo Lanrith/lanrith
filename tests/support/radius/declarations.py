@@ -87,3 +87,17 @@ def declaration() -> dict:
         },
     }
     return value
+
+
+def group_placement() -> dict:
+    """Select literal Authentik group names for two independently numbered networks."""
+    value = declaration()
+    radius = value['identity']['radius']
+    del radius['proxy']
+    radius['admission'] = {
+        'directory': 'directory',
+        'network': 'devices',
+        'vlan_groups': {'vlan-untrusted': 'devices', 'Workshop devices': 'home'},
+    }
+    radius['fallback'] = {'enabled': True, 'clients': ['wired-switch']}
+    return value

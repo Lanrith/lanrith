@@ -41,6 +41,33 @@ class WorkflowIdentity(NamedTuple):
     repository: str
     source_commit: str
     workflow_commit: str
+    owner_local: bool = False
+
+    def builder(self) -> str:
+        """Return the workflow that actually ran the signing jobs."""
+        if self.owner_local:
+            return f'https://github.com/{self.repository}/.github/workflows/build.yml@{self.source_commit}'
+        return (
+            'https://github.com/Lanrith/lanrith/.github/workflows/consumer.yml@'
+            + self.workflow_commit
+        )
+
+    def dependencies(self) -> list[dict]:
+        """Bind both the owner configuration and the implementation copied from the platform."""
+        inputs = [
+            {
+                'uri': 'git+https://github.com/' + self.repository,
+                'digest': {'gitCommit': self.source_commit},
+            }
+        ]
+        if self.owner_local:
+            inputs.append(
+                {
+                    'uri': 'git+https://github.com/Lanrith/lanrith',
+                    'digest': {'gitCommit': self.workflow_commit},
+                }
+            )
+        return inputs
 
 
 def predicate(root: Path, *, workflow: WorkflowIdentity, invocation: str, inputs: dict) -> dict:
@@ -69,18 +96,10 @@ def predicate(root: Path, *, workflow: WorkflowIdentity, invocation: str, inputs
                 'buildType': 'https://github.com/Lanrith/lanrith/consumer/v1',
                 'externalParameters': {'repository': workflow.repository, 'inputs': inputs},
                 'internalParameters': {},
-                'resolvedDependencies': [
-                    {
-                        'uri': 'git+https://github.com/' + workflow.repository,
-                        'digest': {'gitCommit': workflow.source_commit},
-                    }
-                ],
+                'resolvedDependencies': workflow.dependencies(),
             },
             'runDetails': {
-                'builder': {
-                    'id': 'https://github.com/Lanrith/lanrith/.github/workflows/consumer.yml@'
-                    + workflow.workflow_commit
-                },
+                'builder': {'id': workflow.builder()},
                 'metadata': {
                     'invocationId': 'https://github.com/'
                     + workflow.repository
@@ -173,16 +192,8 @@ def verify(path: Path, root: Path, certificate: str | Path, *, workflow: Workflo
     require(
         predicate_value['buildDefinition']['externalParameters']['repository']
         == workflow.repository
-        and predicate_value['buildDefinition']['resolvedDependencies']
-        == [
-            {
-                'uri': 'git+https://github.com/' + workflow.repository,
-                'digest': {'gitCommit': workflow.source_commit},
-            }
-        ]
-        and predicate_value['runDetails']['builder']['id']
-        == 'https://github.com/Lanrith/lanrith/.github/workflows/consumer.yml@'
-        + workflow.workflow_commit,
+        and predicate_value['buildDefinition']['resolvedDependencies'] == workflow.dependencies()
+        and predicate_value['runDetails']['builder']['id'] == workflow.builder(),
         'Private evidence origin differs from the reviewed request.',
     )
     # Every declared subject must match; the evidence envelope itself is not a subject.

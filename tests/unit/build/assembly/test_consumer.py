@@ -153,6 +153,31 @@ class ConsumerSigningTests(unittest.TestCase):
 
         return run
 
+    def test_solo_requires_a_main_only_environment_and_configuration_check(self) -> None:
+        """A sole maintainer may merge a checked PR without opening secrets to other branches."""
+        metadata = self.metadata()
+
+        def answer(*args: str, **options: object) -> CompletedProcess:
+            path = args[2]
+            if path.endswith('/deployment-branch-policies'):
+                value = {'total_count': 1, 'branch_policies': [{'type': 'branch', 'name': 'main'}]}
+            elif '/environments/' in path:
+                value = {'deployment_branch_policy': {'custom_branch_policies': True}}
+            else:
+                response = metadata(*args, **options)
+                value = json.loads(response.stdout)
+                if '/rules/branches/' in path:
+                    value[0]['parameters']['required_approving_review_count'] = 0
+            return subprocess.CompletedProcess(args, 0, json.dumps(value), '')
+
+        with (
+            patch.dict(os.environ, LANRITH_SIGNING_PROFILE='solo'),
+            patch.object(self.consumer, 'run', side_effect=answer),
+        ):
+            self.assertEqual(
+                self.consumer.protections('example/router')['credential_scope'], 'environment'
+            )
+
     def test_protected_is_the_default_and_requires_actual_controls(self) -> None:
         """Protected is the default and requires actual controls."""
         with patch.dict(os.environ):

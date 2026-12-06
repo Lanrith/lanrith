@@ -3,11 +3,15 @@
 import hashlib
 import json
 import os
+import re
 import shutil
 import stat
 from pathlib import Path, PurePosixPath
-from typing import Never
+from typing import NamedTuple, Never
 
+from lanrith.build import credential_image, extensions, owner_workflow
+from lanrith.build.boot import boot_policy
+from lanrith.build.release import trust
 from lanrith.compiler import render as config
 from lanrith.contracts.release import release
 
@@ -133,11 +137,14 @@ def load(owner: Path, value: dict) -> tuple[dict, dict]:
         and not owner.is_symlink(),
         'Owner build inputs require a canonical directory.',
     )
-    options, records = {}, {}
+    options, records = config.inline_inputs(value), {}
     for argument, name in FILES.items():
         path = owner / name
         if not path.exists() and not path.is_symlink():
             continue
+        release.require(
+            argument not in options, f'{name} duplicates an inline configuration input.'
+        )
         raw = release.read(path, 1024 * 1024)
         try:
             item = json.loads(
@@ -155,3 +162,93 @@ def load(owner: Path, value: dict) -> tuple[dict, dict]:
     # before signing material is opened. No source file is emitted here.
     config.render(value, **options)
     return options, records
+
+
+def integration_pins(owner: Path, value: dict) -> dict:
+    """Verify each selected extension against its declared digest in the owner checkout."""
+    if not value['extensions']:
+        return {}
+    selected = json.loads(
+        release.read(owner / 'extensions.lock', 65536), object_pairs_hook=release.unique
+    )
+    release.require(
+        set(selected) == set(value['extensions']), 'Integration lock differs from configuration.'
+    )
+    result = {}
+    for name, digest in selected.items():
+        directory = owner / 'extensions' / name
+        admitted = extensions.admit(directory, digest)
+        release.require(admitted['id'] == name, 'Integration identity differs from its lock.')
+        result[name] = (directory, digest)
+    return result
+
+
+class OwnerAdmission(NamedTuple):
+    """Public inputs shared by the owner check and build admission."""
+
+    value: dict
+    selection: dict
+    integrations: dict
+    records: dict
+    sources: dict
+
+
+def admit_owner(owner: Path) -> OwnerAdmission:
+    """Check owner inputs, trust and workflow identity without secrets."""
+    value = config.load(owner / 'config.yaml')
+    selection = trust.lock(owner / 'platform.lock')
+    keys = [release.public_key(owner / 'trust' / name) for name in ('boot.crt', 'evidence.crt')]
+    release.require(keys[0] != keys[1], 'Boot and evidence signing authorities must be separate.')
+    pins = integration_pins(owner, value)
+    _, records = load(owner, value)
+    if value['hardware']['boot'].get('tpm', 'required') == 'required':
+        pcr_certificate = owner / 'trust/pcr.crt'
+        boot_policy.certificate_key(
+            pcr_certificate if pcr_certificate.exists() else owner / 'trust/boot.crt'
+        )
+    release.require(
+        value['hostname'] != 'example-router'
+        and not any(
+            'RXhhbXBsZU9ubHlOb3RB' in key for key in value['administration']['authorized_keys']
+        ),
+        'Replace the example hostname and administrator key.',
+    )
+    release.require(
+        value['hardware'].get('machine_id')
+        not in (None, '0123456789abcdef0123456789abcdef', 'fedcba9876543210fedcba9876543210'),
+        'Select a permanent device identity.',
+    )
+
+    workflow_pins = []
+    for workflow in (owner / '.github/workflows').glob('*.yml'):
+        workflow_pins.extend(
+            re.findall(
+                r'Lanrith/lanrith/\.github/workflows/consumer(?:-qualification)?\.yml@([^\s]+)',
+                workflow.read_text(),
+            )
+        )
+    release.require(
+        workflow_pins == [selection['signer_commit']],
+        'Owner workflow pin differs from the platform lock.',
+    )
+
+    expected = credential_image.inventory(value, pins)
+    selected = credential_image.selected_sources(value, expected)
+    uses_environment = any('env' in source for source in selected.values())
+    workflow = owner / '.github/workflows/build.yml'
+    if uses_environment or workflow.is_file():
+        owner_workflow.validate(workflow, selection['signer_commit'], required=uses_environment)
+    return OwnerAdmission(value, selection, pins, records, selected)
+
+
+def validate_owner(owner: Path) -> dict:
+    """List the verified configuration and active references without resolving secret values."""
+    value, selection, _, _, selected = admit_owner(owner)
+    return {
+        'hostname': value['hostname'],
+        'networks': sorted(value['networks']),
+        'services': sorted(name for name, item in value['services'].items() if item.get('enabled')),
+        'access_rules': len(value['access'].get('rules', [])),
+        'credentials': {name: source.get('env') for name, source in selected.items()},
+        'platform': selection['version'],
+    }

@@ -67,6 +67,9 @@ class CanaryBoundaryTests(unittest.TestCase):
             self.assertNotEqual(public, release.public_key(root / 'trust/evidence.crt'))
             with self.assertRaisesRegex(ReleaseError, 'RSA-2048'):
                 boot_policy.public_key(keys / 'boot.key', root / 'trust/boot.crt')
+            self.assertEqual(boot_policy.certificate_key(root / 'trust/pcr.crt'), public)
+            with self.assertRaisesRegex(ReleaseError, 'RSA-2048'):
+                boot_policy.certificate_key(root / 'trust/boot.crt')
 
             record = build_inputs.record(
                 {'pcr_key': keys / 'pcr.key', 'pcr_certificate': root / 'trust/pcr.crt'},

@@ -168,6 +168,7 @@ workflow = evidence.WorkflowIdentity(
     repository=expected['repository'],
     source_commit=expected['source_commit'],
     workflow_commit=expected['workflow_commit'],
+    owner_local=os.environ.get('LANRITH_OWNER_WORKFLOW') == 'true',
 )
 statement = evidence.predicate(
     artifacts,
@@ -189,7 +190,7 @@ statement = evidence.predicate(
             else {}
         ),
         'signing_profile': expected['signing_profile'],
-        'protected_signing': expected['signing_profile'] == 'protected',
+        'protected_signing': expected['signing_profile'] != 'repository',
     },
 )
 with tempfile.TemporaryDirectory(prefix='lanrith-evidence.', dir='/dev/shm') as temporary:

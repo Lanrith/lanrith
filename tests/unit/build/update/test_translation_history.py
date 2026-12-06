@@ -8,6 +8,8 @@ import unittest
 from collections.abc import Iterable
 from pathlib import Path
 
+import yaml
+
 from lanrith.build import assembly as build
 from lanrith.build import owner_inputs
 from lanrith.build.update import translation_history
@@ -57,6 +59,37 @@ class ReservationHistoryTests(unittest.TestCase):
             identity['configuration_sha256'],
         )
         return root, manifest['source_allocations']['reserved']
+
+    def test_inline_handover_preserves_comments_and_accepts_the_same_release_twice(self) -> None:
+        """Promote a verified map into an owner document with no other textual changes."""
+        root, reservations = self.assemble(1, [self.first])
+        installed = translation_history.read_object(root / 'usr/share/lanrith/installed.json')
+        path = self.owner / 'config.yaml'
+        for section in (
+            '    enabled: true\n    private_pool: 10.255.223.128/28',
+            '    {enabled: true, private_pool: 10.255.223.128/28}',
+        ):
+            original = (
+                '# owner comment\nhardware: {machine_id: '
+                + repr(installed['machine_id'])
+                + '}\n'
+                + 'release: {image_id: '
+                + installed['image_id']
+                + '}\ntranslation:\n  nat64:\n'
+                + section
+                + ' # pool comment\n# tail\n'
+            )
+            path.write_text(original)
+            translation_history.promote_inline(root, path, initialize=True)
+            first = path.read_text()
+            self.assertIn('# pool comment', first)
+            self.assertTrue(first.endswith('# tail\n'))
+            self.assertEqual(
+                yaml.safe_load(first)['translation']['nat64']['retained_allocations']['reserved'],
+                reservations,
+            )
+            translation_history.promote_inline(root, path)
+            self.assertEqual(path.read_text(), first)
 
     def test_promote_add_retire_add_rollback_and_resume(self) -> None:
         """Preserve translation history through promotion, retirement, rollback and resume."""

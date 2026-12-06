@@ -110,15 +110,17 @@ A basic Lanrith installation needs no service credentials. Supply a credential
 only when an enabled integration uses it; disabled integrations and unused
 directory declarations need no values. Static DNS zones also need no TSIG keys.
 The optional `credentials` map connects each active service's reference to an
-absolute file path on the build controller:
+environment variable or a private file on the build controller.
 
 ```yaml
 credentials:
-  directory_bind: {file: /run/private-build/directory-password}
+  directory_bind: "${LANRITH_SERVICE_DIRECTORY_BIND}"
   vpn_bgp: {file: /run/private-build/bgp-password}
 ```
 
-Have your existing secret manager materialize these files in private temporary
+For an environment source, have your secret manager launch the build with that
+variable set. In GitHub, rotate the same-named signing environment secret and
+dispatch Build router on main. For a file source, have your secret manager materialize the files in private temporary
 storage for the build. Files must be ordinary, singly linked files owned by the
 build user, with mode `0400` or `0600`. For active references, symlinks, missing
 files, invalid native formats and incomplete sets fail the build. Unused
@@ -414,3 +416,10 @@ retains four archives with delayed compression. Check
 space on `/var`. Size checks permit overshoot between runs. Set a site retention
 objective from measured EVE bytes per second and available space. A guaranteed
 storage ceiling requires a dedicated quota or allocation.
+
+For a configuration with inline NAT64 reservations, run the handover against the
+verified root of the accepted deployment and review the resulting config diff.
+
+```sh
+python3 -m lanrith.build.update.translation_history --accepted-root /mnt/accepted --owner-config config.yaml
+```

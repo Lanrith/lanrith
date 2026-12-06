@@ -6,6 +6,7 @@ import hashlib
 import ipaddress
 import json
 import os
+import pwd
 import shutil
 import subprocess
 import sys
@@ -168,7 +169,7 @@ def install_provider(
     )
 
 
-class _RadiusClient(NamedTuple):
+class RadiusClient(NamedTuple):
     """Source, switch port and station identity for a RADIUS request."""
 
     source: str = WIRED
@@ -176,11 +177,72 @@ class _RadiusClient(NamedTuple):
     station: str | None = None
 
 
-_RADIUS_CLIENT_DEFAULTS = _RadiusClient()
+_RADIUS_CLIENT_DEFAULTS = RadiusClient()
+
+
+@contextmanager
+def placement_worker(root: Path) -> Iterator[None]:
+    """Activate the installed worker with one synthetic credential under an unprivileged UID."""
+    reader = pwd.getpwnam('nobody')
+    credentials = root / 'credentials'
+    credentials.mkdir(mode=0o700)
+    password = credentials / 'directory-password'
+    password.write_bytes(b'fixture\nreader\n')
+    password.chmod(0o400)
+    for path in (credentials, password):
+        os.chown(path, reader.pw_uid, reader.pw_gid)
+
+    sock = Path('/run/lanrith-radius-placement.sock')
+    with subprocess.Popen(
+        [
+            '/usr/bin/systemd-socket-activate',
+            '--accept',
+            '--inetd',
+            '-l',
+            str(sock),
+            '-E',
+            'CREDENTIALS_DIRECTORY=' + str(credentials),
+            '/usr/bin/setpriv',
+            '--reuid',
+            str(reader.pw_uid),
+            '--regid',
+            str(reader.pw_gid),
+            '--clear-groups',
+            '/usr/lib/lanrith/radius-placement',
+            'serve',
+        ],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    ) as process:
+        try:
+            deadline = time.monotonic() + 3
+            while not sock.exists():
+                check_fixture(process.poll() is None and time.monotonic() < deadline)
+                time.sleep(0.03)
+            os.chown(sock, 0, grp.getgrnam('freerad').gr_gid)
+            sock.chmod(0o660)
+            yield
+        finally:
+            process.terminate()
+            process.wait(timeout=5)
+
+
+def prepare_daemon_state() -> None:
+    """Give the packaged daemon its private volatile directories in the disposable container."""
+    for entry in ('/var/log/freeradius', '/run/freeradius'):
+        state = Path(entry)
+        state.mkdir(parents=True, exist_ok=True)
+        os.chown(state, 0, grp.getgrnam('freerad').gr_gid)
+        state.chmod(0o770)
 
 
 def request(
-    policy: dict, mac: str, *, client: _RadiusClient = _RADIUS_CLIENT_DEFAULTS, accept: bool
+    policy: dict,
+    mac: str,
+    *,
+    client: RadiusClient = _RADIUS_CLIENT_DEFAULTS,
+    accept: bool,
+    vlan: int = 22,
 ) -> float:
     """Submit a RADIUS request and check its admission result and VLAN attributes."""
     station = client.station
@@ -234,7 +296,7 @@ def request(
         )
     check_fixture(elapsed < timeout)
     check_fixture(
-        not (accept and 'Tunnel-Private-Group-Id:0 = "22"' not in result.stdout),
+        not (accept and f'Tunnel-Private-Group-Id:0 = "{vlan}"' not in result.stdout),
         'Wrong admission VLAN',
     )
     return elapsed
@@ -289,15 +351,15 @@ def _check_cached_membership(
     with daemon(proxy):
         with daemon(peer):
             request(policy, member.lower(), accept=True)
-            request(policy, member, accept=True, client=_RadiusClient(source=WIFI))
+            request(policy, member, accept=True, client=RadiusClient(source=WIFI))
             request(policy, other, accept=False)
         sys.stdout.write(
             f'Warm cache after outage {round(request(policy, member, accept=True), 3)!s} seconds\n'
         )
         sys.stdout.flush()
-        request(policy, member, accept=False, client=_RadiusClient(port=6))
-        request(policy, member, accept=False, client=_RadiusClient(source=WIFI))
-        request(policy, member, accept=False, client=_RadiusClient(station=other))
+        request(policy, member, accept=False, client=RadiusClient(port=6))
+        request(policy, member, accept=False, client=RadiusClient(source=WIFI))
+        request(policy, member, accept=False, client=RadiusClient(station=other))
         request(policy, other, accept=False)
         install_provider(peer, policy, OTHER_GROUP)
         with daemon(peer):
@@ -332,11 +394,7 @@ def main() -> None:
         proxy, peer = root / 'proxy', root / 'provider'
         package_tree(proxy)
         package_tree(peer)
-        for entry in ('/var/log/freeradius', '/run/freeradius'):
-            state = Path(entry)
-            state.mkdir(parents=True, exist_ok=True)
-            os.chown(state, 0, grp.getgrnam('freerad').gr_gid)
-            state.chmod(0o770)
+        prepare_daemon_state()
         value = declaration()
         policy = install_proxy(proxy, value, ttl)
         # The runtime consumer validates the manifest before it stages any secrets.

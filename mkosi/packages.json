@@ -53,6 +53,7 @@
     "freeradius",
     "freeradius-utils",
     "freeradius-ldap",
+    "ldap-utils",
     "suricata=1:8.0.8-1~bpo13+2",
     "logrotate",
     "tayga",
