@@ -13,6 +13,7 @@ import importlib.util
 from lanrith.build import assembly as build
 from lanrith.build import build_inputs as boot
 from lanrith.build import credential_image, owner_inputs
+from lanrith.build.media import distribution
 from lanrith.build.qualification import admission
 from lanrith.build.release import trust
 from lanrith.build.release.signing import sign
@@ -30,6 +31,7 @@ parser.add_argument('--private', type=Path, required=True)
 parser.add_argument('--sequence', type=int, required=True)
 parser.add_argument('--workspace', type=Path, required=True)
 parser.add_argument('--output', type=Path, required=True)
+parser.add_argument('--split-downloads', action='store_true')
 parser.add_argument('--fallback-release', type=Path)
 args = parser.parse_args()
 receipt = json.loads(
@@ -163,12 +165,30 @@ release.verify(
     ),
 )
 factory = args.output.parent / 'factory'
-build.factory_payload(args.workspace, identity, args.output, factory, consume=True)
+password_file = args.private / 'release.passphrase'
+password = distribution.read_password(password_file if password_file.exists() else None)
+build.factory_payload(
+    args.workspace,
+    identity,
+    args.output,
+    factory,
+    export=build.FactoryExport(consume=True, password=password),
+)
 sign(factory, args.private / 'boot.key')
 release.verify(
     factory,
     args.private / 'boot.crt',
     policy=release.ReleasePolicy(
         purpose='factory', image_id=identity['image_id'], expected_configuration=effective_digest
+    ),
+)
+
+distribution.publish(
+    factory,
+    args.output,
+    args.output.parent / 'products',
+    args.private / 'boot.key',
+    distribution.DistributionOptions(
+        password, distribution.PART_BYTES if args.split_downloads else None
     ),
 )

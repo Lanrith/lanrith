@@ -8,6 +8,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from lanrith.build import build_inputs, local
+from lanrith.build.media import distribution
 from lanrith.contracts.release import release
 
 
@@ -30,6 +31,9 @@ def main() -> None:
     parser.add_argument('--boot-key', type=Path)
     parser.add_argument('--boot-certificate', type=Path)
     parser.add_argument('--serial-hash', type=Path)
+    protection = parser.add_mutually_exclusive_group()
+    protection.add_argument('--protect', action='store_true')
+    protection.add_argument('--release-passphrase-file', type=Path)
     args = parser.parse_args()
     extra = {'boot_options': build_inputs.load(args.boot_inputs)} if args.boot_inputs else {}
     if args.command == 'preflight':
@@ -63,7 +67,12 @@ def main() -> None:
                 output=args.output.absolute(),
             ),
             signing=local.SigningInputs(
-                key=args.boot_key, certificate=args.boot_certificate, serial_hash=args.serial_hash
+                key=args.boot_key,
+                certificate=args.boot_certificate,
+                serial_hash=args.serial_hash,
+                release_passphrase=distribution.read_password(
+                    args.release_passphrase_file, prompt=args.protect
+                ),
             ),
             engine=args.engine,
             **extra,

@@ -1,6 +1,7 @@
 """Slow qualification operations cannot back up the guest's serial console."""
 
 import json
+import secrets
 import socket
 import subprocess
 import threading
@@ -168,6 +169,21 @@ class ConsoleTests(unittest.TestCase):
             },
         )
 
+    def test_manual_boot_answers_the_recovery_only_disk_prompt(self) -> None:
+        """Systemd asks only for the recovery key after the temporary slot is retired."""
+        guest = Mock()
+        key = secrets.token_hex(24)
+        guest.state_passphrase = key
+        guest.expect_any.return_value = 0
+        guest.last_diagnostic = '{}'
+
+        boot(guest, manual=True)
+
+        prompt, _emergency = guest.expect_any.call_args.args[0]
+        self.assertRegex(b'Please enter recovery key for disk var:', prompt)
+        guest.serial.sendall.assert_called_once_with(key.encode() + b'\r')
+        guest.ready.assert_called_once_with(root_access=True)
+
     def test_emergency_mode_stops_boot_before_sending_credentials_or_attempting_ssh(self) -> None:
         """Emergency mode stops boot before sending credentials or attempting SSH."""
         guest = Mock()
@@ -221,11 +237,10 @@ class ConsoleTests(unittest.TestCase):
         guest.console = SimpleNamespace(
             condition=threading.Condition(),
             closed=False,
-            data=key
-            + b'\r\nGuest startup status\r\nEnter the recorded offline recovery key: remaining',
+            data=key + b'\r\nGuest startup status\r\nI saved the keyremaining',
         )
         guest.verify_disposable_copy(timeout=1)
-        guest.serial.sendall.assert_called_once_with(key + b'\r')
+        guest.serial.sendall.assert_called_once_with(b'\r')
 
         self.assertEqual(guest.buffer, b'remaining')
         self.assertFalse(hasattr(guest, 'recovery_key'))

@@ -9,6 +9,10 @@ on:
         type: string
         default: protected
     secrets:
+      LANRITH_RELEASE_PASSPHRASE:
+        required: false
+      LANRITH_SERVICE_CREDENTIALS:
+        required: false
       LANRITH_BOOT_KEY:
         required: false
       LANRITH_BOOT_CERTIFICATE:
@@ -40,7 +44,7 @@ jobs:
     permissions:
       contents: read
     outputs:
-      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      request-sha256: ${{ steps.request.outputs.sha256 }}
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
@@ -66,16 +70,12 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install --yes python3-yaml
       - name: Verify the platform and compile the request
+        id: request
         run: |
           python3 tools/scripts/build/consumer.py preflight --owner owner \
             --bundle "$RUNNER_TEMP/platform" --request "$RUNNER_TEMP/request.json"
-      - id: upload
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: qualified-request
-          path: ${{ runner.temp }}/request.json
-          if-no-files-found: error
-          retention-days: 1
+          digest=$(sha256sum "$RUNNER_TEMP/request.json")
+          printf 'sha256=%s\n' "${digest%% *}" >> "$GITHUB_OUTPUT"
   sign:
     if: inputs.publish && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     needs: preflight
@@ -106,11 +106,16 @@ jobs:
           ref: ${{ job.workflow_sha }}
           path: tools
           persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          artifact-ids: ${{ needs.preflight.outputs.artifact-id }}
-          path: request
-          merge-multiple: true
+          go-version-file: tools/.go-version
+          cache: false
+      - name: Prepare pinned age adapter
+        working-directory: tools/builders/mkosi/age-adapter
+        run: |
+          install -d -m 700 "$RUNNER_TEMP/release-tools"
+          CGO_ENABLED=0 go build -mod=readonly -trimpath -o "$RUNNER_TEMP/release-tools/lanrith-age" .
+          echo "$RUNNER_TEMP/release-tools" >> "$GITHUB_PATH"
       - name: Install the config parser
         run: |
           sudo apt-get update -qq
@@ -118,11 +123,15 @@ jobs:
       - name: Check the selected private signing profile
         run: python3 tools/scripts/build/consumer.py check-setup --owner owner
       - name: Reverify the request and fetch the builder before accessing keys
+        env:
+          REQUEST_SHA256: ${{ needs.preflight.outputs.request-sha256 }}
         run: |
           python3 tools/scripts/build/consumer.py qualify-signing --owner owner --bundle "$RUNNER_TEMP/platform" \
-            --request request/request.json
+            --request "$RUNNER_TEMP/request.json" --request-sha256 "$REQUEST_SHA256"
       - name: Assemble and sign admitted inputs offline
         env:
+          LANRITH_RELEASE_PASSPHRASE: ${{ secrets.LANRITH_RELEASE_PASSPHRASE }}
+          LANRITH_SERVICE_CREDENTIALS: ${{ secrets.LANRITH_SERVICE_CREDENTIALS }}
           LANRITH_BOOT_KEY: ${{ secrets.LANRITH_BOOT_KEY }}
           LANRITH_BOOT_CERTIFICATE: ${{ secrets.LANRITH_BOOT_CERTIFICATE }}
           LANRITH_SERIAL_PASSPHRASE_HASH: ${{ secrets.LANRITH_SERIAL_PASSPHRASE_HASH }}
@@ -131,7 +140,7 @@ jobs:
           LANRITH_RECOVERY_PASSPHRASE_HASH: ${{ secrets.LANRITH_RECOVERY_PASSPHRASE_HASH }}
         run: |
           python3 tools/scripts/build/consumer.py assemble --owner owner --bundle "$RUNNER_TEMP/platform" \
-            --request request/request.json --output "$RUNNER_TEMP/release"
+            --request "$RUNNER_TEMP/request.json" --output "$RUNNER_TEMP/release"
       - id: upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -177,10 +186,21 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install --yes python3-yaml
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: tools/.go-version
+          cache: false
+      - name: Prepare pinned age adapter
+        working-directory: tools/builders/mkosi/age-adapter
+        run: |
+          install -d -m 700 "$RUNNER_TEMP/release-tools"
+          CGO_ENABLED=0 go build -mod=readonly -trimpath -o "$RUNNER_TEMP/release-tools/lanrith-age" .
+          echo "$RUNNER_TEMP/release-tools" >> "$GITHUB_PATH"
       - name: Verify signing protections
         run: python3 tools/scripts/build/consumer.py check-setup --owner owner
       - name: Sign evidence without executing an image or builder
         env:
+          LANRITH_RELEASE_PASSPHRASE: ${{ secrets.LANRITH_RELEASE_PASSPHRASE }}
           LANRITH_EVIDENCE_KEY: ${{ secrets.LANRITH_EVIDENCE_KEY }}
           LANRITH_EVIDENCE_CERTIFICATE: ${{ secrets.LANRITH_EVIDENCE_CERTIFICATE }}
         run: python3 tools/scripts/release/private_evidence.py --owner owner --artifacts release
@@ -204,8 +224,8 @@ jobs:
           artifact-ids: ${{ needs.evidence.outputs.artifact-id }}
           path: release
           merge-multiple: true
-      - name: Publish the private deployment release
+      - name: Publish the owner deployment release
         run: |
-          sequence=$(python3 -c 'import json; v=json.load(open("release/deployment.json"))["deployment_sequence"]; assert type(v) is int and 1 <= v <= 999999999; print(v)')
+          sequence=$(python3 -c 'import json; v=json.load(open("release/distribution.json"))["deployment_sequence"]; assert type(v) is int and 1 <= v <= 999999999; print(v)')
           gh release create "deployment-$sequence" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title "Router deployment $sequence" --notes "Owner-signed image with private provenance." release/*
+            --title "Router deployment $sequence" --notes "Owner-signed installer and update with verified provenance." release/*

@@ -11,16 +11,12 @@ from contextlib import ExitStack
 from pathlib import Path
 
 from lanrith.build import assembly as build
+from lanrith.build.media import distribution
 from lanrith.build.qualification import admission
-from lanrith.build.recovery import media_policy, recovery_build
 from lanrith.build.release import trust
 from lanrith.build.release.signing import SIGNING_TMPFS, sign
 from lanrith.compiler import render as config
 from lanrith.contracts.release import release
-
-
-def _binding(path: Path | None) -> dict | None:
-    return json.loads(release.read(path, 4096), object_pairs_hook=release.unique) if path else None
 
 
 def _add_image_arguments(image: argparse.ArgumentParser) -> None:
@@ -29,7 +25,13 @@ def _add_image_arguments(image: argparse.ArgumentParser) -> None:
     image.add_argument('--initrd-base', type=Path, required=True)
     image.add_argument('--workspace', type=Path, required=True)
     image.add_argument('--output', type=Path, required=True)
-    image.add_argument('--factory-output', type=Path)
+    protection = image.add_mutually_exclusive_group()
+    protection.add_argument(
+        '--protect', action='store_true', help='Prompt privately for a release passphrase'
+    )
+    protection.add_argument(
+        '--release-passphrase-file', type=Path, help='Private release passphrase file'
+    )
     image.add_argument('--platform-lock', type=Path)
     image.add_argument('--platform-bundle', type=Path)
     image.add_argument('--version', required=True)
@@ -70,7 +72,7 @@ def _parser() -> argparse.ArgumentParser:
     verify.add_argument('directory', type=Path)
     verify.add_argument('--certificate', type=Path, required=True)
     verify.add_argument('--image-id', default='lanrith')
-    verify.add_argument('--purpose', choices=('update', 'factory', 'recovery'), default='update')
+    verify.add_argument('--purpose', choices=('update', 'factory'), default='update')
     verify.add_argument('--minimum-sequence', type=int, default=0)
     sign_command = commands.add_parser('sign')
     sign_command.add_argument('directory', type=Path)
@@ -102,36 +104,13 @@ def _parser() -> argparse.ArgumentParser:
         help='Reviewed private mapping of extension IDs to canonical directories and manifest '
         'digests',
     )
-    recovery = commands.add_parser('build-recovery', parents=[image], add_help=False)
-    recovery.add_argument('--recovery-disk-by-id', required=True)
-    recovery.add_argument('--recovery-state-uuid')
-    recovery.add_argument(
-        '--firmware-transition',
-        type=Path,
-        help='Bind recovery to an approved destination PCR 7 and pre-maintenance state inventory',
-    )
-    recovery.add_argument(
-        '--allow-slot-repair',
-        action='store_true',
-        help='Admit confirmed OS slot repair using the bound signed release and offline state key',
-    )
-    recovery.add_argument(
-        '--recovery-offline-inputs',
-        type=Path,
-        help='Build-time JSON binding of signed release media for offline slot inspection',
-    )
-    recovery.add_argument(
-        '--recovery-offline-backup',
-        type=Path,
-        help='Build-time JSON binding of independent backup media and the target state volume',
-    )
     return parser
 
 
 def _configuration_inputs(args: argparse.Namespace) -> tuple[dict | None, dict | None]:
     target_facts = None
     retained_allocations = None
-    if args.command in ('validate', 'render', 'build', 'build-recovery'):
+    if args.command in ('validate', 'render', 'build'):
         release.require(
             (args.hardware_facts is None) == (args.hardware_facts_sha256 is None),
             'Hardware facts require an explicit reviewed digest.',
@@ -246,80 +225,28 @@ def _signing_authority(args: argparse.Namespace, resources: ExitStack) -> None:
     )
 
 
-def _prepare_recovery(args: argparse.Namespace, identity: dict) -> None:
-    release.require(
-        args.recovery_passphrase_hash is not None
-        and args.factory_output is None
-        and args.fallback_release is None,
-        'Recovery builds require their own credential and export.',
-    )
-
-    release.require(
-        not args.allow_slot_repair or (args.recovery_offline_inputs and args.recovery_state_uuid),
-        'Slot repair requires bound offline release inputs and the encrypted state UUID.',
-    )
-    operations = (['repair'] if args.allow_slot_repair else []) + (
-        ['backup', 'restore'] if args.recovery_offline_backup else []
-    )
-    if args.firmware_transition:
-        operations.append('reenroll-tpm')
-    recovery_policy = recovery_build.prepare(
-        args.workspace.resolve(),
-        disk_by_id=args.recovery_disk_by_id,
-        credential=args.recovery_passphrase_hash.resolve(),
-        state_uuid=args.recovery_state_uuid,
-        features=recovery_build.RecoveryFeatures(
-            transition=_binding(args.firmware_transition),
-            offline_inputs=_binding(args.recovery_offline_inputs),
-            offline_backup=_binding(args.recovery_offline_backup),
-            operations=operations or None,
-        ),
-    )
-    digest = hashlib.sha256(
-        release.canonical(
-            {
-                'configuration_sha256': identity['configuration_sha256'],
-                'recovery_policy': recovery_policy,
-                'credential_sha256': release.file_record(args.recovery_passphrase_hash)['sha256'],
-            }
-        )
-    ).hexdigest()
-    installed_path = args.workspace / 'mkosi.extra/usr/share/lanrith/installed.json'
-    installed = json.loads(installed_path.read_bytes())
-    installed['configuration_sha256'] = digest
-    installed_path.write_bytes(release.canonical(installed))
-    (installed_path.parent / 'configuration.sha256').write_text(digest + '\n')
-    identity['configuration_sha256'] = digest
-
-
 def _export_image(args: argparse.Namespace, identity: dict) -> None:
-    build.run(args.workspace.resolve())
-    purpose = 'recovery' if args.command == 'build-recovery' else 'update'
-    (build.recovery_payload if purpose == 'recovery' else build.update_payload)(
-        args.workspace.resolve(), identity, args.output.resolve()
+    workspace = args.workspace.resolve()
+    password = distribution.read_password(args.release_passphrase_file, prompt=args.protect)
+    build.run(workspace)
+    update, factory = workspace / 'update-release', workspace / 'factory-release'
+    build.update_payload(workspace, identity, update)
+    sign(update, args.key)
+    release.verify(
+        update,
+        args.certificate,
+        policy=release.ReleasePolicy(purpose='update', image_id=identity['image_id']),
     )
-    if args.key is not None:
-        sign(args.output.resolve(), args.key)
-        release.verify(
-            args.output.resolve(),
-            args.certificate,
-            policy=release.ReleasePolicy(purpose=purpose, image_id=identity['image_id']),
-        )
-    if args.factory_output:
-        output = args.factory_output.resolve()
-        release.require(
-            output != args.output.resolve()
-            and args.output.resolve() not in output.parents
-            and output not in args.output.resolve().parents,
-            'Factory and update outputs must be separate.',
-        )
-        build.factory_payload(args.workspace.resolve(), identity, args.output.resolve(), output)
-        sign(output, args.key)
-        release.verify(
-            output,
-            args.certificate,
-            policy=release.ReleasePolicy(purpose='factory', image_id=identity['image_id']),
-        )
+    build.factory_payload(
+        workspace, identity, update, factory, export=build.FactoryExport(password=password)
+    )
+    sign(factory, args.key)
+    release.verify(
+        factory,
+        args.certificate,
+        policy=release.ReleasePolicy(purpose='factory', image_id=identity['image_id']),
+    )
+    distribution.publish(factory, update, args.output.resolve(), args.key, password)
     sys.stdout.write(
         json.dumps(
             {
@@ -338,8 +265,6 @@ def _build_image(
 ) -> None:
     _verify_build_inputs(args)
     configuration = config.load(args.configuration)
-    if args.command == 'build-recovery':
-        media_policy.require_build_terminal(configuration['hardware']['boot']['recovery_console'])
     integrations = _integrations(args)
 
     with ExitStack() as resources:
@@ -361,14 +286,12 @@ def _build_image(
             pcr_key=args.pcr_key.resolve() if args.pcr_key else None,
             pcr_certificate=args.pcr_certificate.resolve() if args.pcr_certificate else None,
             recovery_hash=args.recovery_passphrase_hash.resolve()
-            if args.recovery_passphrase_hash and args.command == 'build'
+            if args.recovery_passphrase_hash
             else None,
             target_facts=target_facts,
             retained_allocations=retained_allocations,
         )
 
-        if args.command == 'build-recovery':
-            _prepare_recovery(args, identity)
         _export_image(args, identity)
 
 

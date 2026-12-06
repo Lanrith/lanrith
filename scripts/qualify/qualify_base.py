@@ -59,6 +59,7 @@ CHECKS = {
         'unprivileged-control-boundary',
     },
     'manual-encryption': {
+        'protected-installer-unlock',
         'secure-boot',
         'dm-verity',
         'manual-state-encryption',
@@ -326,6 +327,10 @@ def _check_native(directory: Path, project: Path, now: dt.datetime) -> None:
         isinstance(consoles, dict)
         and consoles.get('implementation_sha256')
         == file_record(project / 'lanrith/runtime/factory/factory_console.py')['sha256']
+        and consoles.get('wizard_sha256')
+        == file_record(project / 'lanrith/runtime/factory/wizard.py')['sha256']
+        and consoles.get('payload_sha256')
+        == file_record(project / 'lanrith/runtime/factory/payload.py')['sha256']
         and consoles.get('test_sha256')
         == file_record(project / 'tests/vm/recovery/qualify_factory_consoles_vm.py')['sha256']
         and consoles.get('profiles')

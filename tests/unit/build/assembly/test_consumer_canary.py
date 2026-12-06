@@ -5,6 +5,7 @@ import importlib.util
 import io
 import json
 import os
+import shutil
 import tarfile
 import tempfile
 import unittest
@@ -12,7 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from lanrith.build import build_inputs
+from lanrith.build import build_inputs, credential_image
 from lanrith.build.boot import boot_policy
 from lanrith.contracts.release import release
 from lanrith.contracts.release.release import ReleaseError
@@ -33,6 +34,21 @@ spec.loader.exec_module(archive)
 
 class CanaryBoundaryTests(unittest.TestCase):
     """Keep disposable canary credentials within their designated build profile."""
+
+    def test_canary_key_is_an_active_and_declared_image_credential(self) -> None:
+        """Exercise hosted credential admission and detect a disclosure across read boundaries."""
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        keys = root / 'keys'
+        keys.mkdir(mode=0o700)
+        shutil.copyfile(ROOT / 'examples/minimal.yaml', root / 'config.yaml')
+
+        supplied = canary.canary_credential(root, keys)
+        profile = canary.config.load(root / 'config.yaml')
+
+        self.assertEqual(credential_image.validate(profile, {}, supplied), supplied)
+        marker = supplied[profile['administration']['host_key_credential']].splitlines()[2]
+        with self.assertRaisesRegex(ReleaseError, 'public handoff'):
+            canary.check_markers((b'prefix' + marker[:20], marker[20:] + b'suffix'), (marker,))
 
     def test_disposable_pcr_authority_passes_real_owner_admission(self) -> None:
         """Disposable PCR authority passes real owner admission."""
