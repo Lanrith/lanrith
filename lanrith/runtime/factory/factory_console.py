@@ -37,7 +37,14 @@ def private_failure(error: BaseException) -> str:
     """Report the failing system operation without including private exception text."""
     if isinstance(error, OSError):
         return f'Private provisioning failed (OS error {error.errno}).\n'
-    commands = ('systemd-repart', 'mount', 'systemd-cryptenroll', 'cryptsetup', 'udevadm')
+    commands = (
+        'systemd-repart',
+        'mount',
+        'systemd-cryptenroll',
+        'cryptsetup',
+        'udevadm',
+        'systemd-tmpfiles',
+    )
     if isinstance(error, ReleaseError) and str(error) in {
         'Update command failed: ' + tool for tool in commands
     }:

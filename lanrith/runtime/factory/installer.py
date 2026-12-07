@@ -322,9 +322,9 @@ def finish_state(installed: dict, device: str, keyfile: Path, *, retire_password
     try:
         command(['mount', '-o', 'nodev,nosuid,noexec', '/dev/mapper/provision-var', '/sysroot/var'])
         try:
-            dns_seeds = '/usr/share/lanrith/provisioning/dns-zones.conf'
-            if Path('/sysroot' + dns_seeds).is_file():
-                command(['systemd-tmpfiles', '--root=/sysroot', '--create', dns_seeds])
+            dns_seeds = SYSROOT / 'usr/share/lanrith/provisioning/dns-zones.conf'
+            if dns_seeds.is_file():
+                command(['systemd-tmpfiles', f'--root={SYSROOT}', '--create', dns_seeds])
             if (SYSROOT / 'etc/router-policy-agent/runtime/runtime.json').is_file():
                 command(
                     [

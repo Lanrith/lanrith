@@ -127,6 +127,44 @@ class BootPathTests(unittest.TestCase):
                 self.assertEqual(manager.recv(128), b'READY=1')
 
 
+class WritableZoneTests(unittest.TestCase):
+    """Exercise the factory's writable-zone seed against an offline target root."""
+
+    @unittest.skipUnless(shutil.which('systemd-tmpfiles'), 'Needs systemd-tmpfiles.')
+    def test_installs_dns_zone_seeds_from_the_mounted_root(self) -> None:
+        """Read both the explicit tmpfiles rules and the copy source from the target."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            seeds = root / 'usr/share/lanrith/provisioning'
+            seeds.mkdir(parents=True)
+            (root / 'var').mkdir()
+            (seeds / 'example.zone').write_text('synthetic initial zone\n')
+            (seeds / 'dns-zones.conf').write_text(
+                'd /var/cache/bind 0770 - - -\n'
+                'C /var/cache/bind/example.zone 0640 - - - '
+                '/usr/share/lanrith/provisioning/example.zone\n'
+            )
+
+            def run(args: Sequence[str | Path]) -> str:
+                if args[0] == 'systemd-tmpfiles':
+                    subprocess.run(args, check=True, capture_output=True)
+                return ''
+
+            with patch.object(installer, 'SYSROOT', root), patch.object(installer, 'command', run):
+                installer.finish_state(
+                    {'state_directory': '/var/lib/lanrith'},
+                    '/dev/unused',
+                    root / 'key',
+                    retire_password=False,
+                )
+
+            self.assertEqual(
+                (root / 'var/cache/bind/example.zone').read_bytes(),
+                (seeds / 'example.zone').read_bytes(),
+            )
+            self.assertTrue((root / 'var/lib/lanrith/provisioned-v3').is_file())
+
+
 class PowerLossError(Exception):
     """Signal power loss in the disposable factory installation fixture."""
 
