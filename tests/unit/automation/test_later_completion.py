@@ -106,7 +106,7 @@ class ArchivedCompletionTests(PublicationCompletionTests):
                 patch.object(releases, 'pages', return_value=self.issues),
                 patch('automation.common.run', side_effect=self.download),
             ):
-                plan = releases.complete('Lanrith/lanrith', 'b' * 40, path, plan_only=True)
+                plan = releases.complete('Lanrith/lanrith', 'b' * 40, path)
             self.assertEqual(self.mutations, [])
             self.assertEqual(plan['kind'], 'remediation-completion-plan')
             self.assertEqual(plan['closures'][0]['issue'], 10)

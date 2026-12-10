@@ -535,7 +535,7 @@ class EvidenceRetentionTests(unittest.TestCase):
 
 
 class PublicationCompletionTests(unittest.TestCase):
-    """Close remediation tracking only for the released candidate."""
+    """Plan remediation tracking changes only for the released candidate."""
 
     def setUp(self) -> None:
         """Prepare the candidate, archived release verification and remediation tracking issue."""
@@ -618,19 +618,21 @@ class PublicationCompletionTests(unittest.TestCase):
             ):
                 return releases.complete('Lanrith/lanrith', HEAD, path, self.audit_tag)
 
-    def test_only_the_exact_published_remediation_is_closed(self) -> None:
-        """Only the exact published remediation is closed."""
-        self.assertEqual(self.complete()['closed_issues'], [10])
-        self.assertEqual(len(self.mutations), 1)
-        self.assertTrue(self.mutations[0][0].endswith('/issues/10'))
-        self.assertIn('verified immutable release', self.mutations[0][1]['payload']['body'])
+    def test_only_the_exact_published_remediation_is_planned(self) -> None:
+        """Plan only the exact published remediation without early issue mutation."""
+        plan = self.complete()
+
+        self.assertEqual([item['issue'] for item in plan['closures']], [10])
+        self.assertEqual(self.mutations, [])
+        self.assertIn('verified immutable release', plan['closures'][0]['body'])
 
     def test_retry_uses_the_actual_archive_tag_and_original_publication_attempt(self) -> None:
         """Retry uses the actual archive tag and original publication attempt."""
         self.attempt = '2'
         self.audit_tag = 'audit-publication-123-2'
 
-        self.assertEqual(self.complete()['closed_issues'], [10])
+        self.assertEqual([item['issue'] for item in self.complete()['closures']], [10])
+        self.assertEqual(self.mutations, [])
 
     def test_no_issue_closes_before_the_publication_record_is_immutable(self) -> None:
         """No issue closes before the publication record is immutable."""

@@ -584,15 +584,8 @@ def _older_completions(repo: str, source: str, issues: list, publication: dict) 
     return found
 
 
-def complete(
-    repo: str,
-    source: str,
-    verification: Path,
-    audit_tag: str | None = None,
-    *,
-    plan_only: bool = False,
-) -> dict:
-    """Close only the exact remediation after its publication audit is durable."""
+def complete(repo: str, source: str, verification: Path, audit_tag: str | None = None) -> dict:
+    """Plan proven remediation closures for archival before any issue can be changed."""
     repository(repo)
     sha(source)
     value = evidence.read(verification)
@@ -660,7 +653,7 @@ def complete(
     issues = pages(
         'repos/' + repo + '/issues?state=open&creator=github-actions%5Bbot%5D&per_page=100'
     )
-    closed, closures = [], []
+    closures = []
     carried = _older_completions(repo, source, issues, value)
     for pull in [*record['pull_requests'], *carried]:
         candidate = pull.get('candidate')
@@ -692,23 +685,15 @@ def complete(
                     'candidate_id': candidate['candidate_id'],
                 }
             )
-            if not plan_only:
-                api(
-                    'repos/' + repo + '/issues/' + str(issue['number']),
-                    method='PATCH',
-                    payload={'body': body, 'state': 'closed', 'state_reason': 'completed'},
-                )
-                closed.append(issue['number'])
     return {
         'schema': 1,
-        'kind': 'remediation-completion-plan' if plan_only else 'remediation-completion',
+        'kind': 'remediation-completion-plan',
         'source_commit': source,
         'publication': value,
         'run_id': int(os.environ['GITHUB_RUN_ID']),
         'run_attempt': int(os.environ['GITHUB_RUN_ATTEMPT']),
         'closures': closures,
         'repository': repo,
-        'closed_issues': closed,
         'release_url': release['html_url'],
         'verification_url': audit['html_url'],
         'carried_remediations': carried,

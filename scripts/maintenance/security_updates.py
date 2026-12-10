@@ -275,7 +275,7 @@ def _complete_release(args: argparse.Namespace) -> None:
     repo = args.repository
     evidence.write(
         args.output,
-        releases.complete(repo, args.source, args.candidate, args.audit_tag, plan_only=True),
+        releases.complete(repo, args.source, args.candidate, args.audit_tag),
     )
 
 
