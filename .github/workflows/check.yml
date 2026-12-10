@@ -73,7 +73,7 @@ jobs:
           curl -fsSL --proto '=https' --tlsv1.2 "https://github.com/FiloSottile/age/releases/download/v1.3.1/age-v1.3.1-$package" -o "$package"
           ${{ matrix.python }} -c 'import hashlib, pathlib, sys; assert hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest() == sys.argv[2]' "$package" "$digest"
           case "$package" in
-            *.zip) unzip -q "$package" ;;
+            *.zip) ${{ matrix.python }} -m zipfile -e "$package" . ;;
             *) tar -xzf "$package" ;;
           esac
           export PATH="$PWD/age:$PATH"
