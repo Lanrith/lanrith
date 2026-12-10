@@ -1,24 +1,20 @@
 {
-  "base_sha": "9f4bb4d737f332d56efd4a898e2a7b5bc5584466",
-  "candidate_id": "ac492f68c2c1ff10b1f1613df9f5f4450bd3be4f7d7e9097d0af173b362786f7",
+  "base_sha": "c7812a00d0f6e3e25691fb75f6e62920ff5248c4",
+  "candidate_id": "00aecbfc3e3b6a26184b2a75f2e533cccd1e8299a4b6c352650169010def57e7",
   "changes": {
     "build-inputs.json": {
-      "after_sha256": "bb24f7e38207012f3682d9768e89b18a6e6c706c38050b5b53cc83623bf384dd",
-      "before_sha256": "9088fc7bb01aa72c838efc34b1272e841f406e5be2da7d237ee2a0ed03d0fb5d"
-    },
-    "builders/alloy/source.json": {
-      "after_sha256": "9df309cec1ec895f7e6597bd1ce5fe063790d4dfce25b26f510f7580021d2078",
-      "before_sha256": "0bf0aa88decf5b7c3a11e7ef25faf536a3e2583e33d8b5184bb44bae67647928"
+      "after_sha256": "61df8de21344dfc391293ba8d91b738b764ec70d41d59355ccd2f601a04319bb",
+      "before_sha256": "bb24f7e38207012f3682d9768e89b18a6e6c706c38050b5b53cc83623bf384dd"
     },
     "builders/build-inputs.lock": {
-      "after_sha256": "55c852b32189eb8a1af5594f80f2fc15c807374265d8abdc7980ae367e4d83c8",
-      "before_sha256": "221668ad7ddec2d8751ee8b76cf501139610427f5c3d45add1000d90500f11fb"
+      "after_sha256": "3c093469e041acdd6001975743b51cd2846c3f6966b4abb0a09815611ebcfb31",
+      "before_sha256": "55c852b32189eb8a1af5594f80f2fc15c807374265d8abdc7980ae367e4d83c8"
     }
   },
-  "created_at": "2026-12-10T16:23:02.252470+00:00",
+  "created_at": "2026-12-10T20:53:22.675299+00:00",
   "kind": "security-update-candidate",
   "policy_sha256": "33a2f701e6c2963140e5a2035237d486307cd1c44aa0d9213433e46dd75b1d74",
-  "producer_sha": "9f4bb4d737f332d56efd4a898e2a7b5bc5584466",
+  "producer_sha": "c7812a00d0f6e3e25691fb75f6e62920ff5248c4",
   "reasons": [
     {
       "ecosystem": "Debian",
@@ -69,19 +65,9 @@
       "package": "samba",
       "source": "https://security-tracker.debian.org/tracker/data/json",
       "type": "debian-security-fix"
-    },
-    {
-      "ecosystem": "Node.js",
-      "evidence_sha256": "2164cb15088bbbe7b17d604c99219558e422c6ff9d80db55747a234fd21f6ae8",
-      "fixed": "24.24.0",
-      "id": "node-v24.24.0",
-      "installed": "24.22.3",
-      "package": "node",
-      "source": "https://nodejs.org/dist/index.json",
-      "type": "node-security-release"
     }
   ],
-  "remediation_id": "security-034254f4a45041b562d3",
+  "remediation_id": "security-5ba82cb4ad96b98a064b",
   "repository": "Lanrith/lanrith",
   "requires_human": false,
   "schema": 1
