@@ -261,7 +261,9 @@ def _export_image(args: argparse.Namespace, identity: dict) -> None:
         args.certificate,
         policy=release.ReleasePolicy(purpose='factory', image_id=identity['image_id']),
     )
-    distribution.publish(factory, update, args.output.resolve(), args.key, password)
+    distribution.publish(
+        factory, update, args.output.resolve(), args.key, distribution.DistributionOptions(password)
+    )
     sys.stdout.write(
         json.dumps(
             {

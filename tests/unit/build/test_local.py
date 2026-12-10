@@ -1,11 +1,13 @@
 """Local signing starts only after exact input admission."""
 
+import io
 import json
 import os
 import shutil
 import subprocess
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 from subprocess import CompletedProcess
 from types import SimpleNamespace
@@ -13,7 +15,9 @@ from unittest.mock import patch
 
 import yaml
 
+from lanrith import cli
 from lanrith.build import local
+from lanrith.build.media import distribution
 from lanrith.compiler import render as config
 from lanrith.contracts.release import release
 from tests.support.credentials.credential_image import fixture
@@ -27,6 +31,51 @@ class LocalBuildTests(unittest.TestCase):
     def setUp(self) -> None:
         """Resolve the simulated container controller without requiring it on the host."""
         self.enterContext(patch.object(local, 'build_tool', return_value='/test/bin/podman'))
+
+    def test_build_cli_exports_single_file_products_with_selected_protection(self) -> None:
+        """Pass the same passphrase choice to the factory and distribution writers."""
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            phrase = 'disposable-test-passphrase'
+            secret = root / 'passphrase'
+            secret.write_text(phrase + '\n')
+            secret.chmod(0o600)
+            arguments = [
+                'build',
+                str(PROJECT / 'examples/minimal.yaml'),
+                '--qualification',
+                '--base',
+                str(root / 'base'),
+                '--initrd-base',
+                str(root / 'initrd'),
+                '--workspace',
+                str(root / 'image'),
+                '--output',
+                str(root / 'products'),
+                '--version',
+                '1.0.0',
+                '--sequence',
+                '1',
+            ]
+
+            for password in (None, phrase):
+                options = ['--release-passphrase-file', str(secret)] if password else []
+                with (
+                    self.subTest(protected=password is not None),
+                    patch.object(cli, 'build', autospec=True) as builder,
+                    patch.object(cli, 'sign'),
+                    patch.object(release, 'verify'),
+                    patch.object(distribution, 'publish') as publish,
+                    redirect_stdout(io.StringIO()),
+                ):
+                    builder.assembly.return_value = {'image_id': 'lanrith'}
+                    self.assertEqual(cli.main(arguments + options), 0)
+
+                    builder.FactoryExport.assert_called_once_with(password=password)
+                    publish.assert_called_once()
+                    self.assertEqual(
+                        publish.call_args.args[-1], distribution.DistributionOptions(password)
+                    )
 
     def test_preflight_binds_secret_changes_without_putting_values_in_the_request(self) -> None:
         """Preflight binds secret changes without putting values in the request."""
