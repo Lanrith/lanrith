@@ -80,3 +80,27 @@ class ReleaseDownloadTests(unittest.TestCase):
 
             run.assert_called_once()
             sleep.assert_not_called()
+
+    def test_transport_categories_are_bounded_and_do_not_repeat_signed_urls(self) -> None:
+        """Recovered network errors retain useful categories without response credentials."""
+        for diagnostic, category in (
+            (b'Get "https://objects.invalid/?token=secret": EOF', 'truncated response'),
+            (b'http2: client connection lost secret', 'connection interrupted'),
+            (b'HTTP 404 unexpected EOF secret', 'HTTP 404'),
+            (b'x509: certificate verify failed secret', 'TLS verification failure'),
+            (b'unknown secret', 'unclassified download error'),
+        ):
+            with self.subTest(category=category):
+                self.assertEqual(common.api_error_category(diagnostic), category)
+                error = subprocess.CalledProcessError(1, ['gh'], stderr=diagnostic)
+                with (
+                    patch.object(common.subprocess, 'run', side_effect=error) as run,
+                    patch.object(common.time, 'sleep'),
+                    self.assertRaises(subprocess.CalledProcessError) as caught,
+                ):
+                    common.run('gh', 'release', 'download', 'audit-1', capture_output=True)
+                note = caught.exception.__notes__[-1]
+                self.assertIn(category, note)
+                self.assertIn('sha256=', note)
+                self.assertNotIn('secret', note)
+                self.assertEqual(run.call_count, 3 if common.transient_api_error(diagnostic) else 1)

@@ -330,3 +330,23 @@ class WorkflowAssessmentPreflightTests(unittest.TestCase):
                     ).returncode,
                     0,
                 )
+
+    def test_reusable_workflow_cannot_silently_require_broader_component_permissions(self) -> None:
+        """Catch a shared-controller permission mismatch before a component update PR exists."""
+
+        def change(root: Path) -> None:
+            name = '.github/workflows/prepare-workflow-updates.yml'
+            path = root / name
+            path.write_text(
+                path.read_text().replace(
+                    '      actions: read\n', '      actions: read\n      issues: write\n'
+                )
+            )
+            assessment = root / 'security/slsa-assessment.json'
+            value = json.loads(assessment.read_bytes())
+            value['reviewed_workflows'][name] = hashlib.sha256(path.read_bytes()).hexdigest()
+            assessment.write_text(json.dumps(value))
+
+        result = self.check(change)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('exceeds component caller permissions', result.stderr)

@@ -1,7 +1,7 @@
 name: Recover insufficient runner capacity
 on:
   workflow_run:
-    workflows: [Release, Package qualification]
+    workflows: [Release, Package qualification, Check]
     types: [completed]
 permissions: {}
 cache-mode: none
@@ -10,13 +10,14 @@ concurrency:
   cancel-in-progress: false
 jobs:
   plan:
-    if: github.repository == 'Lanrith/lanrith' && github.ref == 'refs/heads/main' && github.event.workflow_run.conclusion == 'failure'
+    if: github.repository == 'Lanrith/lanrith' && github.ref == 'refs/heads/main' && contains(fromJSON('["failure", "cancelled"]'), github.event.workflow_run.conclusion)
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       contents: read
       actions: read
       pull-requests: read
+      checks: read
     outputs:
       eligible: ${{ steps.plan.outputs.eligible }}
       archive: ${{ steps.plan.outputs.archive }}
@@ -61,6 +62,7 @@ jobs:
       contents: read
       actions: write
       pull-requests: read
+      checks: read
     outputs:
       result-id: ${{ steps.upload.outputs.artifact-id }}
     env:

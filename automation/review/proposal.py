@@ -657,7 +657,10 @@ def _update_builder_go_versions(root: Path, policy: dict, reasons: list) -> None
         path.write_bytes(canonical(pin))
 
 
-def _update_alloy_dependencies(root: Path, policy: dict, reasons: list) -> dict:
+def update_alloy_dependencies(
+    root: Path, policy: dict, reasons: list, *, blocked: list | None = None
+) -> dict:
+    """Update independent Alloy inputs while retaining unresolved upstream publication evidence."""
     alloy = root / 'builders/alloy/source.json'
     pin = document(alloy.read_bytes())
     selected, found = inputs.node_security_update(
@@ -665,11 +668,26 @@ def _update_alloy_dependencies(root: Path, policy: dict, reasons: list) -> dict:
         policy['node_branches'],
         allow_minor=policy.get('automatic_minor_security_updates', False),
     )
-    reasons.extend(found)
     if selected != pin['node_version']:
-        pin['node_version'] = selected
-        pin['node_image'] = inputs.image('node', selected + '-bookworm')
-        alloy.write_bytes(canonical(pin))
+        try:
+            selected_image = inputs.image('node', selected + '-bookworm')
+        except inputs.UpstreamImagePendingError as pending:
+            if blocked is None:
+                raise
+            blocked.append(
+                {
+                    'scanner': 'node-image',
+                    'state': 'waiting-for-upstream',
+                    'error': str(pending),
+                    'upstream': pending.subject,
+                    'reasons': found,
+                }
+            )
+        else:
+            pin['node_version'] = selected
+            pin['node_image'] = selected_image
+            reasons.extend(found)
+            alloy.write_bytes(canonical(pin))
     patch = root / 'builders/alloy/ui-dependencies.patch'
 
     previous_modules = pin['security_modules']
@@ -782,7 +800,7 @@ def propose(
     _update_project_toolchains(root, policy, reasons)
     if repo == 'Lanrith/lanrith':
         _update_builder_go_versions(root, policy, reasons)
-        pin = _update_alloy_dependencies(root, policy, reasons)
+        pin = update_alloy_dependencies(root, policy, reasons, blocked=blocked)
         _update_debian_snapshot(root, tools, reasons, blocked)
         selection = _update_component_releases(root, reasons)
         _write_package_policy(root, pin, selection)
@@ -795,6 +813,8 @@ def propose(
     changed = {name for name in before if before[name] != after[name]}
     if not changed:
         if blocked:
+            if all(item.get('state') == 'waiting-for-upstream' for item in blocked):
+                return None
             message = 'No independent update candidate; scans remain blocked: ' + '; '.join(
                 item['scanner'] + ': ' + item['error'] for item in blocked
             )

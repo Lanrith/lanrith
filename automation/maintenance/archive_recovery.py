@@ -18,6 +18,7 @@ PUBLISHERS = {
     '.github/workflows/release.yml': {
         'archive': 'publication',
         'archive-publication': 'publication',
+        'archive-completion': 'completion',
     },
     '.github/workflows/retry-runner-capacity.yml': {
         'archive-plan': 'capacity-plan',

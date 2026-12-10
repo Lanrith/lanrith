@@ -1,0 +1,73 @@
+{
+  "schema": 1,
+  "kind": "manual-automation-reliability-repair",
+  "date": "2026-12-10",
+  "incidents": [
+    {
+      "runs": [
+        "https://github.com/Lanrith/lanrith/actions/runs/48464438587",
+        "https://github.com/Lanrith/lanrith/actions/runs/48589937614"
+      ],
+      "reason": "Windows qualification depended on an unavailable unzip executable.",
+      "repair": "Extract the SHA256-verified workstation package with the selected Python interpreter."
+    },
+    {
+      "run": "https://github.com/Lanrith/lanrith/actions/runs/48135878221",
+      "reason": "GitHub reported that its hosted macOS runner was never acquired; no job steps ran.",
+      "repair": "Authenticate the exact GitHub-owned annotation, unchanged reviewed workflow and current source; archive intent and recheck before rerunning only the unstarted job and dependants, with at most three total attempts."
+    },
+    {
+      "run": "https://github.com/Lanrith/lanrith/actions/runs/48294466047",
+      "reason": "The announced Node release was not yet available as its official image.",
+      "repair": "Record waiting-for-upstream after bounded 404 retries, preserve the existing image pin and tracked blocker, and permit independent verified fixes."
+    },
+    {
+      "run": "https://github.com/Lanrith/lanrith/actions/runs/47744922288",
+      "reason": "A release evidence download failed without a retained transport classification. The original cause remains unproven.",
+      "repair": "Classify bounded read-only retry cases and retain only safe categories, diagnostic byte counts and digests."
+    },
+    {
+      "run": "https://github.com/Lanrith/lanrith/actions/runs/47970736246",
+      "reason": "Native RADIUS credential qualification missed an authenticated reply. The intermittent root cause was not reproduced locally.",
+      "repair": "Record slot/start context and bounded synthetic-client and service-state diagnostics, without adding retries or weakening assertions.",
+      "validation": "Four baseline runs and one run with the diagnostics passed in the offline native systemd fixture."
+    },
+    {
+      "issue": "https://github.com/Lanrith/lanrith/issues/134",
+      "reason": "The original merged component remediation was present in a later immutable release but its issue remained open.",
+      "repair": "Require original exact-head approval and CI plus exact preserved source or qualified component identities and installed inventory. Archive an attested completion plan before changing the unchanged issue.",
+      "validation": "Read-only evaluation verified PR133 in immutable v0.1.52; no live issue was changed."
+    },
+    {
+      "reason": "Weekly observations showed missed maintenance intervals and noisy conditional or superseded workflow outcomes. Their scheduler cause is not proven.",
+      "repair": "Call health reporting directly from principal main workflows, recognize only proven superseding runs, and provide an independent persistent heartbeat with a fixed maintenance dispatch allowlist."
+    },
+    {
+      "reason": "Adding health reporting to a reusable workflow can exceed permissions delegated by existing component callers before GitHub evaluates a job condition.",
+      "repair": "Preflight recursively checks the existing caller permission budgets; shared cleanup and controller preparation retain their current authority."
+    }
+  ],
+  "related_repairs": [
+    {
+      "pull_request": "https://github.com/Lanrith/discovery-bridge/pull/39",
+      "reason": "A timestamp in serialized records could match the forbidden backend port 3000.",
+      "repair": "Assert parsed DNS addresses and SRV ports directly, using a timestamp that reproduced the old false positive.",
+      "validation": "Go race tests with shuffled execution, vet and all hosted PR checks passed."
+    }
+  ],
+  "validation": {
+    "scheduled_clean_environment": "139 isolated boundary tests passed with only hash-pinned requirements.txt installed.",
+    "real_npm_canary": "Passed: pinned Node/npm resolver applies the recorded fix, preserves unrelated lock metadata and rejects advisory outages.",
+    "heartbeat": "Read-only live observation detected overdue component maintenance without dispatching. Tests cover persisted lost-response reservations, changed main, allowed targets, active runs, restricted credentials and notification deduplication.",
+    "hosted_qualification": "Required after push; no local test grants admission or approval.",
+    "python": {
+      "tests": 1712,
+      "skipped": 50,
+      "result": "passed"
+    },
+    "static_checks": "Workflow trust boundaries, public source checks, actionlint with existing repository configuration and git diff --check passed."
+  },
+  "approval": "Automation and security controls require independent human approval after current-head checks pass. This record grants no approval.",
+  "rollout": "Merge reviewed fixes, verify immutable publication and retained assessment, then let existing component workflow-update PRs refresh to the qualified controller. Configure the separate heartbeat App and validate dispatch, restart persistence and notification delivery before activating its deployment. Observe seven days of live outcomes; isolated tests are not a seven-day reliability claim.",
+  "storage": "Cleanup plans now record nonexpired artifact count/bytes/age and active handoff bytes. These observations are not monthly billing totals."
+}

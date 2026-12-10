@@ -340,6 +340,54 @@ on workflow completion and checks scan freshness every six hours. It alerts at
 healthy assessment and attested publication evidence for the stable immutable
 release; opening or merging a PR does not close the alert.
 
+Release, retained scanning, proposal, reconciliation and canary workflows also
+call the watchdog directly after their main work. The report includes the
+current workflow's result before GitHub marks that parent run complete. An
+unrelated open incident does not turn an otherwise successful parent into a
+failed build. Conditional downstream skips do not refresh the scan clock.
+Cleanup and reconciliation cancellations are ignored only when the same
+protected source has a newer successful or still-recent active replacement.
+
+The independent `scripts/maintenance/heartbeat.py` monitor can run on existing
+infrastructure. Every five minutes it checks the fixed maintenance workflow
+allowlist in the three Lanrith repositories. It reserves a recovery on persistent
+storage before requesting a main-branch evaluation. A lost response consumes
+that reservation; repeated polls do not blindly dispatch again. It reports
+disabled workflows, stale active runs and unresolved reservations. It requires
+a dedicated App with Actions write and Contents read permissions, and refuses
+an updater or reviewer App. Its allowlist contains no release or approval
+workflow. Configure the notification host with
+`LANRITH_HEARTBEAT_NOTIFICATION_HOST`; credentials are read from mounted files.
+Cluster deployment and notification delivery must be validated separately.
+
+An announced upstream Node fix can precede publication of its official image.
+Three bounded 404 observations produce `waiting-for-upstream`, retain the old
+image pin and keep the tracked incident open. Other independently qualified
+fixes can still be proposed. Authentication, malformed evidence and scanner
+errors remain blocking. Maintenance evaluates the waiting input again on its
+next run.
+
+Hosted-runner recovery accepts GitHub's exact capacity annotation only when the
+macOS job ran no steps, the workflow bytes match protected main and other jobs
+show no independent failure. It archives the decision before rerunning that job
+and its dependants, with at most three total attempts. A failed test or an
+unexplained cancellation does not qualify. Download retries retain fixed error
+categories, diagnostic length and digest without printing credential-bearing
+URLs or response bodies.
+
+Publication now archives an attested completion plan before closing remediation
+issues. Older merged candidates qualify only when their exact changed inputs
+remain in the published source, or their exact qualified component identities
+and installed versions appear in the verified release inventory. The plan
+includes the original candidate, approval and successful CI evidence. A higher
+version alone is insufficient. Closure rechecks the immutable publication and
+the unchanged issue body, then links the completion archive and its digest.
+
+Cleanup records current nonexpired artifact count, bytes, oldest creation time
+and active handoff bytes. These are observations of retained storage, not the
+account's monthly bill. Existing retention and authenticated-archive requirements
+still govern deletion.
+
 Retained assessment always includes the latest stable release. A passing newer
 release can explicitly supersede vulnerable older ones; their signed assessments
 keep `result=fail`, their retirement reason and replacement version. An unsafe
