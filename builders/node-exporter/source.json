@@ -2,9 +2,16 @@
   "builder": "docker.io/library/golang@sha256:e3f6547f673c938b5f12db74f18a76c619f4c424cdd2939a56fd8b49d18e169c",
   "commit": "6044da783597cc3b57aef7580ddcdcff58a4ee99",
   "go_version": "go1.26.12",
-  "package_version": "1.12.1-1+lanrith3",
+  "package_version": "1.12.1-1+lanrith4",
   "repository": "https://github.com/prometheus/node_exporter.git",
   "scanner": "golang.org/x/vuln/cmd/govulncheck@v1.9.0",
+  "security_modules": {
+    "golang.org/x/net": {
+      "go_mod_sum": "h1:gOcQcV4PHo2QhD63hJ2d6hB5KrznRWNqYXmFsfIVSWc=",
+      "sum": "h1:53ifrhEzp+ONK30skBCpjs0ucZyn/eIpWUhqQQjrFNM=",
+      "version": "v0.64.0"
+    }
+  },
   "tag": "v1.12.1",
   "version": "1.12.1"
 }

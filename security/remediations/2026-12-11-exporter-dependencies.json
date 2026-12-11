@@ -1,0 +1,676 @@
+{
+  "approval": "This expands automation controls and requires independent approval after every required check passes. No automated approval or protection bypass grants this control change.",
+  "authoritative_advisories": {
+    "GO-2026-7051": {
+      "affected": [
+        {
+          "ecosystem_specific": {
+            "imports": [
+              {
+                "path": "net/http",
+                "symbols": [
+                  "Request.write",
+                  "http2authorityAddr",
+                  "idnaASCII"
+                ]
+              },
+              {
+                "path": "net/http/internal/httpcommon",
+                "symbols": [
+                  "EncodeHeaders"
+                ]
+              }
+            ]
+          },
+          "package": {
+            "ecosystem": "Go",
+            "name": "stdlib"
+          },
+          "ranges": [
+            {
+              "events": [
+                {
+                  "introduced": "0"
+                },
+                {
+                  "fixed": "1.26.12"
+                }
+              ],
+              "type": "SEMVER"
+            }
+          ]
+        },
+        {
+          "ecosystem_specific": {
+            "imports": [
+              {
+                "path": "net/http",
+                "symbols": [
+                  "Client.CloseIdleConnections",
+                  "Client.Do",
+                  "Client.Get",
+                  "Client.Head",
+                  "Client.Post",
+                  "Client.PostForm",
+                  "ClientConn.Close",
+                  "ClientConn.RoundTrip",
+                  "Get",
+                  "Head",
+                  "Post",
+                  "PostForm",
+                  "Request.Write",
+                  "Request.WriteProxy",
+                  "Request.write",
+                  "Transport.CloseIdleConnections",
+                  "Transport.NewClientConn",
+                  "Transport.RoundTrip",
+                  "http1ClientConn.Close",
+                  "http1ClientConn.RoundTrip",
+                  "http2ClientConn.RoundTrip",
+                  "http2RoundTripper.RoundTrip",
+                  "idnaASCII",
+                  "shouldCopyHeaderOnRedirect"
+                ]
+              },
+              {
+                "path": "net/http/internal/http2",
+                "symbols": [
+                  "ClientConn.RoundTrip",
+                  "NetHTTPClientConn.RoundTrip",
+                  "Transport.AddConn",
+                  "Transport.RoundTrip",
+                  "Transport.RoundTripOpt",
+                  "authorityAddr"
+                ]
+              },
+              {
+                "path": "net/http/internal/httpcommon",
+                "symbols": [
+                  "EncodeHeaders"
+                ]
+              }
+            ]
+          },
+          "package": {
+            "ecosystem": "Go",
+            "name": "stdlib"
+          },
+          "ranges": [
+            {
+              "events": [
+                {
+                  "introduced": "1.27.0-0"
+                },
+                {
+                  "fixed": "1.27.5"
+                }
+              ],
+              "type": "SEMVER"
+            }
+          ]
+        },
+        {
+          "ecosystem_specific": {
+            "imports": [
+              {
+                "path": "golang.org/x/net/idna",
+                "symbols": [
+                  "Profile.ToASCII",
+                  "Profile.ToUnicode",
+                  "ToASCII",
+                  "ToUnicode",
+                  "encode"
+                ]
+              }
+            ]
+          },
+          "package": {
+            "ecosystem": "Go",
+            "name": "golang.org/x/net"
+          },
+          "ranges": [
+            {
+              "events": [
+                {
+                  "introduced": "0"
+                },
+                {
+                  "fixed": "0.64.0"
+                }
+              ],
+              "type": "SEMVER"
+            }
+          ]
+        }
+      ],
+      "aliases": [
+        "CVE-2026-97044"
+      ],
+      "credits": [
+        {
+          "name": "KC1zs4 (https://github.com/KC1zs4)"
+        }
+      ],
+      "database_specific": {
+        "review_status": "REVIEWED",
+        "url": "https://pkg.go.dev/vuln/GO-2026-7051"
+      },
+      "details": "Conversion of Unicode hostnames to ASCII did not limit the maximum size of DNS labels, resulting in potential excessive CPU consumption while processing a long, invalid hostname. IDNA processing now checks the length of labels for validity before conversion.",
+      "id": "GO-2026-7051",
+      "modified": "2026-12-08T23:02:11Z",
+      "published": "2026-12-08T23:02:11Z",
+      "references": [
+        {
+          "type": "FIX",
+          "url": "https://go.dev/cl/851666"
+        },
+        {
+          "type": "FIX",
+          "url": "https://go.dev/cl/851765"
+        },
+        {
+          "type": "FIX",
+          "url": "https://go.dev/cl/868821"
+        },
+        {
+          "type": "FIX",
+          "url": "https://go.dev/cl/868822"
+        },
+        {
+          "type": "REPORT",
+          "url": "https://go.dev/issue/82374"
+        },
+        {
+          "type": "WEB",
+          "url": "https://groups.google.com/g/golang-announce/c/m-SiZ8ZdQyI"
+        }
+      ],
+      "schema_version": "1.3.1",
+      "summary": "Excessive CPU consumption in IDNA processing in net/http"
+    },
+    "GO-2026-7052": {
+      "affected": [
+        {
+          "ecosystem_specific": {
+            "imports": [
+              {
+                "path": "net/http",
+                "symbols": [
+                  "http2responseWriterState.declareTrailer",
+                  "http2responseWriterState.promoteUndeclaredTrailers",
+                  "http2responseWriterState.writeChunk"
+                ]
+              },
+              {
+                "path": "net/http/httputil",
+                "symbols": [
+                  "ReverseProxy.ServeHTTP"
+                ]
+              }
+            ]
+          },
+          "package": {
+            "ecosystem": "Go",
+            "name": "stdlib"
+          },
+          "ranges": [
+            {
+              "events": [
+                {
+                  "introduced": "0"
+                },
+                {
+                  "fixed": "1.26.12"
+                }
+              ],
+              "type": "SEMVER"
+            }
+          ]
+        },
+        {
+          "ecosystem_specific": {
+            "imports": [
+              {
+                "path": "net/http/httputil",
+                "symbols": [
+                  "ClientConn.Do",
+                  "ClientConn.Read",
+                  "ClientConn.Write",
+                  "DumpRequest",
+                  "DumpRequestOut",
+                  "DumpResponse",
+                  "ProxyRequest.SetXForwarded",
+                  "ReverseProxy.ServeHTTP",
+                  "ServerConn.Read",
+                  "ServerConn.Write",
+                  "maxLatencyWriter.Write"
+                ]
+              },
+              {
+                "path": "net/http/internal/http2",
+                "symbols": [
+                  "ClientConn.Close",
+                  "ClientConn.Ping",
+                  "ClientConn.RoundTrip",
+                  "ClientConn.Shutdown",
+                  "Framer.ReadFrame",
+                  "Framer.ReadFrameForHeader",
+                  "Framer.ReadFrameHeader",
+                  "Framer.WriteContinuation",
+                  "Framer.WriteData",
+                  "Framer.WriteDataPadded",
+                  "Framer.WriteGoAway",
+                  "Framer.WriteHeaders",
+                  "Framer.WritePing",
+                  "Framer.WritePriority",
+                  "Framer.WritePriorityUpdate",
+                  "Framer.WritePushPromise",
+                  "Framer.WriteRSTStream",
+                  "Framer.WriteRawFrame",
+                  "Framer.WriteSettings",
+                  "Framer.WriteSettingsAck",
+                  "Framer.WriteWindowUpdate",
+                  "NetHTTPClientConn.Close",
+                  "NetHTTPClientConn.Ping",
+                  "NetHTTPClientConn.RoundTrip",
+                  "ReadFrameHeader",
+                  "Server.GracefulShutdown",
+                  "Server.ServeConn",
+                  "SettingsFrame.ForeachSetting",
+                  "Transport.AddConn",
+                  "Transport.CloseIdleConnections",
+                  "Transport.NewClientConn",
+                  "Transport.RoundTrip",
+                  "Transport.RoundTripOpt",
+                  "bufferedWriter.Flush",
+                  "bufferedWriter.Write",
+                  "bufferedWriterTimeoutWriter.Write",
+                  "chunkWriter.Write",
+                  "clientConnPool.GetClientConn",
+                  "gzipReader.Close",
+                  "gzipReader.Read",
+                  "noDialClientConnPool.GetClientConn",
+                  "requestBody.Close",
+                  "responseWriter.Flush",
+                  "responseWriter.FlushError",
+                  "responseWriter.Push",
+                  "responseWriter.Write",
+                  "responseWriter.WriteHeader",
+                  "responseWriter.WriteString",
+                  "responseWriterState.declareTrailer",
+                  "responseWriterState.promoteUndeclaredTrailers",
+                  "responseWriterState.writeChunk",
+                  "serve400Handler.ServeHTTP",
+                  "serverConn.Flush",
+                  "stickyErrWriter.Write",
+                  "transportResponseBody.Close",
+                  "transportResponseBody.Read"
+                ]
+              }
+            ]
+          },
+          "package": {
+            "ecosystem": "Go",
+            "name": "stdlib"
+          },
+          "ranges": [
+            {
+              "events": [
+                {
+                  "introduced": "1.27.0-0"
+                },
+                {
+                  "fixed": "1.27.5"
+                }
+              ],
+              "type": "SEMVER"
+            }
+          ]
+        },
+        {
+          "ecosystem_specific": {
+            "imports": [
+              {
+                "path": "golang.org/x/net/http2",
+                "symbols": [
+                  "responseWriterState.declareTrailer",
+                  "responseWriterState.promoteUndeclaredTrailers",
+                  "responseWriterState.writeChunk"
+                ]
+              }
+            ]
+          },
+          "package": {
+            "ecosystem": "Go",
+            "name": "golang.org/x/net"
+          },
+          "ranges": [
+            {
+              "events": [
+                {
+                  "introduced": "0"
+                },
+                {
+                  "fixed": "0.64.0"
+                }
+              ],
+              "type": "SEMVER"
+            }
+          ]
+        }
+      ],
+      "aliases": [
+        "CVE-2026-97047"
+      ],
+      "credits": [
+        {
+          "name": "Thinnawarth Mathuros (benzdeus)"
+        }
+      ],
+      "database_specific": {
+        "review_status": "REVIEWED",
+        "url": "https://pkg.go.dev/vuln/GO-2026-7052"
+      },
+      "details": "A malicious backend returning a very large number of trailers could cause excessive consumption in ReverseProxy, due to inefficient trailer deduplication in the net/http server. The server now handles deduplication of large numbers of trailers more efficiently.",
+      "id": "GO-2026-7052",
+      "modified": "2026-12-08T23:02:11Z",
+      "published": "2026-12-08T23:02:11Z",
+      "references": [
+        {
+          "type": "FIX",
+          "url": "https://go.dev/cl/862201"
+        },
+        {
+          "type": "FIX",
+          "url": "https://go.dev/cl/868107"
+        },
+        {
+          "type": "FIX",
+          "url": "https://go.dev/cl/868481"
+        },
+        {
+          "type": "FIX",
+          "url": "https://go.dev/cl/868821"
+        },
+        {
+          "type": "REPORT",
+          "url": "https://go.dev/issue/82948"
+        },
+        {
+          "type": "WEB",
+          "url": "https://groups.google.com/g/golang-announce/c/m-SiZ8ZdQyI"
+        }
+      ],
+      "schema_version": "1.3.1",
+      "summary": "Excessive CPU usage in ReverseProxy when forwarding many trailers in net/http/httputil"
+    }
+  },
+  "checks": {
+    "final_dependency_worker_on_both_real_graphs": "passed",
+    "repository": {
+      "command": "make check-python",
+      "result": "passed",
+      "skipped": 50,
+      "tests": 1745
+    },
+    "scheduled_canary": {
+      "environment": "Clean requirements.txt environment; exact workflow boundary-test command",
+      "result": "passed",
+      "tests": 177
+    },
+    "workflow_source_actionlint_diff": "passed"
+  },
+  "failure": {
+    "artifact_id": 16551543897,
+    "binary_admission": {
+      "admission_policy": "block-available-fixes-and-unknown-coverage",
+      "admission_result": "pass",
+      "already_fixed_findings": [],
+      "awaiting_upstream_fixes": [],
+      "blocking_findings": [],
+      "findings": [],
+      "module_attribution_corrections": []
+    },
+    "head": "d8bc97bbbabcd1eed4324e627d5c82975c193b33",
+    "job_id": 150160628014,
+    "run": "https://github.com/Lanrith/lanrith/actions/runs/48833439903",
+    "source_admission": {
+      "admission_policy": "block-available-fixes-and-unknown-coverage",
+      "admission_result": "fail",
+      "already_fixed_findings": [],
+      "awaiting_upstream_fixes": [],
+      "blocking_findings": [
+        {
+          "advisories": [
+            "GO-2026-7051"
+          ],
+          "query": {
+            "package": {
+              "ecosystem": "Go",
+              "name": "golang.org/x/net"
+            },
+            "version": "v0.60.0"
+          }
+        },
+        {
+          "advisories": [
+            "GO-2026-7052"
+          ],
+          "query": {
+            "package": {
+              "ecosystem": "Go",
+              "name": "golang.org/x/net"
+            },
+            "version": "v0.60.0"
+          }
+        }
+      ],
+      "findings": [
+        {
+          "advisories": [
+            "GO-2026-7051"
+          ],
+          "query": {
+            "package": {
+              "ecosystem": "Go",
+              "name": "golang.org/x/net"
+            },
+            "version": "v0.60.0"
+          }
+        },
+        {
+          "advisories": [
+            "GO-2026-7052"
+          ],
+          "query": {
+            "package": {
+              "ecosystem": "Go",
+              "name": "golang.org/x/net"
+            },
+            "version": "v0.60.0"
+          }
+        }
+      ],
+      "module_attribution_corrections": []
+    },
+    "source_scan_sha256": "670f1476c27c1d1e94ee3cd90144734af240ef43c33241835fe86d3543a3cd0e"
+  },
+  "implementation": [
+    "Declare exporter-specific stable version and checksum pins.",
+    "Resolve and independently review exporter security updates and advance their derived package policy.",
+    "Apply authenticated existing-module pins before tests, compilation and fresh source/binary scans.",
+    "Recognise those pins when comparing vulnerabilities in retained release binaries.",
+    "Run exporter regression tests in the scheduled automation canary."
+  ],
+  "local_validation": {
+    "chrony-exporter": {
+      "binary_sha256": "982a31d2c2aa748f182026bca099e75c6e600f3223389ea7642a91ab0ddc7dc8",
+      "compiler": "go1.27.5",
+      "scans": {
+        "binary": {
+          "findings": [],
+          "result": "pass",
+          "scan_sha256": "e09864b55a078773e24667efb0ceaf03a5a599960979735233fb1ae75d411b76"
+        },
+        "source": {
+          "findings": [],
+          "result": "pass",
+          "scan_sha256": "e1bde0f885045146b2b3faad8166f2961665b8685531ca135213a298f1871b64"
+        }
+      },
+      "selected_dependency": {
+        "GoModSum": "h1:gOcQcV4PHo2QhD63hJ2d6hB5KrznRWNqYXmFsfIVSWc=",
+        "GoVersion": "1.26.0",
+        "Indirect": true,
+        "Path": "golang.org/x/net",
+        "Sum": "h1:53ifrhEzp+ONK30skBCpjs0ucZyn/eIpWUhqQQjrFNM=",
+        "Time": "2026-12-08T21:49:24Z",
+        "Version": "v0.64.0"
+      },
+      "source": "ba91661ab707297d2dad56506c140d506c1fffbb",
+      "tests": "passed"
+    },
+    "node-exporter": {
+      "binary_sha256": "adc1974be9c302cceb682f1f6542d6c6eee169180d5726628606a9051fe3eedf",
+      "compiler": "go1.26.12",
+      "scans": {
+        "binary": {
+          "findings": [],
+          "result": "pass",
+          "scan_sha256": "391f06e8754e65a0d82e11227c73ecf12002edac868589fb5d0d18608d3c4e42"
+        },
+        "source": {
+          "findings": [],
+          "result": "pass",
+          "scan_sha256": "37bcb8e73c60f717356acc6402bbff4411c8427b189828c4f8b75232dad45a34"
+        }
+      },
+      "selected_dependency": {
+        "GoModSum": "h1:gOcQcV4PHo2QhD63hJ2d6hB5KrznRWNqYXmFsfIVSWc=",
+        "GoVersion": "1.26.0",
+        "Indirect": true,
+        "Path": "golang.org/x/net",
+        "Sum": "h1:53ifrhEzp+ONK30skBCpjs0ucZyn/eIpWUhqQQjrFNM=",
+        "Time": "2026-12-08T21:49:24Z",
+        "Version": "v0.64.0"
+      },
+      "source": "6044da783597cc3b57aef7580ddcdcff58a4ee99",
+      "tests": "passed"
+    }
+  },
+  "observed_at": "2026-12-11T17:41:21.108641+00:00",
+  "reason": "Package qualification detected fixable x/net source findings in Node Exporter. Exporter build definitions were outside the embedded-module resolver: Node still selected v0.60.0 and Chrony selected v0.62.0 while Alloy had moved to v0.64.0.",
+  "required_validation": "Hosted current-head/protected-base package and native qualification remain required. Local exporter builds do not certify the full Alloy graph or production release.",
+  "resolution": {
+    "chrony-exporter": {
+      "after": {
+        "golang.org/x/net": {
+          "go_mod_sum": "h1:gOcQcV4PHo2QhD63hJ2d6hB5KrznRWNqYXmFsfIVSWc=",
+          "sum": "h1:53ifrhEzp+ONK30skBCpjs0ucZyn/eIpWUhqQQjrFNM=",
+          "version": "v0.64.0"
+        }
+      },
+      "before": {
+        "golang.org/x/net": {
+          "go_mod_sum": "h1:WgDCOTH8iwtB66T4/GfI94AHo/hhdb7Hah9NDseQfiI=",
+          "sum": "h1:18ELalfM5+XNRwzM2nYqXsZQ9ByS1uhj2O/U7+5jqRY=",
+          "version": "v0.62.0"
+        }
+      },
+      "independent_validation": "passed",
+      "reasons": [
+        {
+          "ecosystem": "Go",
+          "evidence_sha256": "770866cf5b89addcd8f11259fe3c51b474c1be21bf6e3e28087c776ccaf5637b",
+          "fixed": "v0.64.0",
+          "id": "GO-2026-7051",
+          "installed": "v0.62.0",
+          "package": "golang.org/x/net",
+          "source": "https://api.osv.dev/v1/vulns/GO-2026-7051",
+          "type": "security-fix"
+        },
+        {
+          "ecosystem": "Go",
+          "evidence_sha256": "fbdc01782bdcfa8ef85330e8713cfd4b0cf3a7a33d9c82b15f151790b65fcd46",
+          "fixed": "v0.64.0",
+          "id": "GO-2026-7052",
+          "installed": "v0.62.0",
+          "package": "golang.org/x/net",
+          "source": "https://api.osv.dev/v1/vulns/GO-2026-7052",
+          "type": "security-fix"
+        }
+      ]
+    },
+    "node-exporter": {
+      "after": {
+        "golang.org/x/net": {
+          "go_mod_sum": "h1:gOcQcV4PHo2QhD63hJ2d6hB5KrznRWNqYXmFsfIVSWc=",
+          "sum": "h1:53ifrhEzp+ONK30skBCpjs0ucZyn/eIpWUhqQQjrFNM=",
+          "version": "v0.64.0"
+        }
+      },
+      "before": {
+        "golang.org/x/net": {
+          "go_mod_sum": "h1:2DA/G1UfVbCpQPeWTmMPGY7Cs2PkBkwu743bVX5PIVg=",
+          "sum": "h1:79p50tfZlm0J9YfoDsSi639qSXNGVwEzOPLCxM2FsYU=",
+          "version": "v0.60.0"
+        }
+      },
+      "independent_validation": "passed",
+      "reasons": [
+        {
+          "ecosystem": "Go",
+          "evidence_sha256": "ef4972fd1b0a2b94ff699d9fce3d68a8002ba67da985870966b1c757ce3ccb35",
+          "fixed": "v0.64.0",
+          "id": "GO-2026-6860",
+          "installed": "v0.60.0",
+          "package": "golang.org/x/net",
+          "source": "https://api.osv.dev/v1/vulns/GO-2026-6860",
+          "type": "security-fix"
+        },
+        {
+          "ecosystem": "Go",
+          "evidence_sha256": "5a89a571fe073b0b2ad77d52a3612c906e1396101c9f976c61161abee364d0c4",
+          "fixed": "v0.64.0",
+          "id": "GO-2026-6866",
+          "installed": "v0.60.0",
+          "package": "golang.org/x/net",
+          "source": "https://api.osv.dev/v1/vulns/GO-2026-6866",
+          "type": "security-fix"
+        },
+        {
+          "ecosystem": "Go",
+          "evidence_sha256": "770866cf5b89addcd8f11259fe3c51b474c1be21bf6e3e28087c776ccaf5637b",
+          "fixed": "v0.64.0",
+          "id": "GO-2026-7051",
+          "installed": "v0.60.0",
+          "package": "golang.org/x/net",
+          "source": "https://api.osv.dev/v1/vulns/GO-2026-7051",
+          "type": "security-fix"
+        },
+        {
+          "ecosystem": "Go",
+          "evidence_sha256": "fbdc01782bdcfa8ef85330e8713cfd4b0cf3a7a33d9c82b15f151790b65fcd46",
+          "fixed": "v0.64.0",
+          "id": "GO-2026-7052",
+          "installed": "v0.60.0",
+          "package": "golang.org/x/net",
+          "source": "https://api.osv.dev/v1/vulns/GO-2026-7052",
+          "type": "security-fix"
+        }
+      ]
+    }
+  },
+  "schema": 1,
+  "validated_sources": {
+    "automation/dependencies/embedded_go.py": "24818899d00bc0526272baa81c3958ec3d1e5b9d451abfd76cb5b6dbb85c2ce8",
+    "automation/dependencies/inputs.py": "f1fcdb8afe25944b17e6a740d7372d3fa9952bd70cf52885455c3489ca7a2c73",
+    "automation/dependencies/published_go.py": "9a4bedc78b63f8e913c06758d2d2bcb5d30b10eb1bfb93858cf64fb4a27b0a9c",
+    "automation/review/proposal.py": "4aa611fca642cfc8adf6986784be1288825fe356aebcb571191ad75235053ddc",
+    "builders/chrony-exporter/source.json": "0949ff92662aa7546703c28159941caa3a5eb42ba8d40446b843da2e37ca6273",
+    "builders/node-exporter/source.json": "ab5880b2f4c01bcc52199dc9cdb68113863a81fb7ab7475dce8d762b6ab258e2",
+    "lanrith/build/packages/go_download.py": "e7147e238af64abf009881c525f1596c78555aafdc359bd94746ca53a39b2936",
+    "lanrith/build/packages/go_pins.py": "54cc8f1ab110cb38517273e61c1548b02c77b267fa4eebe981a968eb9923ad28",
+    "scripts/build/exporter_dependencies.py": "a4167a5b233cf3705714c285e62415857e84b8ed2771befd3b411f63c2a35282"
+  }
+}

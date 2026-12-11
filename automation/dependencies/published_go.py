@@ -45,6 +45,7 @@ def covered(binary: str, observed: list[tuple[str, str, str]], root: Path, previ
     elif binary in ('prometheus-node-exporter', 'prometheus-chrony-exporter'):
         component = binary.removeprefix('prometheus-')
         exporter = document((root / 'builders' / component / 'source.json').read_bytes())
+        proposed = {n: p['version'] for n, p in exporter['security_modules'].items()}
         proposed['stdlib'] = exporter['go_version'].removeprefix('go')
     else:
         component = 'discovery-bridge' if binary == 'discovery-bridge' else 'router-policy-agent'

@@ -87,6 +87,15 @@ mandatory source and binary scans establish its actual applicability and patch
 availability. The npm final-graph check applies the same admission rule as the
 package builder and retained assessment.
 
+Node Exporter and Chrony Exporter each declare reviewed `security_modules` in
+their source record. The scheduled resolver queries those exact versions,
+authenticates stable fixes through the Go checksum database and advances the
+local package revision. Independent review verifies the advisory, checksums,
+allowed module set and derived package policy. The exporter build applies those
+same pins before upstream tests, compilation and fresh source/binary scans.
+Missing, replaced or downgraded modules fail admission; a new module or upstream
+source migration still requires a reviewed control change.
+
 Component CI uses the portable `component_go_scan.py` entry point, copied to
 `packaging/check-go-security.py` in each component repository. It retrieves the
 policy manifest and its complete source inventory from the exact qualified

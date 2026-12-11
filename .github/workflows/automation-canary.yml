@@ -52,7 +52,8 @@ jobs:
             tests.unit.build.packages.test_unfixed_advisories \
             tests.unit.build.packages.test_component_go_scan \
             tests.unit.build.packages.test_npm_advisories \
-            tests.unit.build.packages.test_component_security_admission
+            tests.unit.build.packages.test_component_security_admission \
+            tests.unit.build.packages.test_exporter_dependencies
       - name: Record canary scope
         if: always()
         run: |
