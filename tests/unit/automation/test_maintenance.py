@@ -4,6 +4,7 @@ import copy
 import datetime as dt
 import gzip
 import importlib.util
+import io
 import os
 import tarfile
 import tempfile
@@ -691,6 +692,57 @@ class WatchdogTests(unittest.TestCase):
 
 class ResolverFreshnessTests(unittest.TestCase):
     """Report dependencies that have exhausted their supported security upgrade path."""
+
+    def test_go_patch_records_only_advisories_resolved_on_its_branch(self) -> None:
+        """A range spanning two Go branches must remain visible after a partial fix."""
+        before = {'vulns': [{'id': 'GO-2026-7038'}, {'id': 'GO-2026-7052'}]}
+        after = {'vulns': [{'id': 'GO-2026-7038'}]}
+        releases = [{'version': 'go1.26.12', 'stable': True}]
+        fixed = {'id': 'GO-2026-7052'}
+        with (
+            patch.object(inputs, 'fetch_json', return_value=releases),
+            patch.object(inputs, 'osv_queries', return_value=[before, after]) as query,
+            patch.object(inputs, 'reason', return_value=fixed) as evidence,
+            patch.object(inputs.sys, 'stderr', new_callable=io.StringIO) as diagnostic,
+        ):
+            selected, records = inputs.go_security_update('1.26.11', ['1.26'])
+
+        self.assertEqual((selected, records), ('1.26.12', [fixed]))
+        self.assertEqual([q['version'] for q in query.call_args.args[0]], ['1.26.11', '1.26.12'])
+        evidence.assert_called_once_with('GO-2026-7052', 'Go', 'stdlib', '1.26.11', '1.26.12')
+        self.assertIn('GO-2026-7038', diagnostic.getvalue())
+
+    def test_current_go_patch_does_not_claim_an_unresolved_advisory(self) -> None:
+        """An already current compiler still reports outstanding inventory advisories."""
+        releases = [{'version': 'go1.26.12', 'stable': True}]
+        result = {'vulns': [{'id': 'GO-2026-7038'}]}
+        with (
+            patch.object(inputs, 'fetch_json', return_value=releases),
+            patch.object(inputs, 'osv_queries', return_value=[result]) as query,
+            patch.object(inputs, 'reason') as evidence,
+            patch.object(inputs.sys, 'stderr', new_callable=io.StringIO) as diagnostic,
+        ):
+            selected, records = inputs.go_security_update('1.26.12', ['1.26'])
+
+        self.assertEqual((selected, records), ('1.26.12', []))
+        self.assertEqual([q['version'] for q in query.call_args.args[0]], ['1.26.12'])
+        evidence.assert_not_called()
+        self.assertIn('GO-2026-7038', diagnostic.getvalue())
+
+    def test_go_patch_introducing_an_advisory_is_blocked(self) -> None:
+        """A fix for one advisory cannot justify introducing another one."""
+        releases = [{'version': 'go1.26.12', 'stable': True}]
+        before = {'vulns': [{'id': 'GO-2026-7052'}]}
+        after = {'vulns': [{'id': 'GO-2026-7051'}]}
+        with (
+            patch.object(inputs, 'fetch_json', return_value=releases),
+            patch.object(inputs, 'osv_queries', return_value=[before, after]),
+            patch.object(inputs, 'reason') as evidence,
+            self.assertRaisesRegex(MaintenanceError, 'introduces stdlib advisories: GO-2026-7051'),
+        ):
+            inputs.go_security_update('1.26.11', ['1.26'])
+
+        evidence.assert_not_called()
 
     def test_unsupported_go_and_node_security_migrations_need_attention(self) -> None:
         """Unsupported Go and node security migrations need attention."""

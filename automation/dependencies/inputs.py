@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import re
+import sys
 import tempfile
 import urllib.parse
 from dataclasses import dataclass
@@ -135,14 +136,41 @@ def go_security_update(current: str, branches: Collection[str]) -> tuple:
         if r.get('stable') and version(r['version'].removeprefix('go'))[:2] == version(current)[:2]
     ]
     require(candidates, 'Go branch is no longer supported; human migration is required.')
-    results = osv_queries([{'package': {'ecosystem': 'Go', 'name': 'stdlib'}, 'version': current}])[
-        0
-    ]
-    if not results.get('vulns'):
-        return current, []
     selected = max(candidates, key=version)
+    versions = [current] if selected == current else [current, selected]
+    results = osv_queries(
+        [
+            {'package': {'ecosystem': 'Go', 'name': 'stdlib'}, 'version': compiler}
+            for compiler in versions
+        ]
+    )
+    installed = {v['id'] for v in results[0].get('vulns', [])}
+    if not installed:
+        return current, []
+
+    require(
+        version(selected) >= version(current), 'Published Go release would regress the compiler.'
+    )
+    remaining = {v['id'] for v in results[-1].get('vulns', [])}
+    require(
+        remaining <= installed,
+        'Selected Go compiler introduces stdlib advisories: '
+        + ', '.join(sorted(remaining - installed)),
+    )
+    if remaining:
+        # Module ranges can include packages unused by the particular project or compiler.
+        # Source and published binary scans still block reachable findings.
+        sys.stderr.write(
+            f'Go {selected} stdlib advisories awaiting source and binary qualification: '
+            + ', '.join(sorted(remaining))
+            + '\n'
+        )
+    resolved = installed - remaining
+    if not resolved:
+        return current, []
+
     stable_patch(current, selected, branches)
-    reasons = [reason(v['id'], 'Go', 'stdlib', current, selected) for v in results['vulns']]
+    reasons = [reason(identity, 'Go', 'stdlib', current, selected) for identity in sorted(resolved)]
     return selected, reasons
 
 
