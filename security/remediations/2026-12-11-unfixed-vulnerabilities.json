@@ -8,16 +8,28 @@
   "kind": "manual-security-remediation",
   "nonblocking": "Only complete authoritative package-specific evidence of no published patch. Retain raw findings, installed subject, upstream evidence and observation time.",
   "policy_reason": "User requested that vulnerabilities without a published fix must not block independent fixes.",
-  "qualified_component_update": {
-    "ecosystem": "Lanrith",
-    "evidence_sha256": "9ded551d1d3543242d122c79b1bbde3f97e524436cea00987039ba636ab31134",
-    "fixed": "v0.1.16",
-    "id": "Lanrith/discovery-bridge@v0.1.16",
-    "installed": "v0.1.15",
-    "package": "discovery-bridge",
-    "source": "https://github.com/Lanrith/discovery-bridge/releases/tag/v0.1.16",
-    "type": "qualified-component-update"
-  },
+  "qualified_component_updates": [
+    {
+      "ecosystem": "Lanrith",
+      "evidence_sha256": "f186f608c3eda666ce8c3afeec7a753496b6dc5fede9e918517835d51411b9a5",
+      "fixed": "v0.1.17",
+      "id": "Lanrith/discovery-bridge@v0.1.17",
+      "installed": "v0.1.15",
+      "package": "discovery-bridge",
+      "source": "https://github.com/Lanrith/discovery-bridge/releases/tag/v0.1.17",
+      "type": "qualified-component-update"
+    },
+    {
+      "ecosystem": "Lanrith",
+      "evidence_sha256": "49033f988245e0e07470fe71c97dd165c147a971a08c86a1bd2334eee4ffc5f0",
+      "fixed": "v0.1.21",
+      "id": "Lanrith/router-policy-agent@v0.1.21",
+      "installed": "v0.1.20",
+      "package": "router-policy-agent",
+      "source": "https://github.com/Lanrith/router-policy-agent/releases/tag/v0.1.21",
+      "type": "qualified-component-update"
+    }
+  ],
   "reason": "Apply published verified fixes while confirmed upstream-unfixed findings remain visible and nonblocking.",
   "reasons": [
     {
@@ -1439,12 +1451,102 @@
     },
     "hosted_qualification": "Required on the pushed head; pending.",
     "npm_resolver": "Real offline resolver passed with the pinned Node 24.24.0/npm 11.21.3; unrelated lock metadata preserved and outage rejected.",
+    "packaged_discovery_scan": {
+      "packages": {
+        "discovery-bridge": {
+          "binary_sha256": {
+            "discovery-bridge": "a0cd2fc9ff6ddf9bd4320ee5f4efee570c72a82ce4b0130fd61ef00e2ab63610"
+          },
+          "package_sha256": "f8c6a72df4877e20f27a8c8ab57e5c28a22b7b02c65e59aa500630a48a56baea",
+          "scans": {
+            "discovery-bridge": "3121baac09b3611fd0cda52661f6b3b193ed9d6c795108aadae1e1d29023c56d"
+          }
+        }
+      },
+      "report_sha256": "b9be67a30d00b564261774859acef410adf3596a4864f5fb047629379879a859",
+      "result": "Passed complete platform Go admission for the binary extracted from the hash-verified published v0.1.17 package."
+    },
+    "packaged_router_scan": {
+      "packages": {
+        "router-policy-collector": {
+          "binary_sha256": {
+            "router-policy-collector": "b192006299dfaf74fdcfe2ae62b44f2140f9de5e3f567198a03caab744d78b82"
+          },
+          "package_sha256": "32459d8c91cacedb389fddbd4307897e09767f7c788b3681178a32cceb1d5b5c",
+          "scans": {
+            "router-policy-collector": "e7cf244f8659c327cc78f28de62eb5f36c0040c5b3992a4c3aec8e6d57d8ea87"
+          }
+        },
+        "router-policy-helper": {
+          "binary_sha256": {
+            "router-policy-check": "90d9247883d9a7f3614d93bcacf5058cfbc3393e5aa66e07bcaa66488bfcda05",
+            "router-policy-helper": "2a1b1bd0017572774a6ceaf34b0833639a449522c507f571f2cc8cf01dddd08c",
+            "router-policy-profile": "7cda6ba85ab003f3db066fd2bcaeeba20f21ec5b977bd7b1c496e5c4deee88ad",
+            "router-policy-recover": "c958ae39ce45043084898fc56bf596c8e2b4a325f6d0cff7fe513e1a6305a144",
+            "router-policy-status": "39837995a4a779541f409c82f9bda329fc0fe9be942966af80d5cd57b9838c4b"
+          },
+          "package_sha256": "9df85fbfdf4d0bb11b826bdeb59b1e8b4c7cbcea7b6cc704ab5596d99dbb7f42",
+          "scans": {
+            "router-policy-check": "e7cf244f8659c327cc78f28de62eb5f36c0040c5b3992a4c3aec8e6d57d8ea87",
+            "router-policy-helper": "e7cf244f8659c327cc78f28de62eb5f36c0040c5b3992a4c3aec8e6d57d8ea87",
+            "router-policy-profile": "e7cf244f8659c327cc78f28de62eb5f36c0040c5b3992a4c3aec8e6d57d8ea87",
+            "router-policy-recover": "e7cf244f8659c327cc78f28de62eb5f36c0040c5b3992a4c3aec8e6d57d8ea87",
+            "router-policy-status": "e7cf244f8659c327cc78f28de62eb5f36c0040c5b3992a4c3aec8e6d57d8ea87"
+          }
+        },
+        "router-policy-reader": {
+          "binary_sha256": {
+            "router-policy-reader": "0971b3754541d58ebad3583a0a65a27f7a8d2d13b6bbc0385bcd2141dc1410d6"
+          },
+          "package_sha256": "75ae5de08eb8fc5d10b3377fbf8d32f4e811cc743179445697badd52881b8dfa",
+          "scans": {
+            "router-policy-reader": "e7cf244f8659c327cc78f28de62eb5f36c0040c5b3992a4c3aec8e6d57d8ea87"
+          }
+        }
+      },
+      "report_sha256": "816566b0e5659d78da59d2325f4a091d0d1e2a6e9c43b6773bf6f2b48123750b",
+      "result": "Passed complete platform Go admission for all seven binaries extracted from the three hash-verified published v0.1.21 packages."
+    },
     "portable_component_gate": "Seven regression tests exercise isolated policy imports, unfixed-to-fixed transitions, strict legacy compatibility, complete-scan requirements, missing source, digest substitution, redirect and identity rejection.",
     "published_alloy_fix_coverage": "All 11 normalized reachable findings in the released Alloy binary are covered by the selected source/toolchain versions, using fresh before/after applicability queries. Full rebuilt Alloy qualification remains required.",
     "python": {
       "result": "passed",
       "skipped": 50,
       "tests": 1737
+    },
+    "qualified_discovery_release": {
+      "recovery": "Retried only failed attestation/publication after the transparency log returned HTTP 500; no source or policy change was needed.",
+      "release_run": "https://github.com/Lanrith/discovery-bridge/actions/runs/48791291911/attempts/2",
+      "result": "Attestations, exact source/workflow commit, qualified PR history and approvals verified.",
+      "selection": {
+        "files": {
+          "discovery-bridge_0.1.17_amd64.deb": "f8c6a72df4877e20f27a8c8ab57e5c28a22b7b02c65e59aa500630a48a56baea",
+          "release.json": "0748c909cdbc4176326e48308abc0577440db83ee2775665afa971d3c839933e",
+          "update-record.json": "b2bdb0db5f4c5ff4a4fce8f62d8102778ae6992ab352069ae554d4d39c7dfd30"
+        },
+        "repository": "Lanrith/discovery-bridge",
+        "source_commit": "015a5cdaf2513c0006bf72e3f81862c9d0510af3",
+        "tag": "v0.1.17",
+        "workflow_commit": "015a5cdaf2513c0006bf72e3f81862c9d0510af3"
+      }
+    },
+    "qualified_router_release": {
+      "release_run": "https://github.com/Lanrith/router-policy-agent/actions/runs/48791298375",
+      "result": "Attestations, exact source/workflow commit, qualified PR history and approvals verified.",
+      "selection": {
+        "files": {
+          "component-release.json": "c125077b5d6148157973b415a3deddddd42b02803d79dab1f11165bc0b4e0de4",
+          "router-policy-collector_0.1.21_amd64.deb": "32459d8c91cacedb389fddbd4307897e09767f7c788b3681178a32cceb1d5b5c",
+          "router-policy-helper_0.1.21_amd64.deb": "9df85fbfdf4d0bb11b826bdeb59b1e8b4c7cbcea7b6cc704ab5596d99dbb7f42",
+          "router-policy-reader_0.1.21_amd64.deb": "75ae5de08eb8fc5d10b3377fbf8d32f4e811cc743179445697badd52881b8dfa",
+          "security.txt": "233b4fd416815e502ea6d93c0c96d7b753cb322a47ba3f6296ee871725dfbd3b",
+          "update-record.json": "cfee72615b466140b909a2e6c45536bb4af28b72becab77717f7457e9e17eef6"
+        },
+        "repository": "Lanrith/router-policy-agent",
+        "source_commit": "1800281009ad6a1ea9e7da3e7faedebb17b658a9",
+        "tag": "v0.1.21",
+        "workflow_commit": "1800281009ad6a1ea9e7da3e7faedebb17b658a9"
+      }
     },
     "real_go_scanner": "The HTTP fixture fails on Go 1.26.11 for GO-2026-7052 and passes on published Go 1.26.12 with the same scanner.",
     "released_alloy": "Replay of the digest-verified v0.1.52 Alloy binary finds actual available fixes. N/A parent attribution is bound to full advisory module identities and installed SBOM versions.",

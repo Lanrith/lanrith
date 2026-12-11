@@ -4,14 +4,14 @@
   "component_releases": {
     "discovery-bridge": {
       "files": {
-        "discovery-bridge_0.1.16_amd64.deb": "db36214018d335d84c6f58a2e8d499f73624982c81a938caf07d664cccce5456",
-        "release.json": "240e466482c4a8e33cb11e30c8175a1bc719bd027550eac117f25058345b6512",
-        "update-record.json": "61ca04e7296c9c177f271d880e37a2b99e7254b6f77dfe3ed4683f4f43742821"
+        "discovery-bridge_0.1.17_amd64.deb": "f8c6a72df4877e20f27a8c8ab57e5c28a22b7b02c65e59aa500630a48a56baea",
+        "release.json": "0748c909cdbc4176326e48308abc0577440db83ee2775665afa971d3c839933e",
+        "update-record.json": "b2bdb0db5f4c5ff4a4fce8f62d8102778ae6992ab352069ae554d4d39c7dfd30"
       },
       "repository": "Lanrith/discovery-bridge",
-      "source_commit": "d835fc9cb95a7a4a69a98420a8e0ef6d39aacb4b",
-      "tag": "v0.1.16",
-      "workflow_commit": "d835fc9cb95a7a4a69a98420a8e0ef6d39aacb4b"
+      "source_commit": "015a5cdaf2513c0006bf72e3f81862c9d0510af3",
+      "tag": "v0.1.17",
+      "workflow_commit": "015a5cdaf2513c0006bf72e3f81862c9d0510af3"
     },
     "router-policy-agent": {
       "files": {

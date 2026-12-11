@@ -59,7 +59,7 @@
     },
     "discovery-bridge": {
       "source": "discovery-bridge",
-      "version": "0.1.16"
+      "version": "0.1.17"
     },
     "lanrith-tayga-internal": {
       "source": "tayga-internal",
@@ -116,7 +116,7 @@
   },
   "required_exact_packages": {
     "alloy": "1.20.1-1+lanrith10",
-    "discovery-bridge": "0.1.16",
+    "discovery-bridge": "0.1.17",
     "lanrith-tayga-internal": "0.9.6-2",
     "libunbound8": "1.26.2-0+deb13u1",
     "libvppinfra": "25.06-release",
