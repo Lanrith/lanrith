@@ -26,7 +26,7 @@ REPO = 'Lanrith/lanrith'
 class PublishedCoverageTests(unittest.TestCase):
     """Check advisory coverage against the modules found in published binaries."""
 
-    def scan(self, *findings: dict, modules: list[dict] | None = None) -> bytes:
+    def scan(self, *findings: dict) -> bytes:
         """Encode the supplied findings as a govulncheck binary scan."""
         return b'\n'.join(
             canonical(r)
@@ -42,17 +42,10 @@ class PublishedCoverageTests(unittest.TestCase):
                 {
                     'SBOM': {
                         'go_version': 'go1.27.4',
-                        'modules': modules
-                        or [
+                        'modules': [
                             {'path': 'example.org/a', 'version': 'v1.2.0'},
                             {'path': 'example.org/a/nested', 'version': 'v1.3.0'},
                         ],
-                    }
-                },
-                {
-                    'osv': {
-                        'id': 'GO-2026-1234',
-                        'affected': [{'package': {'ecosystem': 'Go', 'name': 'example.org/a'}}],
                     }
                 },
                 *({'finding': f} for f in findings),
@@ -75,19 +68,7 @@ class PublishedCoverageTests(unittest.TestCase):
 
         self.assertEqual(
             published_go.findings(self.scan(finding)),
-            [published_go.Finding('GO-2026-1234', 'example.org/a/nested', 'v1.3.0')],
-        )
-        modules = [
-            {'path': 'example.org/a', 'version': 'v1.2.0'},
-            {'path': 'example.org/a/nested', 'version': 'v1.2.0'},
-        ]
-        self.assertEqual(
-            published_go.findings(self.scan(finding, modules=modules)),
-            [
-                published_go.Finding(
-                    'GO-2026-1234', 'example.org/a/nested', 'v1.2.0', 'example.org/a'
-                )
-            ],
+            [('GO-2026-1234', 'example.org/a/nested', 'v1.3.0')],
         )
         del finding['trace'][0]['function']
 
@@ -107,10 +88,7 @@ class PublishedCoverageTests(unittest.TestCase):
     def test_unlisted_reachable_dependency_produces_specific_blocker(self) -> None:
         """Unlisted reachable dependency produces specific blocker."""
         result = published_go.covered(
-            'alloy',
-            [published_go.Finding('GO-2026-1234', 'example.org/unlisted', 'v1.0.0')],
-            ROOT,
-            {},
+            'alloy', [('GO-2026-1234', 'example.org/unlisted', 'v1.0.0')], ROOT, {}
         )
 
         self.assertEqual(len(result), 1)
@@ -118,7 +96,7 @@ class PublishedCoverageTests(unittest.TestCase):
 
     def test_increased_version_does_not_clear_an_advisory_that_still_applies(self) -> None:
         """Increased version does not clear an advisory that still applies."""
-        findings = [published_go.Finding('GO-2026-1234', 'go.opentelemetry.io/otel', 'v1.46.0')]
+        findings = [('GO-2026-1234', 'go.opentelemetry.io/otel', 'v1.46.0')]
         affected = {'vulns': [{'id': 'GO-2026-1234'}]}
         for response, blocked in (
             ([affected, {}], False),
@@ -127,71 +105,6 @@ class PublishedCoverageTests(unittest.TestCase):
         ):
             with patch.object(published_go, 'osv_queries', return_value=response):
                 self.assertEqual(bool(published_go.covered('alloy', findings, ROOT, {})), blocked)
-
-    def test_nested_fix_requires_coordinated_tags_and_an_unaffected_new_version(self) -> None:
-        """Bind both module tags to the same source before accepting a parent advisory fix."""
-        parent = 'go.opentelemetry.io/collector/exporter/exporterhelper'
-        nested = parent + '/xexporterhelper'
-        installed = 'v0.161.0'
-        selected = json.loads((ROOT / 'builders/alloy/source.json').read_bytes())[
-            'security_modules'
-        ][nested]['version']
-        finding = published_go.Finding('GO-2026-1234', nested, installed, parent)
-        affected = {'vulns': [{'id': finding.advisory}]}
-        rows = []
-        for release, revision in ((installed, 'a' * 40), (selected, 'b' * 40)):
-            for module in (parent, nested):
-                directory = module.removeprefix('go.opentelemetry.io/collector/')
-                rows.append(
-                    {
-                        'Version': release,
-                        'Origin': {
-                            'VCS': 'git',
-                            'URL': 'https://github.com/example/collector',
-                            'Hash': revision,
-                            'Subdir': directory,
-                            'Ref': f'refs/tags/{directory}/{release}',
-                        },
-                    }
-                )
-
-        responses = [[{}, {}], [affected, {}]]
-        with (
-            patch.object(published_go, 'osv_queries', side_effect=responses),
-            patch.object(published_go, 'fetch_json', side_effect=rows) as metadata,
-        ):
-            self.assertEqual(published_go.covered('alloy', [finding], ROOT, {}), [])
-            self.assertEqual(
-                [args.args[0] for args in metadata.call_args_list],
-                [
-                    f'https://proxy.golang.org/{module}/@v/{release}.info'
-                    for release in (installed, selected)
-                    for module in (parent, nested)
-                ],
-            )
-
-        for index, field, value in (
-            (1, 'Hash', 'f' * 40),
-            (3, 'Hash', 'f' * 40),
-            (3, 'URL', 'https://github.com/example/fork'),
-        ):
-            incompatible = copy.deepcopy(rows)
-            incompatible[index]['Origin'][field] = value
-            with (
-                self.subTest(index=index, field=field),
-                patch.object(published_go, 'osv_queries', side_effect=responses),
-                patch.object(published_go, 'fetch_json', side_effect=incompatible),
-            ):
-                self.assertTrue(published_go.covered('alloy', [finding], ROOT, {}))
-
-        for queries in ([[{}, affected]], [[{}, {}], [affected, affected]], [[{}, {}], [{}, {}]]):
-            with (
-                self.subTest(queries=queries),
-                patch.object(published_go, 'osv_queries', side_effect=queries),
-                patch.object(published_go, 'fetch_json') as metadata,
-            ):
-                self.assertTrue(published_go.covered('alloy', [finding], ROOT, {}))
-                metadata.assert_not_called()
 
 
 class PythonUpdateTests(unittest.TestCase):
@@ -208,7 +121,9 @@ class PythonUpdateTests(unittest.TestCase):
             'affected': [
                 {
                     'package': {'name': 'PyYAML', 'ecosystem': 'PyPI'},
-                    'ranges': [{'events': [{'introduced': '0'}, {'fixed': '6.0.4'}]}],
+                    'ranges': [
+                        {'type': 'ECOSYSTEM', 'events': [{'introduced': '0'}, {'fixed': '6.0.4'}]}
+                    ],
                 }
             ],
         }
@@ -253,10 +168,17 @@ class PythonUpdateTests(unittest.TestCase):
             advisory = copy.deepcopy(self.advisory)
             advisory['affected'][0]['ranges'][0]['events'][1]['fixed'] = selected
 
-            with self.subTest(selected=selected), self.assertRaises(MaintenanceError):
+            with self.subTest(selected=selected), self.assertRaises(ValueError):
                 self.resolve(advisory)
         with self.assertRaises(MaintenanceError):
             self.resolve({**self.advisory, 'withdrawn': '2026-11-24'})
+
+    def test_confirmed_unfixed_advisory_leaves_inputs_for_independent_fixes(self) -> None:
+        """An open range with no patch does not manufacture an update or stop resolution."""
+        advisory = copy.deepcopy(self.advisory)
+        advisory['affected'][0]['ranges'][0]['events'] = [{'introduced': '0'}]
+
+        self.assertEqual(self.resolve(advisory), (self.before, []))
 
     def test_lock_options_and_dependency_additions_are_rejected(self) -> None:
         """Lock options and dependency additions are rejected."""

@@ -1,4 +1,4 @@
-Carry the queue partition limits from exporterhelper v0.165.0 into custom batches.
+Carry the queue partition limits from exporterhelper v0.164.0 into custom batches.
 Check the fixed defaults for both default and explicitly configured exporter queues.
 
 --- a/internal/component/otelcol/config_queue.go

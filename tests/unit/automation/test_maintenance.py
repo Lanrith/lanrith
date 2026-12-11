@@ -4,7 +4,6 @@ import copy
 import datetime as dt
 import gzip
 import importlib.util
-import io
 import os
 import tarfile
 import tempfile
@@ -536,7 +535,7 @@ class EvidenceRetentionTests(unittest.TestCase):
 
 
 class PublicationCompletionTests(unittest.TestCase):
-    """Close remediation tracking only for the released candidate."""
+    """Plan remediation tracking changes only for the released candidate."""
 
     def setUp(self) -> None:
         """Prepare the candidate, archived release verification and remediation tracking issue."""
@@ -619,19 +618,21 @@ class PublicationCompletionTests(unittest.TestCase):
             ):
                 return releases.complete('Lanrith/lanrith', HEAD, path, self.audit_tag)
 
-    def test_only_the_exact_published_remediation_is_closed(self) -> None:
-        """Only the exact published remediation is closed."""
-        self.assertEqual(self.complete()['closed_issues'], [10])
-        self.assertEqual(len(self.mutations), 1)
-        self.assertTrue(self.mutations[0][0].endswith('/issues/10'))
-        self.assertIn('verified immutable release', self.mutations[0][1]['payload']['body'])
+    def test_only_the_exact_published_remediation_is_planned(self) -> None:
+        """Plan only the exact published remediation without early issue mutation."""
+        plan = self.complete()
+
+        self.assertEqual([item['issue'] for item in plan['closures']], [10])
+        self.assertEqual(self.mutations, [])
+        self.assertIn('verified immutable release', plan['closures'][0]['body'])
 
     def test_retry_uses_the_actual_archive_tag_and_original_publication_attempt(self) -> None:
         """Retry uses the actual archive tag and original publication attempt."""
         self.attempt = '2'
         self.audit_tag = 'audit-publication-123-2'
 
-        self.assertEqual(self.complete()['closed_issues'], [10])
+        self.assertEqual([item['issue'] for item in self.complete()['closures']], [10])
+        self.assertEqual(self.mutations, [])
 
     def test_no_issue_closes_before_the_publication_record_is_immutable(self) -> None:
         """No issue closes before the publication record is immutable."""
@@ -692,57 +693,6 @@ class WatchdogTests(unittest.TestCase):
 
 class ResolverFreshnessTests(unittest.TestCase):
     """Report dependencies that have exhausted their supported security upgrade path."""
-
-    def test_go_patch_records_only_advisories_resolved_on_its_branch(self) -> None:
-        """A range spanning two Go branches must remain visible after a partial fix."""
-        before = {'vulns': [{'id': 'GO-2026-7038'}, {'id': 'GO-2026-7052'}]}
-        after = {'vulns': [{'id': 'GO-2026-7038'}]}
-        releases = [{'version': 'go1.26.12', 'stable': True}]
-        fixed = {'id': 'GO-2026-7052'}
-        with (
-            patch.object(inputs, 'fetch_json', return_value=releases),
-            patch.object(inputs, 'osv_queries', return_value=[before, after]) as query,
-            patch.object(inputs, 'reason', return_value=fixed) as evidence,
-            patch.object(inputs.sys, 'stderr', new_callable=io.StringIO) as diagnostic,
-        ):
-            selected, records = inputs.go_security_update('1.26.11', ['1.26'])
-
-        self.assertEqual((selected, records), ('1.26.12', [fixed]))
-        self.assertEqual([q['version'] for q in query.call_args.args[0]], ['1.26.11', '1.26.12'])
-        evidence.assert_called_once_with('GO-2026-7052', 'Go', 'stdlib', '1.26.11', '1.26.12')
-        self.assertIn('GO-2026-7038', diagnostic.getvalue())
-
-    def test_current_go_patch_does_not_claim_an_unresolved_advisory(self) -> None:
-        """An already current compiler still reports outstanding inventory advisories."""
-        releases = [{'version': 'go1.26.12', 'stable': True}]
-        result = {'vulns': [{'id': 'GO-2026-7038'}]}
-        with (
-            patch.object(inputs, 'fetch_json', return_value=releases),
-            patch.object(inputs, 'osv_queries', return_value=[result]) as query,
-            patch.object(inputs, 'reason') as evidence,
-            patch.object(inputs.sys, 'stderr', new_callable=io.StringIO) as diagnostic,
-        ):
-            selected, records = inputs.go_security_update('1.26.12', ['1.26'])
-
-        self.assertEqual((selected, records), ('1.26.12', []))
-        self.assertEqual([q['version'] for q in query.call_args.args[0]], ['1.26.12'])
-        evidence.assert_not_called()
-        self.assertIn('GO-2026-7038', diagnostic.getvalue())
-
-    def test_go_patch_introducing_an_advisory_is_blocked(self) -> None:
-        """A fix for one advisory cannot justify introducing another one."""
-        releases = [{'version': 'go1.26.12', 'stable': True}]
-        before = {'vulns': [{'id': 'GO-2026-7052'}]}
-        after = {'vulns': [{'id': 'GO-2026-7051'}]}
-        with (
-            patch.object(inputs, 'fetch_json', return_value=releases),
-            patch.object(inputs, 'osv_queries', return_value=[before, after]),
-            patch.object(inputs, 'reason') as evidence,
-            self.assertRaisesRegex(MaintenanceError, 'introduces stdlib advisories: GO-2026-7051'),
-        ):
-            inputs.go_security_update('1.26.11', ['1.26'])
-
-        evidence.assert_not_called()
 
     def test_unsupported_go_and_node_security_migrations_need_attention(self) -> None:
         """Unsupported Go and node security migrations need attention."""

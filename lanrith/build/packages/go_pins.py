@@ -12,21 +12,30 @@ from lanrith.contracts.release.release import require
 MODULES = frozenset(
     (
         'github.com/andybalholm/brotli',
-        'github.com/go-jose/go-jose/v4',
         'github.com/klauspost/compress',
-        'go.opentelemetry.io/collector/config/configgrpc',
-        'go.opentelemetry.io/collector/config/confighttp',
-        'go.opentelemetry.io/collector/exporter/exporterhelper',
-        'go.opentelemetry.io/collector/exporter/exporterhelper/xexporterhelper',
         'go.opentelemetry.io/otel',
         'go.opentelemetry.io/otel/sdk',
         'go.opentelemetry.io/otel/sdk/log',
         'go.opentelemetry.io/otel/trace',
         'golang.org/x/net',
+        'github.com/go-jose/go-jose/v4',
+        'go.opentelemetry.io/collector/config/configgrpc',
+        'go.opentelemetry.io/collector/config/confighttp',
+        'go.opentelemetry.io/collector/exporter/exporterhelper',
+        'go.opentelemetry.io/collector/exporter/exporterhelper/xexporterhelper',
     )
 )
-# Only the Alloy graphs import JOSE and the log SDK.
-ALLOY_ONLY = frozenset(('github.com/go-jose/go-jose/v4', 'go.opentelemetry.io/otel/sdk/log'))
+# Update optional modules only in the upstream graphs that already import them.
+OPTIONAL_MODULES = frozenset(
+    (
+        'github.com/go-jose/go-jose/v4',
+        'go.opentelemetry.io/otel/sdk/log',
+        'go.opentelemetry.io/collector/config/configgrpc',
+        'go.opentelemetry.io/collector/config/confighttp',
+        'go.opentelemetry.io/collector/exporter/exporterhelper',
+        'go.opentelemetry.io/collector/exporter/exporterhelper/xexporterhelper',
+    )
+)
 
 
 def validate(value: dict) -> dict:
@@ -49,9 +58,7 @@ def validate(value: dict) -> dict:
     return value
 
 
-def apply(
-    root: Path, value: dict, run: Callable[..., CompletedProcess[str]], *, beyla: bool = False
-) -> None:
+def apply(root: Path, value: dict, run: Callable[..., CompletedProcess[str]]) -> None:
     """Apply the admitted Go pins and verify their resolved module identities."""
     pins = validate(value)
     environment = {
@@ -73,9 +80,8 @@ def apply(
 
     manifest = json.loads(command('mod', 'edit', '-json'))
     existing = {r['Path']: r['Version'] for r in manifest['Require']}
-    required = MODULES - ALLOY_ONLY if beyla else MODULES
     require(
-        set(existing) >= required
+        set(existing) >= MODULES - OPTIONAL_MODULES
         and not any(r['Old']['Path'] in MODULES for r in manifest.get('Replace') or []),
         'Embedded pins must update existing unreplaced dependencies, not add or redirect modules.',
     )

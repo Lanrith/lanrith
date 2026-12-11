@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING
 sys.path.insert(0, str(ROOT := Path(__file__).resolve().parents[3]))
 import uuid
 
-from lanrith.build.packages import advisories, apt_security, embedded
+from lanrith.build.packages import advisories, apt_security, embedded, go_security, remediation
 from lanrith.build.resources import build_cache, build_resources
 from lanrith.contracts.release.release import canonical, file_record, require
 
@@ -129,6 +129,12 @@ def _source_advisories(pin: dict, beyla: Path) -> tuple[dict, dict]:
         ).stdout
         value = json.loads(raw)
         require(isinstance(value, list), 'Upstream source advisory coverage is malformed.')
+        waiting = [item for item in value if remediation.source_unfixed(item)]
+        value = [item for item in value if not remediation.source_unfixed(item)]
+        (beyla.parent / 'source-advisories').mkdir(exist_ok=True)
+        (
+            beyla.parent / 'source-advisories' / (repository.replace('/', '-') + '-unfixed.json')
+        ).write_bytes(canonical({'awaiting_upstream_fixes': waiting}))
         if repository == 'open-telemetry/opentelemetry-ebpf-instrumentation':
             # The fork has no advisory feed. Bind upstream fixed releases to exact
             # reviewed commits and require their presence in the pinned fork's history.
@@ -427,7 +433,19 @@ def _run_worker(args: argparse.Namespace, command: list[str], definition: Path, 
     )
     if args.resume:
         for binary in ('alloy-security', 'beyla-security'):
-            run(*command[:-6], '/scanner', '-mode=binary', '/work/' + binary)
+            scan = run(
+                *command[:-6],
+                '/scanner',
+                '-json',
+                '-mode=binary',
+                '/work/' + binary,
+                capture_output=True,
+            )
+            assessment = go_security.assess(scan.stdout)
+            (args.work / 'evidence' / (binary + '-rescan.json')).write_bytes(canonical(assessment))
+            require(
+                not assessment['blocking_findings'], 'Cached Go binary has fixable vulnerabilities.'
+            )
     return evidence
 
 
@@ -554,6 +572,11 @@ def main() -> None:
                 'compiler_identity': compiler_identity,
                 'upstream_deb_sha256': pin['upstream_deb_sha256'],
                 'fresh_source_advisories': feeds,
+                'awaiting_upstream_fixes': [
+                    item
+                    for path in sorted((args.work / 'source-advisories').glob('*-unfixed.json'))
+                    for item in json.loads(path.read_bytes())['awaiting_upstream_fixes']
+                ],
                 'source_fix_ancestry': source_fixes,
                 'npm_osv_feed_sha256': npm_assessment,
                 'npm_osv_diagnostic': json.loads(npm_diagnostic.read_text()),

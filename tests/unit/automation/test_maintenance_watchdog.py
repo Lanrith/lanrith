@@ -197,3 +197,54 @@ class MaintenanceWatchdogTests(unittest.TestCase):
                 findings = self.assessment_findings([self.row(2, 'skipped', event), self.row()])
 
                 self.assertTrue(any('security-audit.yml: skipped' in item for item in findings))
+
+    def test_reconciliation_event_skip_neither_alerts_nor_hides_real_failure(self) -> None:
+        """A successful upstream build can intentionally skip failure reconciliation."""
+        for previous in ('success', 'failure'):
+
+            def get(endpoint: str, selected: str = previous) -> dict:
+                rows = [self.row()]
+                if '/maintenance-reconcile.yml/' in endpoint:
+                    rows = [self.row(2, 'skipped', 'workflow_run'), self.row(conclusion=selected)]
+                return {'workflow_runs': rows}
+
+            with patch.object(watchdog, 'api', side_effect=get):
+                findings, _ = watchdog.assess('Lanrith/lanrith', [], clock=lambda: self.clock)
+            self.assertEqual(bool(findings), previous == 'failure')
+
+    def test_cleanup_cancel_needs_same_source_replacement_with_a_deadline(self) -> None:
+        """An unrelated, failed or indefinitely queued run cannot excuse cancellation."""
+        workflow = 'cleanup-artifacts.yml'
+        cancelled = {
+            **self.row(2, 'cancelled'),
+            'head_sha': 'a' * 40,
+            'path': '.github/workflows/' + workflow,
+            'head_branch': 'main',
+        }
+        active = {
+            **cancelled,
+            'id': 3,
+            'status': 'queued',
+            'conclusion': None,
+            'created_at': self.clock.isoformat(),
+        }
+        self.assertTrue(watchdog.replaced_cancellation(workflow, cancelled, [active], self.clock))
+        for change in (
+            {'head_sha': 'b' * 40},
+            {'status': 'completed', 'conclusion': 'failure'},
+            {'created_at': (self.clock - dt.timedelta(hours=2)).isoformat()},
+        ):
+            self.assertFalse(
+                watchdog.replaced_cancellation(
+                    workflow, cancelled, [{**active, **change}], self.clock
+                )
+            )
+
+    def test_direct_finalizer_observes_failure_before_parent_finishes(self) -> None:
+        """The final job reports its own run without waiting for a workflow_run callback."""
+        final = {**self.row(5, 'failure'), 'path': '.github/workflows/update-inputs.yml'}
+        with patch.object(watchdog, 'api', return_value={'workflow_runs': [self.row()]}):
+            findings, _ = watchdog.assess(
+                'Lanrith/lanrith', [], clock=lambda: self.clock, final=final
+            )
+        self.assertTrue(any('update-inputs.yml: failure' in item for item in findings))

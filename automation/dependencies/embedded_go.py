@@ -4,6 +4,7 @@ import re
 
 from automation.common import fetch_json, osv_queries, require, version
 from automation.dependencies import go_dependencies, inputs
+from lanrith.build.packages import remediation
 from lanrith.build.packages.go_pins import validate as pins
 
 
@@ -65,6 +66,8 @@ def update(before: dict, *, allow_minor: bool = False) -> tuple:
                 and (allow_minor or version(event['fixed'])[:2] == version(installed)[:2])
                 and version(event['fixed']) > version(installed)
             ]
+            if not choices and remediation.osv_unfixed(advisory, {'ecosystem': 'Go', 'name': name}):
+                continue
             require(
                 choices,
                 'Embedded vulnerability requires a human-reviewed migration: '

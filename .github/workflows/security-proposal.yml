@@ -13,6 +13,7 @@ jobs:
       contents: read
     outputs:
       changed: ${{ steps.proposal.outputs.changed }}
+      waiting: ${{ steps.proposal.outputs.waiting }}
       artifact-id: ${{ steps.stage.outputs.artifact-id }}
       audit-id: ${{ steps.audit.outputs.artifact-id }}
       result-id: ${{ steps.result.outputs.artifact-id }}
@@ -175,7 +176,7 @@ jobs:
           gh pr merge "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --auto --squash --match-head-commit "$PR_HEAD"
   archive:
     needs: resolve
-    if: always() && needs.resolve.outputs.audit-id != '' && (needs.resolve.outputs.changed == 'true' || needs.resolve.result == 'failure')
+    if: always() && needs.resolve.outputs.audit-id != '' && (needs.resolve.outputs.changed == 'true' || needs.resolve.outputs.waiting == 'true' || needs.resolve.result == 'failure')
     permissions:
       contents: write
       id-token: write

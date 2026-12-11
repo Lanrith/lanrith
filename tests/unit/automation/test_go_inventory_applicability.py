@@ -14,6 +14,7 @@ from automation.dependencies import go_dependencies as go
 from automation.dependencies import inputs
 from automation.review import proposal
 from lanrith.contracts.process import RunOptions
+from tests.support.go_scanner import output as scanner_output
 
 MODULE = 'golang.org/x/crypto'
 ADVISORY = {
@@ -83,7 +84,7 @@ class InventoryApplicabilityTests(unittest.TestCase):
                 return subprocess.CompletedProcess(
                     args, 0, (kwargs['env']['GOTOOLCHAIN'] + '\n').encode(), b''
                 )
-            if args == ['/tool/govulncheck', './...']:
+            if args == ['/tool/govulncheck', '-json', './...']:
                 return scan(args, **kwargs)
             self.assertEqual(args[0], 'git')
             return actual(['/usr/bin/git', *args[1:]], **kwargs)
@@ -120,12 +121,12 @@ class InventoryApplicabilityTests(unittest.TestCase):
 
         def clean(args: Sequence[str], **_kwargs: object) -> CompletedProcess:
             calls.append(args)
-            return subprocess.CompletedProcess(args, 0, b'No vulnerabilities found.', b'')
+            return subprocess.CompletedProcess(args, 0, scanner_output(compiler='1.27.3'), b'')
 
         with tempfile.TemporaryDirectory() as temporary:
             self.assertIsNone(self.resolve(Path(temporary), clean))
 
-        self.assertEqual(calls, [['/tool/govulncheck', './...']])
+        self.assertEqual(calls, [['/tool/govulncheck', '-json', './...']])
 
     def test_reachable_advisory_or_failed_scanner_still_blocks_the_proposal(self) -> None:
         """Reachable advisory or failed scanner still blocks the proposal."""
@@ -146,7 +147,7 @@ class InventoryApplicabilityTests(unittest.TestCase):
             ):
                 self.resolve(Path(temporary), failed)
 
-            self.assertEqual(calls, [['/tool/govulncheck', './...']])
+            self.assertEqual(calls, [['/tool/govulncheck', '-json', './...']])
 
         for code, stdout, stderr in (
             (3, b'GO-2026-5932 affects imported OpenPGP code.', b''),

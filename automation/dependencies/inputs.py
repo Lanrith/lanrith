@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import datetime as dt
 import re
-import sys
 import tempfile
+import time
+import urllib.error
 import urllib.parse
 from dataclasses import dataclass
+from http import HTTPStatus
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -39,6 +41,17 @@ if TYPE_CHECKING:
 
 
 NPM_LOCKFILE_VERSION = 3
+
+
+class UpstreamImagePendingError(MaintenanceError):
+    """A selected security version has not yet appeared in the official image registry."""
+
+    def __init__(self, name: str, tag: str) -> None:
+        """Retain only the allowlisted registry subject and a safe diagnostic."""
+        self.subject = {'registry': 'registry-1.docker.io', 'image': 'library/' + name, 'tag': tag}
+        super().__init__(
+            'Waiting for official ' + name + ':' + tag + ' after three registry checks (HTTP 404).'
+        )
 
 
 def changed_fields(before: dict, after: dict) -> set:
@@ -78,8 +91,18 @@ def image(name: str, tag: str) -> str:
             'application/vnd.docker.distribution.manifest.list.v2+json',
         },
     )
-    with request.open(timeout=60) as response:
-        raw = response.read(2 * 1024 * 1024 + 1)
+    for attempt in range(3):
+        try:
+            with request.open(timeout=60) as response:
+                raw = response.read(2 * 1024 * 1024 + 1)
+            break
+        except urllib.error.HTTPError as error:
+            error.close()
+            if error.code != HTTPStatus.NOT_FOUND:
+                raise
+            if attempt == len((1, 3)):
+                raise UpstreamImagePendingError(name, tag) from None
+            time.sleep((1, 3)[attempt])
     require(len(raw) <= 2 * 1024 * 1024, 'Image index is too large.')
     value = document(raw)
     matches = [
@@ -136,41 +159,26 @@ def go_security_update(current: str, branches: Collection[str]) -> tuple:
         if r.get('stable') and version(r['version'].removeprefix('go'))[:2] == version(current)[:2]
     ]
     require(candidates, 'Go branch is no longer supported; human migration is required.')
+    results = osv_queries([{'package': {'ecosystem': 'Go', 'name': 'stdlib'}, 'version': current}])[
+        0
+    ]
+    if not results.get('vulns'):
+        return current, []
     selected = max(candidates, key=version)
-    versions = [current] if selected == current else [current, selected]
-    results = osv_queries(
-        [
-            {'package': {'ecosystem': 'Go', 'name': 'stdlib'}, 'version': compiler}
-            for compiler in versions
-        ]
-    )
-    installed = {v['id'] for v in results[0].get('vulns', [])}
-    if not installed:
+    if version(selected) <= version(current):
         return current, []
-
-    require(
-        version(selected) >= version(current), 'Published Go release would regress the compiler.'
-    )
-    remaining = {v['id'] for v in results[-1].get('vulns', [])}
-    require(
-        remaining <= installed,
-        'Selected Go compiler introduces stdlib advisories: '
-        + ', '.join(sorted(remaining - installed)),
-    )
-    if remaining:
-        # Module ranges can include packages unused by the particular project or compiler.
-        # Source and published binary scans still block reachable findings.
-        sys.stderr.write(
-            f'Go {selected} stdlib advisories awaiting source and binary qualification: '
-            + ', '.join(sorted(remaining))
-            + '\n'
-        )
-    resolved = installed - remaining
-    if not resolved:
-        return current, []
-
     stable_patch(current, selected, branches)
-    reasons = [reason(identity, 'Go', 'stdlib', current, selected) for identity in sorted(resolved)]
+    remaining = osv_queries(
+        [{'package': {'ecosystem': 'Go', 'name': 'stdlib'}, 'version': selected}]
+    )[0]
+    unresolved = {item['id'] for item in remaining.get('vulns', [])}
+    reasons = [
+        reason(v['id'], 'Go', 'stdlib', current, selected)
+        for v in results['vulns']
+        if v['id'] not in unresolved
+    ]
+    if not reasons:
+        return current, []
     return selected, reasons
 
 

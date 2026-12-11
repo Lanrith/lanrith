@@ -32,7 +32,7 @@ ARCHITECTURE_RE = re.compile(r'[a-z0-9][a-z0-9-]*')
 SOURCE_RE = re.compile(r'([a-z0-9][a-z0-9+.-]+)(?: \(([^()\s]+)\))?')
 BUILT_USING_RE = re.compile(r'([a-z0-9][a-z0-9+.-]+)\s*\(\s*=\s*([^()\s,]+)\s*\)')
 KERNEL_PAYLOAD_RE = re.compile(r'linux-image-[0-9][a-z0-9.+~:-]*')
-SCANNER_VERSION = '4'
+SCANNER_VERSION = '5'
 
 
 class DebianAuditError(ValueError):
@@ -423,7 +423,11 @@ def _tracked_sources(sources: dict[str, str], tracker: dict) -> Iterator[tuple[s
 
 
 def evaluate(
-    records: list[dict[str, str]], tracker: dict[str, object], suite: str
+    records: list[dict[str, str]],
+    tracker: dict[str, object],
+    suite: str,
+    *,
+    waiting: list | None = None,
 ) -> tuple[
     list[tuple[str, str, str, str, str]],
     int,
@@ -458,8 +462,25 @@ def evaluate(
                 unresolved[urgency] += 1
                 if status == 'undetermined':
                     undetermined += 1
-                if urgency in {'end-of-life', 'high', 'medium'}:
+                if (
+                    status == 'undetermined'
+                    or urgency == 'end-of-life'
+                    or release.get('fixed_version')
+                ):
                     actionable.append((cve, source, installed, 'none', urgency))
+                elif waiting is not None:
+                    waiting.append(
+                        {
+                            'id': cve,
+                            'source_package': source,
+                            'installed': installed,
+                            'suite': suite,
+                            'urgency': urgency,
+                            'state': 'awaiting-upstream-fix',
+                            'source': 'https://security-tracker.debian.org/tracker/' + cve,
+                            'tracker_record': release,
+                        }
+                    )
                 continue
             fixed = release.get('fixed_version', '')
             if not isinstance(fixed, str):
@@ -469,7 +490,9 @@ def evaluate(
     return actionable, evaluated, unresolved, undetermined, tracked_sources
 
 
-def sensor_backport_assessment(records: Sequence[dict], tracker: dict) -> tuple:
+def sensor_backport_assessment(
+    records: Sequence[dict], tracker: dict, *, waiting: list | None = None
+) -> tuple:
     """Also compare the literal authenticated backport version to Debian source fixes."""
     sensors = [
         record
@@ -498,7 +521,7 @@ def sensor_backport_assessment(records: Sequence[dict], tracker: dict) -> tuple:
             fail('missing Debian unstable source fix status for a Suricata advisory')
     # Stable's packet processor can be on an older branch. Keep every stable
     # finding and separately apply the same severity policy to the source fixes.
-    findings, evaluated, _, _, _ = evaluate(sensors, tracker, 'sid')
+    findings, evaluated, _, _, _ = evaluate(sensors, tracker, 'sid', waiting=waiting)
     return findings, evaluated
 
 
@@ -511,6 +534,7 @@ def _scan_arguments() -> argparse.Namespace:
     parser.add_argument('--tracker', required=True, type=Path)
     parser.add_argument('--tracker-url', required=True)
     parser.add_argument('--status', required=True, type=Path)
+    parser.add_argument('--pending-findings', type=Path)
     source_group = parser.add_mutually_exclusive_group(required=True)
     source_group.add_argument('--apt-metadata', type=Path)
     source_group.add_argument('--source-map', type=Path)
@@ -552,10 +576,17 @@ def main() -> None:
         )
 
     tracker, feed_bytes, feed_hash = load_tracker(args.tracker)
+    waiting = []
     actionable, evaluated, unresolved, undetermined, tracked_sources = evaluate(
-        records, tracker, args.suite
+        records,
+        tracker,
+        args.suite,
+        waiting=waiting,
     )
-    sensor_findings, sensor_checked = sensor_backport_assessment(records, tracker)
+    sensor_findings, sensor_checked = sensor_backport_assessment(records, tracker, waiting=waiting)
+    if args.pending_findings is not None:
+        with exclusive_text_file(args.pending_findings, 'unfixed findings') as stream:
+            json.dump({'awaiting_upstream_fixes': waiting, 'feed_sha256': feed_hash}, stream)
     actionable += [finding for finding in sensor_findings if finding not in actionable]
     if actionable:
         for cve, source, installed, fixed, reason in actionable:
@@ -585,7 +616,9 @@ def main() -> None:
         'schema_version=2',
         'result=pass',
         f'suite={args.suite}',
-        'policy=available-fix-or-high-medium-eol',
+        'policy=available-fix-or-unknown-or-eol',
+        'awaiting_upstream_fixes_json='
+        + json.dumps(waiting, sort_keys=True, separators=(',', ':')),
         'actionable_findings=0',
         'scanner=lanrith-debian-tracker',
         f'scanner_version={SCANNER_VERSION}',

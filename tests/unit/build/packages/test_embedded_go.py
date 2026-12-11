@@ -88,19 +88,18 @@ class EmbeddedWorkerPinsTests(unittest.TestCase):
             go_pins.apply(Path('/fixture'), self.pins, run)
         self.assertFalse(any(args[1] == 'get' for args, _ in self.calls))
 
-    def test_beyla_pins_only_its_existing_dependencies(self) -> None:
-        """Keep Alloy's JOSE and log SDK dependencies out of the Beyla graph."""
-        missing = {'github.com/go-jose/go-jose/v4', 'go.opentelemetry.io/otel/sdk/log'}
+    def test_optional_pins_do_not_add_unused_modules(self) -> None:
+        """Beyla and other graphs only update optional modules they already import."""
+        missing = go_pins.OPTIONAL_MODULES
         self.manifest['Require'] = [
             row for row in self.manifest['Require'] if row['Path'] not in missing
         ]
-
-        with self.assertRaisesRegex(ReleaseError, 'existing unreplaced dependencies'):
-            go_pins.apply(Path('/fixture'), self.pins, self.command)
-        go_pins.apply(Path('/fixture'), self.pins, self.command, beyla=True)
+        go_pins.apply(Path('/fixture'), self.pins, self.command)
         resolved = next(args[2:] for args, _ in self.calls if args[1] == 'get')
 
-        self.assertEqual({arg.split('@')[0] for arg in resolved}, self.pins.keys() - missing)
+        for name in missing:
+            self.assertNotIn(name + '@' + self.pins[name]['version'], resolved)
+        self.assertEqual(len(resolved), len(self.pins) - len(missing))
 
     def test_new_replaced_or_downgraded_modules_fail_before_editing_the_graph(self) -> None:
         """New replaced or downgraded modules fail before editing the graph."""
@@ -180,7 +179,7 @@ class EmbeddedProposalTests(unittest.TestCase):
             'id': 'GO-2026-6888',
             'affected': [
                 {
-                    'package': {'name': name},
+                    'package': {'ecosystem': 'Go', 'name': name},
                     'ranges': [{'events': [{'introduced': '0'}, {'fixed': '1.2.7'}]}],
                 }
             ],
@@ -232,25 +231,24 @@ class EmbeddedProposalTests(unittest.TestCase):
         self.assertEqual(reasons, [])
         download.assert_not_called()
 
-    def test_missing_withdrawn_prerelease_major_and_unapproved_minor_fixes_need_human_review(
+    def test_withdrawn_prerelease_major_and_unapproved_minor_fixes_need_human_review(
         self,
     ) -> None:
-        """Missing withdrawn prerelease major and unapproved minor fixes need human review."""
+        """Withdrawn advisories and fixes outside approved stable versions require review."""
         for fixed, withdrawn, allow_minor in [
             ('1.2.8-rc.1', False, True),
             ('2.0.0', False, True),
             ('1.3.0', False, False),
             ('1.2.8', True, True),
-            (None, False, True),
         ]:
             name = min(selected())
             advisory = {
                 'id': 'GO-SYNTHETIC',
                 'affected': [
                     {
-                        'package': {'name': name},
+                        'package': {'ecosystem': 'Go', 'name': name},
                         'ranges': [
-                            {'events': [{'fixed': fixed}] if fixed else [{'introduced': '0'}]}
+                            {'type': 'SEMVER', 'events': [{'introduced': '0'}, {'fixed': fixed}]}
                         ],
                     }
                 ],

@@ -152,3 +152,15 @@ jobs:
           active=[report for report in reports if report.get('supported',True)]
           assert active and all(report['result']=='pass' for report in active)
           PY
+
+  health:
+    needs: [assess, attest, publish]
+    if: always() && github.repository == 'Lanrith/lanrith' && github.ref == 'refs/heads/main' && (contains(needs.*.result, 'success') || contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
+    permissions:
+      contents: read
+      actions: read
+      issues: write
+    uses: ./.github/workflows/watchdog.yml
+    with:
+      completed-workflow: security-audit.yml
+      completed-result: ${{ contains(needs.*.result, 'failure') && 'failure' || contains(needs.*.result, 'cancelled') && 'cancelled' || contains(needs.*.result, 'success') && 'success' || 'skipped' }}

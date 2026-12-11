@@ -25,3 +25,15 @@ jobs:
       attestations: write
     uses: ./.github/workflows/security-proposal.yml
     secrets: inherit
+
+  health:
+    needs: [propose]
+    if: always() && github.repository == 'Lanrith/lanrith' && github.ref == 'refs/heads/main' && (contains(needs.*.result, 'success') || contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
+    permissions:
+      contents: read
+      actions: read
+      issues: write
+    uses: ./.github/workflows/watchdog.yml
+    with:
+      completed-workflow: update-inputs.yml
+      completed-result: ${{ contains(needs.*.result, 'failure') && 'failure' || contains(needs.*.result, 'cancelled') && 'cancelled' || contains(needs.*.result, 'success') && 'success' || 'skipped' }}

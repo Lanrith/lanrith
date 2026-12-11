@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-from lanrith.build.packages import go_download, go_pins, npm_advisories
+from lanrith.build.packages import go_download, go_pins, go_security, npm_advisories
 from lanrith.contracts.release.release import canonical, file_record, require
 
 if TYPE_CHECKING:
@@ -166,7 +166,10 @@ def notices(source: Path, destination: Path, definition: Path) -> list[dict]:
 def scan(binary: str | Path, output: Path) -> str:
     """Scan the compiled binary and return the digest of its saved diagnostics."""
     with output.open('x') as stream:
-        run('/scanner', '-mode=binary', str(binary), stdout=stream)
+        run('/scanner', '-json', '-mode=binary', str(binary), stdout=stream)
+    assessment = go_security.assess(output.read_bytes())
+    output.with_suffix('.json').write_bytes(canonical(assessment))
+    require(not assessment['blocking_findings'], 'Compiled Go binary has fixable vulnerabilities.')
     return file_record(output)['sha256']
 
 
@@ -255,7 +258,7 @@ def _patch_modules(source: Path, beyla: Path, definition: Path, selected: dict, 
     # Keep the embedded payload, collector and root-module tests on the same
     # checksum-verified fixes before vendoring or compiling any of them.
     for graph in (beyla, source / 'collector', source):
-        go_pins.apply(graph, selected['security_modules'], run, beyla=graph == beyla)
+        go_pins.apply(graph, selected['security_modules'], run)
     run('go', 'mod', 'download', 'all', cwd=beyla)
     run('go', 'mod', 'verify', cwd=beyla)
     run('go', 'mod', 'vendor', cwd=beyla)
@@ -267,11 +270,11 @@ def build_ui(source: Path, evidence: Path) -> list:
     ui = source / 'internal/web/ui'
     run('npm', 'ci', '--no-audit', '--no-fund', cwd=ui)
     modules = npm_advisories.lock_modules(json.loads((ui / 'package-lock.json').read_text()))
-    report = npm_advisories.report(modules, diagnostic=evidence / 'npm-audit.json')
+    report = npm_advisories.admission_report(modules, diagnostic=evidence / 'npm-audit.json')
     if report['findings']:
         sys.stdout.write(json.dumps(report['findings'], sort_keys=True) + '\n')
         sys.stdout.flush()
-    require(not report['findings'], 'Alloy UI has unresolved security findings.')
+    require(not report['blocking_findings'], 'Alloy UI has unresolved fixable security findings.')
     npm_modules = javascript_inventory(ui, evidence / 'npm-notices.txt')
     run('npm', 'run', 'build', cwd=ui)
     return npm_modules
@@ -476,6 +479,10 @@ def main() -> None:
                 'components_sha256': file_record(source / component_file)['sha256'],
                 'binary_sha256': file_record(binary)['sha256'],
                 'scan_sha256': alloy_scan,
+                'security_assessments': {
+                    name: json.loads((evidence / name).read_bytes())
+                    for name in ('alloy-scan.json', 'beyla-scan.json', 'npm-audit.json')
+                },
                 'modules': modules,
                 'beyla': {
                     **selected['beyla'],

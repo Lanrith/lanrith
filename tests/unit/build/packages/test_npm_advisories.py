@@ -72,6 +72,19 @@ class NpmAdvisoryParityTests(unittest.TestCase):
             )
         if url == npm.GITHUB_URL + CROSS_SPAWN:
             return canonical(self.advisory)
+        if url == npm.GITHUB_URL + MINIMATCH:
+            return canonical(
+                {
+                    **self.advisory,
+                    'ghsa_id': MINIMATCH,
+                    'vulnerabilities': [
+                        {
+                            'package': {'ecosystem': 'npm', 'name': 'minimatch'},
+                            'first_patched_version': '11.0.10',
+                        }
+                    ],
+                }
+            )
         self.assertEqual(url, 'https://api.osv.dev/v1/querybatch')
         return canonical({'results': [{} for _ in data['queries']]})
 
@@ -241,6 +254,23 @@ class NpmAdvisoryParityTests(unittest.TestCase):
             ):
                 inputs.npm_reason(CROSS_SPAWN, 'cross-spawn', installed, fixed)
 
+    def test_unfixed_advisory_does_not_hide_fixable_or_missing_coverage(self) -> None:
+        """Keep the raw finding while evaluating explicit patch availability separately."""
+        self.advisory['vulnerabilities'][0]['first_patched_version'] = None
+        value = npm.admission_report(self.modules, request=self.fetch)
+
+        self.assertEqual(value['result'], 'fail')
+        self.assertEqual(value['admission_result'], 'fail')
+        self.assertEqual(value['awaiting_upstream_fixes'][0]['id'], CROSS_SPAWN)
+        self.assertEqual(value['blocking_findings'][0]['advisories'], [MINIMATCH])
+        value = npm.admission_report(self.modules[:1], request=self.fetch)
+        self.assertEqual(value['result'], 'fail')
+        self.assertEqual(value['admission_result'], 'pass')
+        self.assertTrue(value['findings'])
+        del self.advisory['vulnerabilities'][0]['first_patched_version']
+        with self.assertRaisesRegex(ReleaseError, 'patch availability'):
+            npm.admission_report(self.modules[:1], request=self.fetch)
+
     def test_builder_and_retained_scan_enforce_the_same_real_shared_result(self) -> None:
         """Replay PR #143 through both entry points with OSV still empty."""
         modules = {}
@@ -251,7 +281,7 @@ class NpmAdvisoryParityTests(unittest.TestCase):
             spec = importlib.util.spec_from_file_location(name, ROOT / relative)
             modules[name] = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(modules[name])
-        actual_report = npm.report
+        actual_report = npm.admission_report
 
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -274,7 +304,7 @@ class NpmAdvisoryParityTests(unittest.TestCase):
                 return actual_report(items, request=self.fetch, **kwargs)
 
             with (
-                patch.object(npm, 'report', side_effect=scan),
+                patch.object(npm, 'admission_report', side_effect=scan),
                 patch.object(modules['worker'], 'run') as run,
             ):
                 with self.assertRaisesRegex(ReleaseError, 'Alloy UI'):

@@ -81,14 +81,14 @@
       "version": "v1.71.0"
     },
     "go.opentelemetry.io/collector/exporter/exporterhelper": {
-      "go_mod_sum": "h1:cnDYqTNnaKRGC5wSpKncSjCgg8rVgySvyAvvCQwPVIo=",
-      "sum": "h1:MDULG3NJ0geYpqRKPjy/kYyEGv55MzOOWoI4Mo7HW+w=",
-      "version": "v0.165.0"
+      "go_mod_sum": "h1:jVFcOho2kR1kqYOzyhRfhkDVS8mnKkx+5INet9PX2rM=",
+      "sum": "h1:aQPF3Lm+BkZzqcb+qVYTvsumreJaODrYROFYJ/lT5gQ=",
+      "version": "v0.164.0"
     },
     "go.opentelemetry.io/collector/exporter/exporterhelper/xexporterhelper": {
-      "go_mod_sum": "h1:pUAWwa6XDa9jtRSKsfI5KI+bEs6Dx7KeWGBAZ1IYrqs=",
-      "sum": "h1:c7jXef3BKe9ywKXLO+RHruj37+5G3nDGvoH2X50Y7Xs=",
-      "version": "v0.165.0"
+      "go_mod_sum": "h1:qxMPsnQFp8+ZQU2WI0QOQAshPCrwl6JY5SJpTFwAXlU=",
+      "sum": "h1:jZ5khggUuOf1rX0QgpIPPrKwknkOBaZhiEiKXdPot0M=",
+      "version": "v0.164.0"
     },
     "go.opentelemetry.io/otel": {
       "go_mod_sum": "h1:8wS9O2qfXrYrzp6hIF/HOYJJf/wIhFPhR2xLuP+iXQU=",

@@ -66,7 +66,10 @@ class PartialProposalTests(unittest.TestCase):
             output = root / 'proposal-result.json'
             github_output = root / 'github-output'
 
-            def alloy(directory: Path, _policy: dict, reasons: list) -> dict:
+            def alloy(
+                directory: Path, _policy: dict, reasons: list, *, blocked: list | None = None
+            ) -> dict:
+                self.assertIsNotNone(blocked)
                 if change:
                     (directory / 'builders/alloy/ui-dependencies.patch').write_bytes(b'fixed\n')
                     reasons.append(
@@ -110,7 +113,7 @@ class PartialProposalTests(unittest.TestCase):
                 ),
                 patch.object(proposal, '_update_project_toolchains'),
                 patch.object(proposal, '_update_builder_go_versions'),
-                patch.object(proposal, '_update_alloy_dependencies', side_effect=alloy),
+                patch.object(proposal, 'update_alloy_dependencies', side_effect=alloy),
                 patch.object(
                     proposal,
                     'debian_reasons',

@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import tomllib
 
-from lanrith.build.packages import advisories, apt_security
+from lanrith.build.packages import advisories, apt_security, go_security, remediation
 from lanrith.build.packages.sbom import go_modules
 from lanrith.build.resources import build_cache, build_resources
 from lanrith.contracts.release.release import canonical, file_record, require
@@ -81,12 +81,19 @@ def _upstream_reviews() -> dict:
         ).stdout
         records = json.loads(feed)
         require(
-            isinstance(records, list) and all(item.get('ghsa_id') in patched for item in records),
+            isinstance(records, list)
+            and all(
+                item.get('ghsa_id') in patched or remediation.source_unfixed(item)
+                for item in records
+            ),
             'An upstream native component has an unreviewed advisory.',
         )
         reports[component] = {
             'advisory_feed_sha256': hashlib.sha256(feed.encode()).hexdigest(),
             'reviewed_patches': sorted(patched),
+            'awaiting_upstream_fixes': [
+                item for item in records if remediation.source_unfixed(item)
+            ],
         }
     require(
         file_record(ROOT / 'builders/patches/GHSA-rc9p-89wj-mx7h.patch')['sha256']
@@ -117,43 +124,62 @@ def _build_exporter(work: Path, output: Path, scanner: str, component: str) -> d
     shutil.copyfile(ROOT / 'scripts/build/alloy/collect_notices.py', work / 'collect_notices.py')
     shutil.copyfile(ROOT / 'lanrith/build/packages/go_download.py', work / 'go-download.py')
     shutil.copyfile(definition / 'build.sh', work / 'build-exporter.sh')
-    run(
-        'docker',
-        'run',
-        '--rm',
-        '--cap-drop',
-        'ALL',
-        '--security-opt',
-        'no-new-privileges',
-        '--user',
-        str(os.getuid()) + ':' + str(os.getgid()),
-        *build_resources.arguments(),
-        *[
-            item
-            for key, value in build_resources.compiler_environment().items()
-            for item in ('--env', key + '=' + value)
-        ],
-        '--env',
-        'GOCACHE=/work/go-cache',
-        '--env',
-        'GOMODCACHE=/work/go-mod',
-        '--env',
-        'GOENV=off',
-        '--env',
-        'LANRITH_GO_VERSION=' + pin['go_version'],
-        '--env',
-        'LANRITH_PACKAGE_VERSION=' + pin['package_version'],
-        '-v',
-        str(work) + ':/work',
-        '-v',
-        str(scanner) + ':/scanner:ro',
-        '-w',
-        '/work/' + component,
-        pin['builder'],
-        'sh',
-        '-ec',
-        'sh /work/build-exporter.sh; /scanner ./... > /work/exporter-source.txt; '
-        f'/scanner -mode=binary /work/{binary} > /work/exporter-binary.txt',
+    diagnostics = output / 'security-diagnostics'
+    diagnostics.mkdir(exist_ok=True)
+    try:
+        run(
+            'docker',
+            'run',
+            '--rm',
+            '--cap-drop',
+            'ALL',
+            '--security-opt',
+            'no-new-privileges',
+            '--user',
+            str(os.getuid()) + ':' + str(os.getgid()),
+            *build_resources.arguments(),
+            *[
+                item
+                for key, value in build_resources.compiler_environment().items()
+                for item in ('--env', key + '=' + value)
+            ],
+            '--env',
+            'GOCACHE=/work/go-cache',
+            '--env',
+            'GOMODCACHE=/work/go-mod',
+            '--env',
+            'GOENV=off',
+            '--env',
+            'LANRITH_GO_VERSION=' + pin['go_version'],
+            '--env',
+            'LANRITH_PACKAGE_VERSION=' + pin['package_version'],
+            '-v',
+            str(work) + ':/work',
+            '-v',
+            str(scanner) + ':/scanner:ro',
+            '-w',
+            '/work/' + component,
+            pin['builder'],
+            'sh',
+            '-ec',
+            'sh /work/build-exporter.sh; /scanner -json ./... > /work/exporter-source.txt; '
+            f'/scanner -json -mode=binary /work/{binary} > /work/exporter-binary.txt',
+        )
+    finally:
+        for mode in ('source', 'binary'):
+            path = work / ('exporter-' + mode + '.txt')
+            if path.is_file():
+                shutil.copyfile(path, diagnostics / (component + '-' + mode + '.txt'))
+    assessments = {}
+    for mode in ('source', 'binary'):
+        path = work / ('exporter-' + mode + '.txt')
+        shutil.copyfile(path, diagnostics / (component + '-' + mode + '.txt'))
+        assessment = go_security.assess(path.read_bytes(), mode=mode, compiler=pin['go_version'])
+        (diagnostics / (component + '-' + mode + '.json')).write_bytes(canonical(assessment))
+        assessments[mode] = assessment
+    require(
+        all(value['admission_result'] == 'pass' for value in assessments.values()),
+        'Exporter has a fixable reachable vulnerability; retained scanner evidence identifies it.',
     )
     package = _package_exporter(work, output, pin['package_version'], component)
     binary_sha = file_record(work / binary)['sha256']
@@ -177,6 +203,7 @@ def _build_exporter(work: Path, output: Path, scanner: str, component: str) -> d
                 )
             )
         },
+        'security_assessments': assessments,
         'scans': {
             name: file_record(work / name)['sha256']
             for name in ('exporter-source.txt', 'exporter-binary.txt')
@@ -308,8 +335,24 @@ def _build_pam(work: Path, output: Path, inputs: dict) -> dict:
     }
 
 
+def component_binary_scan(binary: Path, diagnostics: Path, scanner: str) -> dict:
+    """Admit an exact packaged binary and retain scanner output even on failure."""
+    path = diagnostics / (binary.name + '.scan')
+    with (
+        path.open('wb') as stdout,
+        (diagnostics / (binary.name + '.stderr.txt')).open('wb') as stderr,
+    ):
+        run(scanner, '-json', '-mode=binary', str(binary), stdout=stdout, stderr=stderr)
+    assessment = go_security.assess(path.read_bytes())
+    (diagnostics / (binary.name + '.admission.json')).write_bytes(canonical(assessment))
+    require(not assessment['blocking_findings'], 'Component binary has fixable vulnerabilities.')
+    return assessment
+
+
 def _scan_component_packages(work: Path, output: Path, scanner: str) -> dict:
     reports = {}
+    diagnostics = output / 'security-diagnostics'
+    diagnostics.mkdir(exist_ok=True)
     for package in output.glob('*.deb'):
         name = run(
             'dpkg-deb', '--field', str(package), 'Package', capture_output=True, text=True
@@ -332,12 +375,15 @@ def _scan_component_packages(work: Path, output: Path, scanner: str) -> dict:
                 )
         binaries = [path for path in files if not path.is_symlink() and path.is_file()]
         require(binaries, 'Component package contains no executable.')
-        scanned = {}
+        scanned, assessments = {}, {}
         for binary in binaries:
-            with (work / (binary.name + '.scan')).open('w') as stream:
-                run(scanner, '-mode=binary', str(binary), stdout=stream)
-            scanned[binary.name] = file_record(work / (binary.name + '.scan'))['sha256']
-        reports[name] = {'package_sha256': file_record(package)['sha256'], 'scans': scanned}
+            assessments[binary.name] = component_binary_scan(binary, diagnostics, scanner)
+            scanned[binary.name] = file_record(diagnostics / (binary.name + '.scan'))['sha256']
+        reports[name] = {
+            'package_sha256': file_record(package)['sha256'],
+            'scans': scanned,
+            'security_assessments': assessments,
+        }
         reports[name]['binary_sha256'] = {
             binary.name: file_record(binary)['sha256'] for binary in binaries
         }
@@ -376,14 +422,14 @@ def main() -> None:
     )
     with tempfile.TemporaryDirectory(prefix='lanrith-custom.', dir=args.output.parent) as temporary:
         work = Path(temporary)
+        # Check available component fixes before spending time rebuilding other packages.
+        reports.update(_scan_component_packages(work, args.output, scanner))
         for component in ('node-exporter', 'chrony-exporter'):
             component_work = work / (component + '-build')
             component_work.mkdir()
             reports[component] = _build_exporter(component_work, args.output, scanner, component)
         reports['alloy'] = _build_alloy(work, args.output)
         reports['pam-rssh'] = _build_pam(work, args.output, inputs)
-        # Recheck the exact component binaries independently of their original release age.
-        reports.update(_scan_component_packages(work, args.output, scanner))
     args.evidence.write_bytes(
         canonical(
             {

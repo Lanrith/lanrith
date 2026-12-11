@@ -43,7 +43,16 @@ jobs:
             tests.unit.automation.test_review_pending \
             tests.unit.automation.test_human_review_notifications \
             tests.unit.automation.test_controller_recovery \
-            tests.unit.automation.test_release_downloads
+            tests.unit.automation.test_release_downloads \
+            tests.unit.automation.test_capacity_retry \
+            tests.unit.automation.test_maintenance_watchdog \
+            tests.unit.automation.test_upstream_readiness \
+            tests.unit.automation.test_later_completion \
+            tests.unit.automation.test_heartbeat \
+            tests.unit.build.packages.test_unfixed_advisories \
+            tests.unit.build.packages.test_component_go_scan \
+            tests.unit.build.packages.test_npm_advisories \
+            tests.unit.build.packages.test_component_security_admission
       - name: Record canary scope
         if: always()
         run: |
@@ -51,3 +60,15 @@ jobs:
             'This canary uses recorded advisories and a real offline npm resolution.' \
             'GitHub approval, publication and outage cases use isolated test responses.' \
             'It grants no repository approval and publishes no production artifacts.' >> "$GITHUB_STEP_SUMMARY"
+
+  health:
+    needs: [exercise]
+    if: always() && github.repository == 'Lanrith/lanrith' && github.ref == 'refs/heads/main' && (contains(needs.*.result, 'success') || contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
+    permissions:
+      contents: read
+      actions: read
+      issues: write
+    uses: ./.github/workflows/watchdog.yml
+    with:
+      completed-workflow: automation-canary.yml
+      completed-result: ${{ contains(needs.*.result, 'failure') && 'failure' || contains(needs.*.result, 'cancelled') && 'cancelled' || contains(needs.*.result, 'success') && 'success' || 'skipped' }}
