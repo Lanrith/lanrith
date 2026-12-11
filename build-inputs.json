@@ -37,6 +37,7 @@
     "builders/alloy/patches/github.com_burningalchemist_sql_exporter.patch": "b97a4ee85a12055205cd232b2b6b4ec8b83079a4d2a891a96a20d3cbfe235cec",
     "builders/alloy/patches/github.com_grafana_snowflake-prometheus-exporter.patch": "94fd8d639043bbbcae3880190c02d39542c92074cae0afab735455bde17eb8ba",
     "builders/alloy/patches/github.com_influxdata_telegraf.patch": "f2c83e89048e58e95cf8570f6e6696380c76f477cfa6d4fd1888b8e788bea95b",
+    "builders/alloy/queue-partition-defaults.patch": "078f2aa24f93b6ed7420777203c00b004e5afd449429b16bc640edcd1312fdfb",
     "builders/alloy/source.json": "76cad98c7bbe58f74a98d7cccfd9a3ad4c43abaf1a54316e43e3f6894a0c3e16",
     "builders/alloy/ui-dependencies.patch": "bcfe291f9a820d2b1291b57eb22666f52f601950983e8ae7b9a85d968549a855",
     "builders/apt-security.json": "328cd550f3270b439a83b19cd93b3adf9353a5edd8b9c6b4a2fd6318cd9dfb01",

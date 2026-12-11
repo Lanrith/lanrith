@@ -117,5 +117,9 @@ class SnapshotSelectionTests(unittest.TestCase):
                     all(tuple(map(int, value.split('.'))) >= minimum for value in selected),
                     dependency,
                 )
-        for name, expected in selection['custom_package_inputs'].items():
-            self.assertEqual(hashlib.sha256((root / name).read_bytes()).hexdigest(), expected, name)
+        recipes = {
+            path.relative_to(root).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+            for path in (root / 'builders').rglob('*')
+            if path.is_file() and '__pycache__' not in path.parts
+        }
+        self.assertEqual(selection['custom_package_inputs'], recipes)
