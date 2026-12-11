@@ -245,6 +245,7 @@ def _checkout_commits(source: Path, beyla: Path, selected: dict) -> None:
 def _patch_modules(source: Path, beyla: Path, definition: Path, selected: dict, work: Path) -> Path:
     patch(source, definition / 'dependencies.patch')
     patch(source, definition / 'ui-dependencies.patch')
+    patch(source, definition / 'queue-partition-defaults.patch')
     replacements = source / 'lanrith-patches'
     replacements.mkdir()
     for module in selected['modules']:
@@ -396,6 +397,12 @@ def main() -> None:
         '-race',
         './internal/component/loki/write',
         './internal/component/otelcol',
+        './internal/component/otelcol/exporter/faro',
+        './internal/component/otelcol/exporter/loadbalancing',
+        './internal/component/otelcol/exporter/otlp',
+        './internal/component/otelcol/exporter/otlphttp',
+        './internal/component/otelcol/exporter/splunkhec',
+        './internal/component/otelcol/receiver/otlp',
         './internal/component/prometheus/exporter/snowflake',
         './internal/web/ui',
         cwd=source,
@@ -479,8 +486,8 @@ def main() -> None:
                 'npm_assessment_sha256': file_record(evidence / 'npm-audit.json')['sha256'],
                 'npm_modules': npm_modules,
                 'native_tests': (
-                    'config, Loki write, OpenTelemetry config, Snowflake exporter, '
-                    'SQL configuration, UI module'
+                    'config, Loki write, OpenTelemetry config, queue exporters and OTLP receiver, '
+                    'Snowflake exporter, SQL configuration, UI module'
                 ),
             }
         )

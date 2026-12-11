@@ -8,11 +8,13 @@ import os
 import re
 import tempfile
 from pathlib import Path
+from typing import NamedTuple
 
 from automation.common import (
     canonical,
     digest,
     document,
+    fetch_json,
     now,
     osv_queries,
     pages,
@@ -25,7 +27,16 @@ from automation.common import (
 from lanrith.build.release import archive
 
 
-def findings(raw: bytes) -> list:
+class Finding(NamedTuple):
+    """A reachable advisory and the installed module that owns its package."""
+
+    advisory: str
+    module: str
+    installed: str
+    advisory_parent: str = ''
+
+
+def findings(raw: bytes) -> list[Finding]:
     """Collect reachable vulnerabilities from the published Go binary scan."""
     require(
         0 < len(raw) <= 16 * 1024 * 1024, 'Published binary scanner output is empty or excessive.'
@@ -50,6 +61,15 @@ def findings(raw: bytes) -> list:
     )
     modules = {m['path']: m['version'] for m in inventories[0]['modules']}
     modules['stdlib'] = inventories[0]['go_version'].removeprefix('go')
+    affected_modules = {
+        entry['osv']['id']: {
+            row['package']['name']
+            for row in entry['osv']['affected']
+            if row['package']['ecosystem'] == 'Go'
+        }
+        for entry in records
+        if 'osv' in entry
+    }
     result = set()
     for message in records:
         if 'finding' not in message:
@@ -73,11 +93,81 @@ def findings(raw: bytes) -> list:
             module in modules and re.fullmatch(r'GO-[0-9]{4}-[0-9]+', value['osv']),
             'Reachable finding is not bound to the binary inventory.',
         )
-        result.add((value['osv'], module, modules[module]))
+        affected = affected_modules.get(value['osv'], set())
+        parents = [
+            name
+            for name in affected
+            if module.startswith(name + '/') and modules.get(name) == modules[module]
+        ]
+        parent = '' if module in affected else max(parents, key=len, default='')
+        result.add(Finding(value['osv'], module, modules[module], parent))
     return sorted(result)
 
 
-def covered(binary: str, observed: list[tuple[str, str, str]], root: Path, previous: dict) -> list:
+def _advisories(module: str, installed: str, selected: str) -> tuple[set[str], set[str]]:
+    old, new = osv_queries(
+        [
+            {'package': {'ecosystem': 'Go', 'name': module}, 'version': value}
+            for value in (installed, selected)
+        ]
+    )
+    return {v['id'] for v in old.get('vulns', [])}, {v['id'] for v in new.get('vulns', [])}
+
+
+def _tag_origin(module: str, release: str) -> tuple[str, str, str]:
+    escaped = ''.join('!' + c.lower() if c.isupper() else c for c in module)
+    info = fetch_json('https://proxy.golang.org/' + escaped + '/@v/' + release + '.info')
+    origin = info.get('Origin') or {}
+    directory = origin.get('Subdir', '')
+    require(
+        info.get('Version') == release
+        and origin.get('VCS') == 'git'
+        and re.fullmatch(r'https://github\.com/[\w.-]+/[\w.-]+', origin.get('URL', ''))
+        and origin.get('Ref') == 'refs/tags/' + (directory + '/' if directory else '') + release,
+        'Go proxy did not identify the exact module release tag for ' + module,
+    )
+    return origin['URL'], directory, sha(origin.get('Hash', ''))
+
+
+def _paired_releases(parent: str, nested: str, installed: str, selected: str) -> bool:
+    """Verify that parent and nested tags point to the same old and new upstream revisions."""
+    revisions = []
+    for release in (installed, selected):
+        repo, directory, commit = _tag_origin(parent, release)
+        child_directory = (directory + nested.removeprefix(parent)).lstrip('/')
+        if _tag_origin(nested, release) != (repo, child_directory, commit):
+            return False
+        revisions.append((repo, directory, commit))
+
+    old, new = revisions
+    return old[:2] == new[:2] and old[2] != new[2]
+
+
+def _fixed(finding: Finding, proposed: dict) -> bool:
+    selected = proposed.get(finding.module)
+    if not selected or version(selected) <= version(finding.installed):
+        return False
+
+    old, new = _advisories(finding.module, finding.installed, selected)
+    if finding.advisory in new:
+        return False
+    if finding.advisory in old:
+        return True
+
+    # A Go advisory may name a parent while the binary's package belongs to
+    # a separately tagged nested module. Verify both installed and proposed tags.
+    parent = finding.advisory_parent
+    if not finding.module.startswith(parent + '/') or proposed.get(parent) != selected:
+        return False
+    old, new = _advisories(parent, finding.installed, selected)
+    return (
+        finding.advisory in old
+        and finding.advisory not in new
+        and _paired_releases(parent, finding.module, finding.installed, selected)
+    )
+
+
+def covered(binary: str, observed: list[Finding], root: Path, previous: dict) -> list:
     """Identify published findings lacking a corresponding source remediation."""
     alloy = document((root / 'builders/alloy/source.json').read_bytes())
     selection = document((root / 'build-inputs.json').read_bytes())
@@ -96,27 +186,17 @@ def covered(binary: str, observed: list[tuple[str, str, str]], root: Path, previ
             # image qualification rescans the exact replacement binaries.
             return []
     blockers = []
-    for identity, module, installed in observed:
-        selected = proposed.get(module)
-        if selected and version(selected) > version(installed):
-            old, new = osv_queries(
-                [
-                    {'package': {'ecosystem': 'Go', 'name': module}, 'version': value}
-                    for value in (installed, selected)
-                ]
-            )
-            if identity in {v['id'] for v in old.get('vulns', [])} and identity not in {
-                v['id'] for v in new.get('vulns', [])
-            }:
-                continue
+    for finding in observed:
+        if _fixed(finding, proposed):
+            continue
         blockers.append(
             binary
             + ': '
-            + identity
+            + finding.advisory
             + ' in '
-            + module
+            + finding.module
             + ' '
-            + installed
+            + finding.installed
             + '; no verified fix is covered by the proposed inputs'
         )
     return blockers

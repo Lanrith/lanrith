@@ -1,0 +1,77 @@
+Carry the queue partition limits from exporterhelper v0.165.0 into custom batches.
+Check the fixed defaults for both default and explicitly configured exporter queues.
+
+--- a/internal/component/otelcol/config_queue.go
++++ b/internal/component/otelcol/config_queue.go
+@@ -211,5 +211,6 @@
+ 		MinSize:      args.MinSize,
+ 		MaxSize:      args.MaxSize,
+ 		Sizer:        *sizer,
++		Partition:    otelexporterhelper.NewDefaultPartitionConfig(),
+ 	}), nil
+ }
+--- a/internal/component/otelcol/exporter/faro/defaults_test.go
++++ b/internal/component/otelcol/exporter/faro/defaults_test.go
+@@ -41,6 +41,10 @@
+ 				FlushTimeout: 200 * time.Millisecond,
+ 				Sizer:        exporterhelper.RequestSizerTypeItems,
+ 				MinSize:      8192,
++				Partition: exporterhelper.PartitionConfig{
++					CacheSize:   10000,
++					IdleTimeout: 90 * time.Second,
++				},
+ 			}),
+ 		}),
+ 		RetryConfig: configretry.BackOffConfig{
+--- a/internal/component/otelcol/exporter/loadbalancing/defaults_test.go
++++ b/internal/component/otelcol/exporter/loadbalancing/defaults_test.go
+@@ -39,6 +39,10 @@
+ 						FlushTimeout: 200 * time.Millisecond,
+ 						Sizer:        exporterhelper.RequestSizerTypeItems,
+ 						MinSize:      8192,
++						Partition: exporterhelper.PartitionConfig{
++							CacheSize:   10000,
++							IdleTimeout: 90 * time.Second,
++						},
+ 					}),
+ 				}),
+ 				RetryConfig: configretry.BackOffConfig{
+--- a/internal/component/otelcol/exporter/otlp/defaults_test.go
++++ b/internal/component/otelcol/exporter/otlp/defaults_test.go
+@@ -33,6 +33,10 @@
+ 				FlushTimeout: 200 * time.Millisecond,
+ 				Sizer:        exporterhelper.RequestSizerTypeItems,
+ 				MinSize:      8192,
++				Partition: exporterhelper.PartitionConfig{
++					CacheSize:   10000,
++					IdleTimeout: 90 * time.Second,
++				},
+ 			}),
+ 		}),
+ 		RetryConfig: configretry.BackOffConfig{
+--- a/internal/component/otelcol/exporter/otlphttp/defaults_test.go
++++ b/internal/component/otelcol/exporter/otlphttp/defaults_test.go
+@@ -42,6 +42,10 @@
+ 				FlushTimeout: 200 * time.Millisecond,
+ 				Sizer:        exporterhelper.RequestSizerTypeItems,
+ 				MinSize:      8192,
++				Partition: exporterhelper.PartitionConfig{
++					CacheSize:   10000,
++					IdleTimeout: 90 * time.Second,
++				},
+ 			}),
+ 		}),
+ 		RetryConfig: configretry.BackOffConfig{
+--- a/internal/component/otelcol/exporter/splunkhec/splunkhec_test.go
++++ b/internal/component/otelcol/exporter/splunkhec/splunkhec_test.go
+@@ -65,6 +65,10 @@
+ 				Sizer:        exporterhelper.RequestSizerTypeItems,
+ 				MinSize:      500,
+ 				MaxSize:      1000,
++				Partition: exporterhelper.PartitionConfig{
++					CacheSize:   10000,
++					IdleTimeout: 90 * time.Second,
++				},
+ 			}),
+ 		}),
+ 		BackOffConfig: configretry.BackOffConfig{
