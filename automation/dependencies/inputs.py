@@ -884,7 +884,9 @@ class _DependencyReview:
         )
         selection = document(self.after.read('build-inputs.json'))
         expected = {
-            'alloy': document(self.after.read('builders/alloy/source.json'))['package_version']
+            'alloy': document(self.after.read('builders/published-packages.json'))['alloy'][
+                'package_version'
+            ]
         }
         unbound_version = lock_values(self.after.read('builders/unbound-source.lock'))[
             'UNBOUND_VERSION'

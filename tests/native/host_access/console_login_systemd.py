@@ -122,7 +122,7 @@ def stage(work: Path, password: bytes) -> dict:
         'usr/lib/openssh/sshd-auth',
         'usr/lib/x86_64-linux-gnu/libwrap.so.0',
         'usr/lib/x86_64-linux-gnu/libwtmpdb.so.0',
-        'usr/lib/x86_64-linux-gnu/security/pam_rssh.so',
+        'usr/lib/x86_64-linux-gnu/security/libpam_rssh.so',
         'usr/lib/systemd/system/getty@.service',
         'usr/lib/systemd/system/serial-getty@.service',
     ):

@@ -246,7 +246,12 @@ class RunnerDiskHandoffTests(unittest.TestCase):
         """Prepare runner disk space before downloading compiler and native artifacts."""
         for name in ('build-base.yml', 'package-check.yml'):
             workflow = yaml.safe_load((ROOT / '.github/workflows' / name).read_text())
-            for job in ('packages', 'build'):
+            jobs = (
+                ('packages', 'build')
+                if name == 'build-base.yml'
+                else ('packages', 'image', 'profiles')
+            )
+            for job in jobs:
                 with self.subTest(workflow=name, job=job):
                     steps = workflow['jobs'][job]['steps']
                     prepared = next(i for i, s in enumerate(steps) if s.get('id') == 'runner-disk')

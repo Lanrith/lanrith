@@ -4,7 +4,6 @@ import datetime as dt
 import hashlib
 import importlib.util
 import json
-import re
 import unittest
 from pathlib import Path
 
@@ -62,7 +61,13 @@ class SnapshotSelectionTests(unittest.TestCase):
         self.assertGreaterEqual(
             tuple(map(int, exporter['go_version'].removeprefix('go').split('.'))), (1, 26, 10)
         )
-        self.assertEqual(policy['required_exact_packages']['alloy'], alloy['package_version'])
+        published = json.loads((root / 'builders/published-packages.json').read_bytes())
+        self.assertEqual(
+            policy['required_exact_packages']['alloy'], published['alloy']['package_version']
+        )
+        self.assertNotIn('unbound', policy['local_package_sources'])
+        for name in published['vpp']:
+            self.assertEqual(policy['required_exact_packages'][name], published['vpp_version'])
         self.assertEqual(
             policy['required_exact_packages']['prometheus-node-exporter'],
             exporter['package_version'],
@@ -88,34 +93,5 @@ class SnapshotSelectionTests(unittest.TestCase):
             for name in names:
                 self.assertEqual(policy['required_exact_packages'][name], pin['tag'][1:])
                 self.assertEqual(policy['local_package_sources'][name]['version'], pin['tag'][1:])
-        ui_patch = (root / 'builders/alloy/ui-dependencies.patch').read_text()
-        for dependency, minimum in (
-            ('@vitest/mocker', (4, 1, 12)),
-            ('undici', (7, 30, 1)),
-            ('minimatch', (11, 0, 10)),
-            ('vite', (7, 3, 7)),
-            ('cross-spawn', (7, 1, 1)),
-            ('react-router', (7, 18, 5)),
-        ):
-            with self.subTest(dependency=dependency):
-                # A minimum security floor must accept later verified patches.
-                # Exact historical versions would break every future update.
-                prefix = (
-                    'https://registry.npmjs.org/'
-                    + dependency
-                    + '/-/'
-                    + dependency.rsplit('/', 1)[-1]
-                    + '-'
-                )
-                selected = re.findall(
-                    r'^\+\s+"resolved": "' + re.escape(prefix) + r'([0-9]+\.[0-9]+\.[0-9]+)\.tgz"',
-                    ui_patch,
-                    re.MULTILINE,
-                )
-                self.assertTrue(selected, dependency)
-                self.assertTrue(
-                    all(tuple(map(int, value.split('.'))) >= minimum for value in selected),
-                    dependency,
-                )
         for name, expected in selection['custom_package_inputs'].items():
             self.assertEqual(hashlib.sha256((root / name).read_bytes()).hexdigest(), expected, name)

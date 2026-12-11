@@ -28,8 +28,7 @@ jobs:
           "$RUNNER_TEMP/test-env/bin/pip" install --only-binary=:all: --require-hashes -r requirements.txt -r requirements-dev.txt
       - name: Install the pinned exporter for the native Chrony test
         run: |
-          revision=$(jq -er '.commit' builders/chrony-exporter/source.json)
-          GOBIN="$RUNNER_TEMP/ntp-tools" go install "github.com/superq/chrony_exporter@$revision"
+          python3 -m lanrith.build.packages.published chrony-exporter "$RUNNER_TEMP/ntp-tools"
           sudo install -m 0755 "$RUNNER_TEMP/ntp-tools/chrony_exporter" /usr/bin/prometheus-chrony-exporter
       - name: Python formatting, lint, package boundaries and unit tests
         run: make -k check-python PYTHON="$RUNNER_TEMP/test-env/bin/python" RUFF="$RUNNER_TEMP/test-env/bin/ruff"

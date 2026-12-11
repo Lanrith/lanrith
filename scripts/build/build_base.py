@@ -224,17 +224,19 @@ def compile_packages(args: Namespace, selection: dict, inputs: dict) -> str:
     packages = args.work / 'packages'
     packages.mkdir()
     components(selection['component_releases'], packages)
+    # Fail on component and vendor evidence before allocating the image builder.
+    run(
+        sys.executable,
+        str(PROJECT / 'scripts/build/custom_packages.py'),
+        '--output',
+        str(packages),
+        '--evidence',
+        str(args.work / 'custom-security.json'),
+    )
     metadata_transports = {}
-    for key in (
-        'DEBIAN_RELEASE_SHA256',
-        'DEBIAN_SECURITY_RELEASE_SHA256',
-        'DEBIAN_BOOKWORM_RELEASE_SHA256',
-        'DEBIAN_BOOKWORM_SECURITY_RELEASE_SHA256',
-    ):
-        prefix = 'DEBIAN_BOOKWORM' if 'BOOKWORM' in key else 'DEBIAN'
-        snapshot = inputs[prefix + ('_SECURITY_SNAPSHOT' if 'SECURITY' in key else '_SNAPSHOT')]
-        suite = 'bookworm' if 'BOOKWORM' in key else 'trixie'
-        archive = 'debian'
+    for key in ('DEBIAN_RELEASE_SHA256', 'DEBIAN_SECURITY_RELEASE_SHA256'):
+        snapshot = inputs['DEBIAN_SECURITY_SNAPSHOT' if 'SECURITY' in key else 'DEBIAN_SNAPSHOT']
+        suite, archive = 'trixie', 'debian'
         if 'SECURITY' in key:
             archive, suite = 'debian-security', suite + '-security'
         path = args.work / (key + '.Release')
@@ -266,15 +268,6 @@ def compile_packages(args: Namespace, selection: dict, inputs: dict) -> str:
         'unittest',
         '-v',
         'tests.unit.runtime.update.test_update',
-    )
-    # Non-Debian packages and native PAM are produced and scanned by the same run.
-    run(
-        sys.executable,
-        str(PROJECT / 'scripts/build/custom_packages.py'),
-        '--output',
-        str(packages),
-        '--evidence',
-        str(args.work / 'custom-security.json'),
     )
     exporter_pin = PROJECT / 'builders/node-exporter/source.json'
     version = json.loads(exporter_pin.read_text())['package_version']
@@ -313,8 +306,7 @@ def compile_packages(args: Namespace, selection: dict, inputs: dict) -> str:
         'pin.json',
         assessment['binary_sha256']['prometheus-node-exporter'],
     )
-    for component in ('vpp', 'unbound', 'tayga'):
-        extract_packages(image(component, args.work, inputs), packages)
+    extract_packages(image('tayga', args.work, inputs), packages)
     # Retain public package outputs and the exact tools before filesystem
     # assembly, so a later failure can be reproduced without recompilation.
     checkpoint = {
@@ -461,6 +453,8 @@ def _qualify_boot(args: Namespace, builder: str) -> None:
         '--work',
         '/work/policy-image-qualification',
     )
+    if args.phase == 'prepare':
+        return
     run(
         'docker',
         'run',
@@ -616,12 +610,6 @@ def _assemble_base(
 
     (platform / 'state-formats.json').write_bytes(canonical(state_formats.FORMATS))
     shutil.copytree(packages, build / 'mkosi.packages')
-    pam = build / 'mkosi.extra/usr/lib/x86_64-linux-gnu/security/pam_rssh.so'
-    pam.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(packages / 'pam_rssh.so', pam)
-    notices = build / 'mkosi.extra/usr/share/doc/pam-rssh/THIRD-PARTY-NOTICES'
-    notices.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(packages / 'pam-rssh.notices.txt', notices)
     package_list = json.loads((PROJECT / 'mkosi/packages.json').read_text())['packages']
 
     (build / 'mkosi.conf').write_text(
@@ -737,7 +725,7 @@ def main() -> None:
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--cache-input', type=Path)
     parser.add_argument('--cache-output', type=Path)
-    parser.add_argument('--phase', choices=('all', 'packages', 'image'), default='all')
+    parser.add_argument('--phase', choices=('all', 'packages', 'image', 'prepare'), default='all')
     parser.add_argument('--package-stage', type=Path)
     parser.add_argument('--pr-advisory-snapshot', action='store_true')
     args = parser.parse_args()
@@ -756,7 +744,7 @@ def main() -> None:
     require(re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', version), 'Invalid platform release version.')
     stage = package_stage.StageWorkspace(PROJECT, args.work, args.output)
 
-    if args.phase == 'image':
+    if args.phase in ('image', 'prepare'):
         builder = _restore_builder(args, stage, version)
     else:
         require(
@@ -787,6 +775,11 @@ def main() -> None:
     _qualify_logs_and_directory(args, packages, builder)
     _qualify_services(args, builder)
     _qualify_boot(args, builder)
+    if args.phase == 'prepare':
+        if os.environ.get('GITHUB_OUTPUT'):
+            with Path(os.environ['GITHUB_OUTPUT']).open('a') as output:
+                output.write(f'builder={builder}\n')
+        return
     run(
         sys.executable,
         str(PROJECT / 'scripts/qualify/qualify_base.py'),

@@ -101,8 +101,9 @@ class _PackageGraph:
     def alloy(self, parent: str, report: dict) -> None:
         for module in report['modules']:
             self.depends(parent, 'Go', module['module'], module['version'])
-        self.depends(parent, 'Go', 'stdlib', report['toolchains']['go'])
-        self.depends(parent, 'Build tool', 'Node.js', report['toolchains']['node'])
+        if 'toolchains' in report:
+            self.depends(parent, 'Go', 'stdlib', report['toolchains']['go'])
+            self.depends(parent, 'Build tool', 'Node.js', report['toolchains']['node'])
         beyla = self.depends(
             parent, 'Git', 'https://github.com/grafana/beyla', report['beyla']['commit']
         )
@@ -121,7 +122,9 @@ class _PackageGraph:
                 module['name'],
                 module['version'],
                 license_name=module.get('license'),
-                description='UI build dependency' if module['development'] else 'UI dependency',
+                description='UI build dependency'
+                if module.get('development', False)
+                else 'UI dependency',
             )
         for query in report['java_agent']['queries']:
             self.depends(beyla, 'Maven', query['package']['name'], query['version'])

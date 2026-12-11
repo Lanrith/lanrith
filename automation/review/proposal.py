@@ -639,21 +639,14 @@ def _update_project_toolchains(root: Path, policy: dict, reasons: list) -> None:
 
 
 def _update_builder_go_versions(root: Path, policy: dict, reasons: list) -> None:
-    for name in (
-        'builders/alloy/source.json',
-        'builders/node-exporter/source.json',
-        'builders/chrony-exporter/source.json',
-    ):
-        path = root / name
-        pin = document(path.read_bytes())
-        current = pin['go_version'].removeprefix('go')
-        selected, found = inputs.go_security_update(current, policy['go_branches'])
-        reasons.extend(found)
-        if selected != current:
-            pin['go_version'] = ('go' if 'builder' in pin else '') + selected
-            pin['builder' if 'builder' in pin else 'go_image'] = inputs.image(
-                'golang', selected + '-bookworm'
-            )
+    # The mkosi builder still uses this Go image to compile the age adapter.
+    path = root / 'builders/alloy/source.json'
+    pin = document(path.read_bytes())
+    selected, found = inputs.go_security_update(pin['go_version'], policy['go_branches'])
+    reasons.extend(found)
+    if selected != pin['go_version']:
+        pin['go_version'] = selected
+        pin['go_image'] = inputs.image('golang', selected + '-bookworm')
         path.write_bytes(canonical(pin))
 
 
@@ -751,7 +744,8 @@ def _write_package_policy(root: Path, pin: dict, selection: dict) -> None:
             versions[name] = selected['tag'][1:]
     for name, value in versions.items():
         security['required_exact_packages'][name] = value
-        security['local_package_sources'][name]['version'] = value
+        if name in security['local_package_sources']:
+            security['local_package_sources'][name]['version'] = value
     security_path.write_bytes(canonical(security))
 
 
@@ -782,7 +776,7 @@ def propose(
     _update_project_toolchains(root, policy, reasons)
     if repo == 'Lanrith/lanrith':
         _update_builder_go_versions(root, policy, reasons)
-        pin = _update_alloy_dependencies(root, policy, reasons)
+        pin = document((root / 'builders/published-packages.json').read_bytes())['alloy']
         _update_debian_snapshot(root, tools, reasons, blocked)
         selection = _update_component_releases(root, reasons)
         _write_package_policy(root, pin, selection)

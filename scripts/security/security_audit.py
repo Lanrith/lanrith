@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 sys.path.insert(0, str(ROOT := Path(__file__).resolve().parents[2]))
-from lanrith.build.packages import advisories, embedded, npm_advisories
+from lanrith.build.packages import advisories, embedded, npm_advisories, published
 from lanrith.build.release import archive as handoff
 from lanrith.contracts.release.release import ReleaseError, canonical, file_record, require
 
@@ -348,7 +348,7 @@ def _scan_go_binaries(
     return binaries
 
 
-def _native_advisories(failures: list[str]) -> None:
+def _native_advisories(components: dict, failures: list[str]) -> None:
     for repository, patched in (
         ('FDio/vpp', {'GHSA-rc9p-89wj-mx7h'}),
         ('apalrd/tayga', set()),
@@ -362,7 +362,9 @@ def _native_advisories(failures: list[str]) -> None:
                 text=True,
             ).stdout
         )
-        if not all(record.get('ghsa_id') in patched for record in feed):
+        if repository == 'FDio/vpp' and 'upstream_version' in components['vpp']:
+            advisories.check_vpp(feed, components['vpp']['upstream_version'])
+        elif not all(record.get('ghsa_id') in patched for record in feed):
             failures.append('native-upstream-advisory')
 
 
@@ -392,7 +394,7 @@ def _dependency_advisories(
     )
 
 
-def _alloy_advisories(old: dict, failures: list[str]) -> None:
+def _alloy_advisories(old: dict, failures: list[str], destination: Path) -> None:
     alloy = old['custom']['components']['alloy']
     for repository in (
         'grafana/alloy',
@@ -414,6 +416,13 @@ def _alloy_advisories(old: dict, failures: list[str]) -> None:
             isinstance(feed, list),
             'Retained embedded-source advisory coverage is malformed.',
         )
+        if alloy.get('distribution') == 'upstream-release':
+            (destination / (repository.replace('/', '-') + '-advisories.json')).write_bytes(
+                canonical(feed)
+            )
+            if repository == 'grafana/alloy' and feed:
+                failures.append('alloy-product-advisory')
+            continue
         covered = alloy['source_fix_ancestry'] if repository.startswith('open-telemetry/') else {}
         try:
             advisories.source_coverage(feed, covered)
@@ -445,7 +454,7 @@ def main() -> None:
             destination.mkdir()
             data, failures, scanner_errors = _scan_debian_packages(work, destination, item)
             binaries = _scan_go_binaries(work, destination, old, failures, scanner_errors)
-            _native_advisories(failures)
+            _native_advisories(old['custom']['components'], failures)
             require(
                 embedded.verify(
                     binaries / 'alloy',
@@ -456,7 +465,31 @@ def main() -> None:
                 'Retained Beyla scan subject differs from the deployed embedded payload.',
             )
             _dependency_advisories(old, destination, failures, scanner_errors)
-            _alloy_advisories(old, failures)
+            _alloy_advisories(old, failures, destination)
+            waiting = []
+            for component, subjects in {
+                'alloy': (
+                    'go-binary-alloy',
+                    'go-binary-alloy-beyla',
+                    'alloy-embedded-java',
+                    'alloy-ui-dependencies',
+                ),
+                'node-exporter': ('go-binary-prometheus-node-exporter',),
+                'chrony-exporter': ('go-binary-prometheus-chrony-exporter',),
+                'pam-rssh': ('pam-dependencies',),
+            }.items():
+                evidence = old['custom']['components'].get(component, {})
+                observed = [
+                    name for name in subjects if name in failures and name not in scanner_errors
+                ]
+                if (
+                    evidence.get('distribution') == 'upstream-release'
+                    and observed
+                    and published.current_release(component, evidence['vendor_tag'], _run)
+                    == 'awaiting-upstream'
+                ):
+                    waiting.extend(observed)
+            failures = [name for name in failures if name not in waiting]
             diagnostics, diagnostic_archive = archive_diagnostics(destination)
             report = {
                 'schema': 1,
@@ -467,6 +500,7 @@ def main() -> None:
                 'assessed_at': dt.datetime.now(dt.UTC).isoformat(),
                 'debian_feed_sha256': hashlib.sha256(data).hexdigest(),
                 'failures': sorted(set(failures)),
+                'awaiting_upstream': sorted(waiting),
                 'scanner_errors': sorted(set(scanner_errors)),
                 'supported': True,
                 'diagnostics': diagnostics,

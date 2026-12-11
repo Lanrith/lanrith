@@ -4,28 +4,28 @@
   "component_releases": {
     "discovery-bridge": {
       "files": {
-        "discovery-bridge_0.1.15_amd64.deb": "ba23b1a136a264eb3cb561467825e73758be04c0725e586ea4858a5d7cd6967e",
-        "release.json": "3c82be7b6702f398bf918ee4e40fb17ac98172f928914d2cea8efbf02004cec5",
-        "update-record.json": "30353f90d6aa9dd52dbcdcd01df69fab6dc46fc5c1c68163709880e3c1b6d341"
+        "discovery-bridge_0.1.17_amd64.deb": "f8c6a72df4877e20f27a8c8ab57e5c28a22b7b02c65e59aa500630a48a56baea",
+        "release.json": "0748c909cdbc4176326e48308abc0577440db83ee2775665afa971d3c839933e",
+        "update-record.json": "b2bdb0db5f4c5ff4a4fce8f62d8102778ae6992ab352069ae554d4d39c7dfd30"
       },
       "repository": "Lanrith/discovery-bridge",
-      "source_commit": "6fe3d845edb46b87d37615825407de6e6520fb4d",
-      "tag": "v0.1.15",
-      "workflow_commit": "6fe3d845edb46b87d37615825407de6e6520fb4d"
+      "source_commit": "015a5cdaf2513c0006bf72e3f81862c9d0510af3",
+      "tag": "v0.1.17",
+      "workflow_commit": "015a5cdaf2513c0006bf72e3f81862c9d0510af3"
     },
     "router-policy-agent": {
       "files": {
-        "component-release.json": "a341dff8bb99eddce661a0870f562281f20066ee9f6c970ea2dc08dc6baddc87",
-        "router-policy-collector_0.1.20_amd64.deb": "38560ffea609b593059e02ff5ee94bf2e17070a384e070a5790fa6a3ed810cf0",
-        "router-policy-helper_0.1.20_amd64.deb": "dfbc2eaec0234eda3d7dfff43ac3554e6ade1af2d68dabca745baa4513f4076c",
-        "router-policy-reader_0.1.20_amd64.deb": "31bfaf4ac4f7923a928f32461121f299d729452cf36aaaab2b71cbc4d161407b",
-        "security.txt": "c977799b8d5c2caaa0afeb0c695ba5ad12636fab65a09b83c06c3a7bc72c9a23",
-        "update-record.json": "3d3f9256686a7920a9e91873df2cf8e295b57bb4438a98997c8f5ee0c04613c9"
+        "component-release.json": "c125077b5d6148157973b415a3deddddd42b02803d79dab1f11165bc0b4e0de4",
+        "router-policy-collector_0.1.21_amd64.deb": "32459d8c91cacedb389fddbd4307897e09767f7c788b3681178a32cceb1d5b5c",
+        "router-policy-helper_0.1.21_amd64.deb": "9df85fbfdf4d0bb11b826bdeb59b1e8b4c7cbcea7b6cc704ab5596d99dbb7f42",
+        "router-policy-reader_0.1.21_amd64.deb": "75ae5de08eb8fc5d10b3377fbf8d32f4e811cc743179445697badd52881b8dfa",
+        "security.txt": "233b4fd416815e502ea6d93c0c96d7b753cb322a47ba3f6296ee871725dfbd3b",
+        "update-record.json": "cfee72615b466140b909a2e6c45536bb4af28b72becab77717f7457e9e17eef6"
       },
       "repository": "Lanrith/router-policy-agent",
-      "source_commit": "45ecdafa3ae38e085d47fd28e70648bb0aa002ce",
-      "tag": "v0.1.20",
-      "workflow_commit": "45ecdafa3ae38e085d47fd28e70648bb0aa002ce"
+      "source_commit": "1800281009ad6a1ea9e7da3e7faedebb17b658a9",
+      "tag": "v0.1.21",
+      "workflow_commit": "1800281009ad6a1ea9e7da3e7faedebb17b658a9"
     }
   },
   "custom_package_inputs": {
@@ -41,7 +41,7 @@
     "builders/apt-security.json": "328cd550f3270b439a83b19cd93b3adf9353a5edd8b9c6b4a2fd6318cd9dfb01",
     "builders/build-inputs.lock": "55c852b32189eb8a1af5594f80f2fc15c807374265d8abdc7980ae367e4d83c8",
     "builders/chrony-exporter/build.sh": "3bdaca49102efd53f2e659932efd18d8744ac8411cc29facec89daa4bf408578",
-    "builders/chrony-exporter/source.json": "16cccca85290772d0120fb56f20f0943d07ad29ac94ef950f63481cce7c39cc1",
+    "builders/chrony-exporter/source.json": "aedae3a142d812e01e20cc293efdb428792212972f09a90b89ed613b54019141",
     "builders/configure-apt-snapshots.sh": "651d153c8fd55ef69021499c714082ccd974b001672758a8b8b715ff9d72efce",
     "builders/install-apt-security.sh": "5cb8a3f3bfde639d1fc0f6dd2713b77508c1cd634164d590ff2d5b8993c76b4e",
     "builders/mkosi/Containerfile": "8d4a4c5f92e09538b3b2c6c031e17a743bf8917372419277377d5f3f0e1a392b",
@@ -51,10 +51,11 @@
     "builders/mkosi/ids-package.json": "d748b768d1cbf2e6469bbdb0b0cacb7bcccb0611f9057cceb0c16fce120d36a1",
     "builders/node-exporter/build.sh": "9adca957d07cf69ec1872ce2a6beac4b568a9dd6fbd7570939833c02777a9aa3",
     "builders/node-exporter/dependencies.patch": "e2249bb34318882ce42957e319f6d69a941b67c4bd3852e549af724bb0d89806",
-    "builders/node-exporter/source.json": "8b363ac0d937a24b659df87e357cff6512bce64dd52e051c0f416c3d92427760",
+    "builders/node-exporter/source.json": "7d4e03a08a028dce6084607e6bd0829a4ae4e8e6aa5dac17deed2f3271727c1f",
     "builders/pam/.dockerignore": "56d3db8b7afae73a5d894f26e5da340e9881db0a21edd73ae6815eb19a014f63",
     "builders/pam/Containerfile": "cfcd6345d146cac0c20c9b61484aa5610e1f4abc493a5e5db63553576dcc000b",
     "builders/patches/GHSA-rc9p-89wj-mx7h.patch": "331f3464663b277a29bdd924d9385672355d68e313d799889aa89ce0803414bb",
+    "builders/published-packages.json": "fa39cd5ba6b1b894d4dfb4706662ffbbf123f934153df26c192892584ad5f9cf",
     "builders/snapshot-transports.json": "1224843210d30cd8f6e2a6c824ae7927369cde116c2463ec12cbf39c16edfd33",
     "builders/snapshots/bookworm-security.InRelease": "0f619d2c907f5015e1c9f4d270545bff780ab9af40c6d0f020b1562ea3bcdd08",
     "builders/snapshots/bookworm.InRelease": "77737fa4b34f2693e982cc9ee35736816c35a7778fc2d326cc1bbf5b301fe1aa",

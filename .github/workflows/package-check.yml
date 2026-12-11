@@ -87,11 +87,12 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 1
-  build:
+  image:
     needs: packages
-    name: Unsigned filesystem and native qualification
+    name: Assemble filesystem and qualify services
     outputs:
-      security-current: ${{ steps.qualification.outputs.security-current }}
+      artifact-id: ${{ steps.image.outputs.artifact-id }}
+      builder: ${{ steps.qualification.outputs.builder }}
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     steps:
@@ -121,8 +122,97 @@ jobs:
         run: |
           args=()
           if [[ "$GITHUB_EVENT_NAME" == 'pull_request' ]]; then args+=(--pr-advisory-snapshot); fi
-          python3 scripts/build/build_base.py --phase image --work "$RUNNER_TEMP/lanrith-work" --output "$RUNNER_TEMP/lanrith-output" \
+          python3 scripts/build/build_base.py --phase prepare --work "$RUNNER_TEMP/lanrith-work" --output "$RUNNER_TEMP/lanrith-output" \
             --package-stage "$RUNNER_TEMP/lanrith-package-stage/package-stage.tar.gz" "${args[@]}"
+      - id: image
+        name: Share the exact image and toolchain with the boot jobs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vm-inputs-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/lanrith-output/builder.tar
+            ${{ runner.temp }}/lanrith-output/lanrith-base.tar.gz
+            ${{ runner.temp }}/lanrith-output/lanrith-initrd-base.tar.gz
+            ${{ runner.temp }}/lanrith-output/*.json
+            ${{ runner.temp }}/lanrith-output/*.txt
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
+  profiles:
+    needs: image
+    name: Boot ${{ matrix.profile }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [tpm2, manual, rootless, consoles]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: runner-disk
+        run: python3 scripts/maintenance/prepare_runner.py
+      - name: Retain profile runner disk diagnostics
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: runner-disk-${{ matrix.profile }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/runner-disk.json
+          if-no-files-found: ignore
+          retention-days: 1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.image.outputs.artifact-id }}
+          path: ${{ runner.temp }}/vm-inputs
+          merge-multiple: true
+      - name: Boot and qualify the selected profile
+        env:
+          PROFILE: ${{ matrix.profile }}
+          BUILDER: ${{ needs.image.outputs.builder }}
+        run: |
+          docker load --input "$RUNNER_TEMP/vm-inputs/builder.tar"
+          mkdir "$RUNNER_TEMP/vm-reports"
+          docker run --rm --pull=never --network none --privileged \
+            -v "$GITHUB_WORKSPACE:/source:ro" -v "$RUNNER_TEMP/vm-inputs:/inputs:ro" \
+            -v "$RUNNER_TEMP/vm-reports:/reports" "$BUILDER" \
+            python3 /source/tests/vm/platform/vm.py --base /inputs/lanrith-base.tar.gz \
+            --initrd-base /inputs/lanrith-initrd-base.tar.gz --work /var/tmp/qualification \
+            --profile "$PROFILE" --result "/reports/vm-$PROFILE.json"
+      - name: Retain the profile report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vm-report-${{ matrix.profile }}-${{ needs.image.outputs.artifact-id }}
+          path: ${{ runner.temp }}/vm-reports/vm-${{ matrix.profile }}.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+  build:
+    needs: [image, profiles]
+    name: Unsigned filesystem and native qualification
+    runs-on: ubuntu-24.04
+    outputs:
+      security-current: ${{ steps.qualification.outputs.security-current }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.image.outputs.artifact-id }}
+          path: ${{ runner.temp }}/lanrith-output
+          merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: vm-report-*-${{ needs.image.outputs.artifact-id }}
+          path: ${{ runner.temp }}/lanrith-output
+          merge-multiple: true
+      - id: qualification
+        name: Verify all profile and service reports against the qualified filesystem
+        run: |
+          python3 scripts/qualify/qualify_base.py --combine-vm-profiles --directory "$RUNNER_TEMP/lanrith-output"
+          jq -r '"security-current=" + (.mode == "current" | tostring)' "$RUNNER_TEMP/lanrith-output/debian-feed.json" >> "$GITHUB_OUTPUT"
       - name: Retain small qualification reports, including on failure
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -62,6 +62,21 @@ def npm_queries(modules: list) -> list:
     return [queries[key] for key in sorted(queries)]
 
 
+def check_vpp(records: list, version: str) -> None:
+    """Verify FD.io's reviewed affected range against the selected release."""
+    selected = tuple(map(int, version.removesuffix('-release').split('.')))
+    require(
+        all(
+            item['ghsa_id'] == 'GHSA-rc9p-89wj-mx7h'
+            and item['vulnerabilities']
+            and all(v['vulnerable_version_range'] == '< 26.02' for v in item['vulnerabilities'])
+            and selected >= (26, 2)
+            for item in records
+        ),
+        'VPP has an applicable or unreviewed product advisory.',
+    )
+
+
 def source_coverage(feed: list, fixes: dict) -> bool:
     """Check the upstream fixes against the source advisory feed."""
     require(

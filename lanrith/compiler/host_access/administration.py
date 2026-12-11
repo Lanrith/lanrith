@@ -328,7 +328,7 @@ def render(value: dict) -> dict[str, str]:
         files['etc/security/authorized_keys'] = (
             '\n'.join(value['administration']['authorized_keys']) + '\n'
         )
-        auth = ['auth sufficient pam_rssh.so auth_key_file=/etc/security/authorized_keys']
+        auth = ['auth sufficient libpam_rssh.so auth_key_file=/etc/security/authorized_keys']
         if admin['serial']['enabled']:
             auth.append(
                 'auth sufficient pam_exec.so quiet quiet_log seteuid expose_authtok '

@@ -610,6 +610,36 @@ class QualificationTests(unittest.TestCase):
             )
             self.assertEqual(list(directory.glob('.security.json.*')), [])
 
+    def test_parallel_profiles_share_the_exact_filesystem_and_probe(self) -> None:
+        """Reject a successful profile from another build even when its name matches."""
+        with tempfile.TemporaryDirectory() as temporary:
+            directory, project, _, native = self.fixture(Path(temporary))
+            stamp = dt.datetime.now(dt.UTC).isoformat()
+            for name, identity in (
+                ('consoles', None),
+                ('manual', 'manual-encryption'),
+                ('rootless', 'rootless-administration'),
+                ('tpm2', 'tpm2-ab'),
+            ):
+                shard = {
+                    **native,
+                    'assessed_at': stamp,
+                    'profiles': [p for p in native['profiles'] if p['profile'] == identity],
+                }
+                (directory / f'vm-{name}.json').write_bytes(release.canonical(shard))
+
+            qualification.combine_vm_profiles(directory, project)
+            merged = json.loads((directory / 'native-qualification.json').read_bytes())
+            self.assertEqual(
+                {item['profile'] for item in merged['profiles']}, set(qualification.CHECKS)
+            )
+
+            path = directory / 'vm-manual.json'
+            wrong = json.loads(path.read_bytes()) | {'filesystem_sha256': '0' * 64}
+            path.write_bytes(release.canonical(wrong))
+            with self.assertRaises(release.ReleaseError):
+                qualification.combine_vm_profiles(directory, project)
+
     def test_incomplete_stale_and_wrong_subject_native_reports_are_rejected(self) -> None:
         """Incomplete stale and wrong subject native reports are rejected."""
         for alteration in (

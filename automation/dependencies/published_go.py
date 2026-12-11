@@ -225,7 +225,14 @@ def reconcile(root: Path, tools: Path, previous: dict) -> None:
                 timeout=300,
             )
             observed = findings(result.stdout)
-            blockers.extend(covered(name, observed, root, previous))
+            component = 'alloy' if name == 'alloy-beyla' else name.removeprefix('prometheus-')
+            vendor = (
+                component in ('alloy', 'chrony-exporter', 'node-exporter')
+                and old['custom']['components'].get(component, {}).get('distribution')
+                == 'upstream-release'
+            )
+            if not vendor:
+                blockers.extend(covered(name, observed, root, previous))
             if os.environ.get('LANRITH_EVIDENCE_DIR'):
                 destination = Path(os.environ['LANRITH_EVIDENCE_DIR'])
                 destination.mkdir(parents=True, exist_ok=True)
@@ -237,6 +244,7 @@ def reconcile(root: Path, tools: Path, previous: dict) -> None:
                             'release': release['html_url'],
                             'selection_sha256': digest((work / 'selection.json').read_bytes()),
                             'binary': name,
+                            'awaiting_upstream': observed if vendor else [],
                             'response_sha256': digest(result.stdout),
                             'retrieved_at': now(),
                         }

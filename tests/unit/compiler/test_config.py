@@ -36,7 +36,7 @@ class ConfigTests(unittest.TestCase):
             files = config.render(self.example)
             stack = files['etc/pam.d/lanrith-sudo-auth']
 
-            self.assertIn('pam_rssh.so auth_key_file=/etc/security/authorized_keys', stack)
+            self.assertIn('libpam_rssh.so auth_key_file=/etc/security/authorized_keys', stack)
             self.assertEqual('verify-serial-passphrase' in stack, serial)
             self.assertIn('pam_deny.so', stack)
             for name, session in (

@@ -222,7 +222,14 @@ for path in (root / '.github/workflows').glob('*.yml'):
         if "needs.build.outputs.production-qualified == 'true'" not in handoff['if']:
             raise AssertionError(path.name)
     if path.name in ('build-base.yml', 'package-check.yml'):
-        for job_name, role in (('packages', 'packages'), ('build', 'native')):
+        roles = [('packages', 'packages'), ('build', 'native')]
+        if path.name == 'package-check.yml':
+            roles = [
+                ('packages', 'packages'),
+                ('image', 'native'),
+                ('profiles', '${{ matrix.profile }}'),
+            ]
+        for job_name, role in roles:
             steps = value['jobs'][job_name]['steps']
             preparation = next(i for i, step in enumerate(steps) if step.get('id') == 'runner-disk')
             if steps[preparation]['run'] != 'python3 scripts/maintenance/prepare_runner.py':
@@ -284,6 +291,14 @@ for path in (root / '.github/workflows').glob('*.yml'):
             and "needs.preflight.result == 'success'" in jobs['packages']['if']
         ):
             msg = 'Expensive package compilation must wait for successful source qualification'
+            raise AssertionError(msg)
+        if (
+            set(jobs['build']['needs']) != {'image', 'profiles'}
+            or jobs['profiles']['needs'] != 'image'
+            or set(jobs['profiles']['strategy']['matrix']['profile'])
+            != {'tpm2', 'manual', 'rootless', 'consoles'}
+        ):
+            msg = 'Image admission requires all four boot qualification jobs'
             raise AssertionError(msg)
         report = next(
             s

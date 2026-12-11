@@ -892,7 +892,7 @@ class Guest:
         arguments = [
             'qemu-system-x86_64',
             '-machine',
-            'q35,smm=on,accel=tcg',
+            'q35,smm=on,accel=kvm:tcg',
             '-cpu',
             'max',
             '-smp',
@@ -3035,9 +3035,59 @@ rmdir /var/tmp/lanrith-update/rootless-upload-probe
         guest.close()
 
 
+def _console_checks(work: Path, base: Path, initrd: Path) -> dict:
+    with tempfile.TemporaryDirectory(prefix='console-drill-', dir=work) as directory:
+        console_work = Path(directory)
+        prepare_consoles(base, initrd, console_work)
+        return {
+            'implementation_sha256': release.file_record(
+                PROJECT / 'lanrith/runtime/factory/factory_console.py'
+            )['sha256'],
+            'wizard_sha256': release.file_record(PROJECT / 'lanrith/runtime/factory/wizard.py')[
+                'sha256'
+            ],
+            'payload_sha256': release.file_record(PROJECT / 'lanrith/runtime/factory/payload.py')[
+                'sha256'
+            ],
+            'test_sha256': release.file_record(
+                PROJECT / 'tests/vm/recovery/qualify_factory_consoles_vm.py'
+            )['sha256'],
+            'profiles': [console_profile(console_work, owner) for owner in ('serial', 'monitor')],
+        }
+
+
+def _boot_profile(name: str, work: Path, base: Path, initrd: Path, value: dict) -> dict:
+    with ExitStack() as resources:
+        secret = Path(
+            resources.enter_context(
+                tempfile.TemporaryDirectory(prefix='lanrith-vm-authority.', dir='/dev/shm')
+            )
+        )
+        create_test_authority(secret, '/CN=Lanrith Disposable VM Qualification Authority')
+        run('ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', str(secret / 'ssh'))
+        value['administration']['authorized_keys'] = [(secret / 'ssh.pub').read_text().strip()]
+        write_passphrase_hash(secret / 'serial.hash', b'disposable-qualification-serial-passphrase')
+        start_ssh_agent(resources, secret)
+        profile = work / name
+        profile.mkdir(mode=0o700)
+        if name == 'rootless':
+            result = qualify_rootless(value, base, initrd, profile, secret)
+        else:
+            result = qualify(
+                ImageBuild(value, base, initrd, profile, secret), manual=name == 'manual'
+            )
+        shutil.rmtree(profile)
+        sys.stdout.write(f'Native VM profile {name} passed.\n')
+        sys.stdout.flush()
+        return result
+
+
 def main() -> None:
     """Build and boot disposable disks for the selected UEFI qualification scenario."""
     parser = qualification_parser(__doc__)
+    parser.add_argument(
+        '--profile', choices=('all', 'consoles', 'tpm2', 'manual', 'rootless'), default='all'
+    )
     args = parser.parse_args()
     base, initrd, work = regular(args.base), regular(args.initrd_base), args.work
     release.require(
@@ -3057,58 +3107,11 @@ def main() -> None:
         'source_sha256': release.file_record(Path(__file__))['sha256'],
     }
     try:
-        with tempfile.TemporaryDirectory(prefix='console-drill-', dir=work) as directory:
-            console_work = Path(directory)
-            prepare_consoles(base, initrd, console_work)
-            report['factory_consoles'] = {
-                'implementation_sha256': release.file_record(
-                    PROJECT / 'lanrith/runtime/factory/factory_console.py'
-                )['sha256'],
-                'wizard_sha256': release.file_record(PROJECT / 'lanrith/runtime/factory/wizard.py')[
-                    'sha256'
-                ],
-                'payload_sha256': release.file_record(
-                    PROJECT / 'lanrith/runtime/factory/payload.py'
-                )['sha256'],
-                'test_sha256': release.file_record(
-                    PROJECT / 'tests/vm/recovery/qualify_factory_consoles_vm.py'
-                )['sha256'],
-                'profiles': [
-                    console_profile(console_work, owner) for owner in ('serial', 'monitor')
-                ],
-            }
-        sys.stdout.write('Native VM: monitor and serial provisioning consoles passed.\n')
-        sys.stdout.flush()
-        with ExitStack() as resources:
-            secret = Path(
-                resources.enter_context(
-                    tempfile.TemporaryDirectory(prefix='lanrith-vm-authority.', dir='/dev/shm')
-                )
-            )
-            create_test_authority(secret, '/CN=Lanrith Disposable VM Qualification Authority')
-            run('ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', str(secret / 'ssh'))
-            value['administration']['authorized_keys'] = [(secret / 'ssh.pub').read_text().strip()]
-            write_passphrase_hash(
-                secret / 'serial.hash', b'disposable-qualification-serial-passphrase'
-            )
-            start_ssh_agent(resources, secret)
-            for name, manual in (('tpm2', False), ('manual', True)):
-                profile = work / name
-                profile.mkdir(mode=0o700)
-                (secret / 'known-hosts').unlink(missing_ok=True)
-                report['profiles'].append(
-                    qualify(ImageBuild(value, base, initrd, profile, secret), manual=manual)
-                )
-                sys.stdout.write(str('Native VM profile ' + name + ' passed.') + '\n')
-                sys.stdout.flush()
-                shutil.rmtree(profile)
-            profile = work / 'rootless'
-            profile.mkdir(mode=0o700)
-            (secret / 'known-hosts').unlink(missing_ok=True)
-            report['profiles'].append(qualify_rootless(value, base, initrd, profile, secret))
-            sys.stdout.write('Native VM profile rootless passed.\n')
-            sys.stdout.flush()
-            shutil.rmtree(profile)
+        if args.profile in ('all', 'consoles'):
+            report['factory_consoles'] = _console_checks(work, base, initrd)
+        for name in ('tpm2', 'manual', 'rootless'):
+            if args.profile in ('all', name):
+                report['profiles'].append(_boot_profile(name, work, base, initrd, value))
         report['result'] = 'pass'
     except StagingFaultError as error:
         report['failure'] = {'kind': 'inactive-slot-interruption', 'diagnostic': error.diagnostic}

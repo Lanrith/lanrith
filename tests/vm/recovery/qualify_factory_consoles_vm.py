@@ -174,6 +174,8 @@ def _factory_qemu_arguments(owner: str, work: Path) -> tuple[list, Path]:
     args = [
         build_tool('qemu-system-x86_64'),
         '-accel',
+        'kvm',
+        '-accel',
         'tcg',
         '-m',
         '1024',

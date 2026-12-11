@@ -70,7 +70,7 @@ class AptTransportTests(unittest.TestCase):
         self.url = 'http://127.0.0.1:' + str(server.server_port)
         line = next(
             line
-            for line in (ROOT / 'builders/unbound/Containerfile').read_text().splitlines()
+            for line in (ROOT / 'builders/tayga/Containerfile').read_text().splitlines()
             if line.endswith(' > /etc/apt/apt.conf.d/80-lanrith-transport')
         )
         command = shlex.split(line)
