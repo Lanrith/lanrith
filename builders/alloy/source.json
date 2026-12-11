@@ -25,8 +25,8 @@
     "version": "3.35.0"
   },
   "commit": "95e12cf8961fabc9db6858f7e79bde5c814a07a0",
-  "go_image": "docker.io/library/golang@sha256:fb7cceb528b47141eccd9b60bf3cbd27d5ef5f8cf5b7d338bec866da495b50dc",
-  "go_version": "1.27.4",
+  "go_image": "docker.io/library/golang@sha256:98a349c745bacbe5a9d82c4bdf1547eae9ce476a7e40a950b9b3fde86dc958f4",
+  "go_version": "1.27.5",
   "modules": [
     {
       "directory": "github.com_burningalchemist_sql_exporter",
@@ -52,7 +52,7 @@
   ],
   "node_image": "docker.io/library/node@sha256:2d5b39aa633d9bf2eab1c6fcff0d76f19f9780a26a51b2619f7c7c65abbacb3d",
   "node_version": "24.24.0",
-  "package_version": "1.20.1-1+lanrith9",
+  "package_version": "1.20.1-1+lanrith10",
   "schema": 1,
   "security_modules": {
     "github.com/andybalholm/brotli": {
@@ -60,10 +60,35 @@
       "sum": "h1:UgafRPGMam5ySHfRkhthMqOFA6IFoeF3D7mWIDLjG5A=",
       "version": "v1.2.7"
     },
+    "github.com/go-jose/go-jose/v4": {
+      "go_mod_sum": "h1:x4oUasVrzR7071A4TnHLGSPpNOm2a21K9Kf04k1rs08=",
+      "sum": "h1:sNRkftxFJxwsILiQukqp5z83QBSmntVwmgRY7AqBDO4=",
+      "version": "v4.1.6"
+    },
     "github.com/klauspost/compress": {
       "go_mod_sum": "h1:LUdAzn7YLVvxLpc7y3V1m40wESHTgc1422pwwBSKYuI=",
-      "sum": "h1:v5tiZvm1KGLyg5d5oXdXe3lsSPrbEUiKoXGia//I7Qo=",
-      "version": "v1.20.2"
+      "sum": "h1:zWNoFqq/lSuYQRim3dUXlXeA0IqwuZGicdG5ZTfY5j4=",
+      "version": "v1.20.3"
+    },
+    "go.opentelemetry.io/collector/config/configgrpc": {
+      "go_mod_sum": "h1:iZNRabV1wzrMSPYwqIZZ/NEV7O15xOYYKMCdTXDMEBI=",
+      "sum": "h1:SfQGMhnoBzRRqnFmFNpQg9PF5BE+qz6SyAgT/CyheI8=",
+      "version": "v1.71.0"
+    },
+    "go.opentelemetry.io/collector/config/confighttp": {
+      "go_mod_sum": "h1:RDwXHvep/sM22qvTg5nxM18S82FSqn4iBedMRMv431w=",
+      "sum": "h1:9vXS86t/lrFE6FveqL4IesmmZihMH9VIJ7om6Iekgow=",
+      "version": "v1.71.0"
+    },
+    "go.opentelemetry.io/collector/exporter/exporterhelper": {
+      "go_mod_sum": "h1:cnDYqTNnaKRGC5wSpKncSjCgg8rVgySvyAvvCQwPVIo=",
+      "sum": "h1:MDULG3NJ0geYpqRKPjy/kYyEGv55MzOOWoI4Mo7HW+w=",
+      "version": "v0.165.0"
+    },
+    "go.opentelemetry.io/collector/exporter/exporterhelper/xexporterhelper": {
+      "go_mod_sum": "h1:pUAWwa6XDa9jtRSKsfI5KI+bEs6Dx7KeWGBAZ1IYrqs=",
+      "sum": "h1:c7jXef3BKe9ywKXLO+RHruj37+5G3nDGvoH2X50Y7Xs=",
+      "version": "v0.165.0"
     },
     "go.opentelemetry.io/otel": {
       "go_mod_sum": "h1:8wS9O2qfXrYrzp6hIF/HOYJJf/wIhFPhR2xLuP+iXQU=",
@@ -84,6 +109,11 @@
       "go_mod_sum": "h1:jNaSLa2PZEYFG6fRjJABAu+bw4FS08uDmPg28lTghu0=",
       "sum": "h1:JOjX/Oci8K94QHddo+bbfya/Ai/nf6/dt9ZfrFNWSrM=",
       "version": "v1.47.0"
+    },
+    "golang.org/x/net": {
+      "go_mod_sum": "h1:gOcQcV4PHo2QhD63hJ2d6hB5KrznRWNqYXmFsfIVSWc=",
+      "sum": "h1:53ifrhEzp+ONK30skBCpjs0ucZyn/eIpWUhqQQjrFNM=",
+      "version": "v0.64.0"
     }
   },
   "supplemental_notices": {

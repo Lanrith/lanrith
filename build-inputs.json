@@ -4,14 +4,14 @@
   "component_releases": {
     "discovery-bridge": {
       "files": {
-        "discovery-bridge_0.1.15_amd64.deb": "ba23b1a136a264eb3cb561467825e73758be04c0725e586ea4858a5d7cd6967e",
-        "release.json": "3c82be7b6702f398bf918ee4e40fb17ac98172f928914d2cea8efbf02004cec5",
-        "update-record.json": "30353f90d6aa9dd52dbcdcd01df69fab6dc46fc5c1c68163709880e3c1b6d341"
+        "discovery-bridge_0.1.16_amd64.deb": "db36214018d335d84c6f58a2e8d499f73624982c81a938caf07d664cccce5456",
+        "release.json": "240e466482c4a8e33cb11e30c8175a1bc719bd027550eac117f25058345b6512",
+        "update-record.json": "61ca04e7296c9c177f271d880e37a2b99e7254b6f77dfe3ed4683f4f43742821"
       },
       "repository": "Lanrith/discovery-bridge",
-      "source_commit": "6fe3d845edb46b87d37615825407de6e6520fb4d",
-      "tag": "v0.1.15",
-      "workflow_commit": "6fe3d845edb46b87d37615825407de6e6520fb4d"
+      "source_commit": "d835fc9cb95a7a4a69a98420a8e0ef6d39aacb4b",
+      "tag": "v0.1.16",
+      "workflow_commit": "d835fc9cb95a7a4a69a98420a8e0ef6d39aacb4b"
     },
     "router-policy-agent": {
       "files": {
@@ -31,17 +31,18 @@
   "custom_package_inputs": {
     "builders/alloy/Containerfile": "135742652eec5cc0b7ecf28cd109e403e94baa4c9302147173173f5d3bc78f12",
     "builders/alloy/dependencies.patch": "08b85b4882e73eef8ea14ed8a1072ee6f2a7e3a11a910d4139dde9814dbf00db",
+    "builders/alloy/http-keepalive-compatibility.patch": "b45c2c12ac03819bfd5a6a21eb8cc9b12031b3d1e0a35b696a682308b319ab69",
     "builders/alloy/licenses/ioctl-LICENSE": "27d4be84d5a5e09f13ddda42f80d4fe846b2f65cf830f70d21a2bf4b623ab885",
     "builders/alloy/loki-compatibility.patch": "a1e10fc5d80c3817829026e7c1b31c2241b2b653053c16af176d46814004096c",
     "builders/alloy/patches/github.com_burningalchemist_sql_exporter.patch": "b97a4ee85a12055205cd232b2b6b4ec8b83079a4d2a891a96a20d3cbfe235cec",
     "builders/alloy/patches/github.com_grafana_snowflake-prometheus-exporter.patch": "94fd8d639043bbbcae3880190c02d39542c92074cae0afab735455bde17eb8ba",
     "builders/alloy/patches/github.com_influxdata_telegraf.patch": "f2c83e89048e58e95cf8570f6e6696380c76f477cfa6d4fd1888b8e788bea95b",
-    "builders/alloy/source.json": "9df309cec1ec895f7e6597bd1ce5fe063790d4dfce25b26f510f7580021d2078",
+    "builders/alloy/source.json": "76cad98c7bbe58f74a98d7cccfd9a3ad4c43abaf1a54316e43e3f6894a0c3e16",
     "builders/alloy/ui-dependencies.patch": "bcfe291f9a820d2b1291b57eb22666f52f601950983e8ae7b9a85d968549a855",
     "builders/apt-security.json": "328cd550f3270b439a83b19cd93b3adf9353a5edd8b9c6b4a2fd6318cd9dfb01",
     "builders/build-inputs.lock": "55c852b32189eb8a1af5594f80f2fc15c807374265d8abdc7980ae367e4d83c8",
     "builders/chrony-exporter/build.sh": "3bdaca49102efd53f2e659932efd18d8744ac8411cc29facec89daa4bf408578",
-    "builders/chrony-exporter/source.json": "16cccca85290772d0120fb56f20f0943d07ad29ac94ef950f63481cce7c39cc1",
+    "builders/chrony-exporter/source.json": "f0f4b45051823ecff989b076a5c427dc27d8d8ce9b5f31ca2a9b68b3a043b8b0",
     "builders/configure-apt-snapshots.sh": "651d153c8fd55ef69021499c714082ccd974b001672758a8b8b715ff9d72efce",
     "builders/install-apt-security.sh": "5cb8a3f3bfde639d1fc0f6dd2713b77508c1cd634164d590ff2d5b8993c76b4e",
     "builders/mkosi/Containerfile": "8d4a4c5f92e09538b3b2c6c031e17a743bf8917372419277377d5f3f0e1a392b",
@@ -50,8 +51,8 @@
     "builders/mkosi/age-adapter/main.go": "05886bce1ed47b254a82499a99eec856408ecf3d4d9391b992d3a23900c33a4a",
     "builders/mkosi/ids-package.json": "d748b768d1cbf2e6469bbdb0b0cacb7bcccb0611f9057cceb0c16fce120d36a1",
     "builders/node-exporter/build.sh": "9adca957d07cf69ec1872ce2a6beac4b568a9dd6fbd7570939833c02777a9aa3",
-    "builders/node-exporter/dependencies.patch": "e2249bb34318882ce42957e319f6d69a941b67c4bd3852e549af724bb0d89806",
-    "builders/node-exporter/source.json": "8b363ac0d937a24b659df87e357cff6512bce64dd52e051c0f416c3d92427760",
+    "builders/node-exporter/dependencies.patch": "ec40e349be54e0c6f04143a90aefaa3ff5f3d9bbe3c3fdeaf1985497439b0dc9",
+    "builders/node-exporter/source.json": "cb57052febc4409801e966c92bf7788cf86533cec82559256855af2b9609c68f",
     "builders/pam/.dockerignore": "56d3db8b7afae73a5d894f26e5da340e9881db0a21edd73ae6815eb19a014f63",
     "builders/pam/Containerfile": "cfcd6345d146cac0c20c9b61484aa5610e1f4abc493a5e5db63553576dcc000b",
     "builders/patches/GHSA-rc9p-89wj-mx7h.patch": "331f3464663b277a29bdd924d9385672355d68e313d799889aa89ce0803414bb",

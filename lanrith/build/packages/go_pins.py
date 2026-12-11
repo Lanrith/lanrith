@@ -12,15 +12,21 @@ from lanrith.contracts.release.release import require
 MODULES = frozenset(
     (
         'github.com/andybalholm/brotli',
+        'github.com/go-jose/go-jose/v4',
         'github.com/klauspost/compress',
+        'go.opentelemetry.io/collector/config/configgrpc',
+        'go.opentelemetry.io/collector/config/confighttp',
+        'go.opentelemetry.io/collector/exporter/exporterhelper',
+        'go.opentelemetry.io/collector/exporter/exporterhelper/xexporterhelper',
         'go.opentelemetry.io/otel',
         'go.opentelemetry.io/otel/sdk',
         'go.opentelemetry.io/otel/sdk/log',
         'go.opentelemetry.io/otel/trace',
+        'golang.org/x/net',
     )
 )
-# Beyla does not import the log SDK. Never add it to that graph merely to pin it.
-OPTIONAL_MODULES = frozenset(('go.opentelemetry.io/otel/sdk/log',))
+# Only the Alloy graphs import JOSE and the log SDK.
+ALLOY_ONLY = frozenset(('github.com/go-jose/go-jose/v4', 'go.opentelemetry.io/otel/sdk/log'))
 
 
 def validate(value: dict) -> dict:
@@ -43,7 +49,9 @@ def validate(value: dict) -> dict:
     return value
 
 
-def apply(root: Path, value: dict, run: Callable[..., CompletedProcess[str]]) -> None:
+def apply(
+    root: Path, value: dict, run: Callable[..., CompletedProcess[str]], *, beyla: bool = False
+) -> None:
     """Apply the admitted Go pins and verify their resolved module identities."""
     pins = validate(value)
     environment = {
@@ -65,8 +73,9 @@ def apply(root: Path, value: dict, run: Callable[..., CompletedProcess[str]]) ->
 
     manifest = json.loads(command('mod', 'edit', '-json'))
     existing = {r['Path']: r['Version'] for r in manifest['Require']}
+    required = MODULES - ALLOY_ONLY if beyla else MODULES
     require(
-        set(existing) >= MODULES - OPTIONAL_MODULES
+        set(existing) >= required
         and not any(r['Old']['Path'] in MODULES for r in manifest.get('Replace') or []),
         'Embedded pins must update existing unreplaced dependencies, not add or redirect modules.',
     )

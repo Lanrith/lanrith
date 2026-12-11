@@ -88,17 +88,19 @@ class EmbeddedWorkerPinsTests(unittest.TestCase):
             go_pins.apply(Path('/fixture'), self.pins, run)
         self.assertFalse(any(args[1] == 'get' for args, _ in self.calls))
 
-    def test_beyla_does_not_acquire_an_unused_log_sdk_root(self) -> None:
-        """Beyla does not acquire an unused log sdk root."""
-        missing = 'go.opentelemetry.io/otel/sdk/log'
+    def test_beyla_pins_only_its_existing_dependencies(self) -> None:
+        """Keep Alloy's JOSE and log SDK dependencies out of the Beyla graph."""
+        missing = {'github.com/go-jose/go-jose/v4', 'go.opentelemetry.io/otel/sdk/log'}
         self.manifest['Require'] = [
-            row for row in self.manifest['Require'] if row['Path'] != missing
+            row for row in self.manifest['Require'] if row['Path'] not in missing
         ]
-        go_pins.apply(Path('/fixture'), self.pins, self.command)
+
+        with self.assertRaisesRegex(ReleaseError, 'existing unreplaced dependencies'):
+            go_pins.apply(Path('/fixture'), self.pins, self.command)
+        go_pins.apply(Path('/fixture'), self.pins, self.command, beyla=True)
         resolved = next(args[2:] for args, _ in self.calls if args[1] == 'get')
 
-        self.assertNotIn(missing + '@' + self.pins[missing]['version'], resolved)
-        self.assertEqual(len(resolved), len(self.pins) - 1)
+        self.assertEqual({arg.split('@')[0] for arg in resolved}, self.pins.keys() - missing)
 
     def test_new_replaced_or_downgraded_modules_fail_before_editing_the_graph(self) -> None:
         """New replaced or downgraded modules fail before editing the graph."""

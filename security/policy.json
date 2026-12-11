@@ -55,11 +55,11 @@
   "local_package_sources": {
     "alloy": {
       "source": "alloy",
-      "version": "1.20.1-1+lanrith9"
+      "version": "1.20.1-1+lanrith10"
     },
     "discovery-bridge": {
       "source": "discovery-bridge",
-      "version": "0.1.15"
+      "version": "0.1.16"
     },
     "lanrith-tayga-internal": {
       "source": "tayga-internal",
@@ -75,11 +75,11 @@
     },
     "prometheus-chrony-exporter": {
       "source": "chrony-exporter",
-      "version": "0.16.0-1+lanrith1"
+      "version": "0.16.0-1+lanrith2"
     },
     "prometheus-node-exporter": {
       "source": "node-exporter",
-      "version": "1.12.1-1+lanrith3"
+      "version": "1.12.1-1+lanrith4"
     },
     "router-policy-collector": {
       "source": "router-policy-collector",
@@ -115,13 +115,13 @@
     }
   },
   "required_exact_packages": {
-    "alloy": "1.20.1-1+lanrith9",
-    "discovery-bridge": "0.1.15",
+    "alloy": "1.20.1-1+lanrith10",
+    "discovery-bridge": "0.1.16",
     "lanrith-tayga-internal": "0.9.6-2",
     "libunbound8": "1.26.2-0+deb13u1",
     "libvppinfra": "25.06-release",
-    "prometheus-chrony-exporter": "0.16.0-1+lanrith1",
-    "prometheus-node-exporter": "1.12.1-1+lanrith3",
+    "prometheus-chrony-exporter": "0.16.0-1+lanrith2",
+    "prometheus-node-exporter": "1.12.1-1+lanrith4",
     "router-policy-collector": "0.1.20",
     "router-policy-helper": "0.1.20",
     "router-policy-reader": "0.1.20",

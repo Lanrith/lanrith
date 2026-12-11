@@ -1,0 +1,317 @@
+Preserve the HTTP keepalive configuration used by Alloy 1.20.1 and its collector modules.
+The legacy Go fields and their configuration decoding come from the authenticated
+go.opentelemetry.io/collector/config/confighttp v0.161.0 sources. Apply to v1.71.0.
+
+--- a/go.opentelemetry.io/collector/config/confighttp/client.go
++++ b/go.opentelemetry.io/collector/config/confighttp/client.go
+@@ -22,6 +22,7 @@
+ 	"go.opentelemetry.io/collector/config/configmiddleware"
+ 	"go.opentelemetry.io/collector/config/configopaque"
+ 	"go.opentelemetry.io/collector/config/configoptional"
++	"go.opentelemetry.io/collector/confmap"
+ )
+ 
+ const (
+@@ -55,10 +56,114 @@
+ // Other config options are not added as they are initialized with 'zero value' by GoLang as default.
+ // We encourage to use this function to create an object of ClientConfig.
+ func NewDefaultClientConfig() ClientConfig {
++	// The default values are taken from the values of 'DefaultTransport' of 'http' package.
++	defaultTransport := http.DefaultTransport.(*http.Transport)
++
+ 	return ClientConfig{
+-		Keepalive:         configoptional.Some(NewDefaultKeepaliveClientConfig()),
++		// The deprecated flat fields keep carrying the defaults so that
++		// configurations and code which still use them behave as before.
++		// Keepalive stays None; see its documentation.
++		MaxIdleConns:      defaultTransport.MaxIdleConns,
++		IdleConnTimeout:   defaultTransport.IdleConnTimeout,
+ 		ForceAttemptHTTP2: true,
+ 	}
++}
++
++var _ confmap.Unmarshaler = (*ClientConfig)(nil)
++
++// Unmarshal implements confmap.Unmarshaler. The keepalive settings can arrive
++// through two representations (the deprecated flat fields and the 'keepalive'
++// section) and two channels (programmatic changes to the struct and the
++// configuration). Unmarshal resolves them by folding everything into the
++// deprecated fields, in order of increasing precedence:
++//
++//  1. programmatic values already on the struct, in either representation;
++//  2. deprecated keys present in the configuration;
++//  3. the 'keepalive' section present in the configuration.
++//
++// Mixing 2 and 3 is rejected, so their relative precedence never matters in
++// practice. Deprecated keys in the configuration are also recorded as warnings
++// for ToClient to log. Only keys present in the configuration count for the
++// error and the warnings: programmatic values are neither deprecated usage nor
++// a conflict.
++//
++// The deprecated fields end up holding the effective settings and remain the
++// sole source of truth for ToClient during their deprecation window; Keepalive
++// is always left as None.
++func (cc *ClientConfig) Unmarshal(conf *confmap.Conf) error {
++	// Step 1: fold a programmatically set Keepalive into the deprecated
++	// fields. This must precede decoding so that the configuration overrides
++	// it. A present value can only mean keep-alives enabled with these
++	// settings.
++	if ka := cc.Keepalive.Get(); ka != nil {
++		cc.IdleConnTimeout = ka.IdleConnTimeout
++		cc.MaxIdleConns = ka.MaxIdleConns
++		cc.MaxIdleConnsPerHost = ka.MaxIdleConnsPerHost
++		cc.DisableKeepAlives = false
++	}
++
++	// Step 2: decode the configuration. Deprecated keys overwrite their
++	// fields directly; the 'keepalive' section decodes into Keepalive and is
++	// folded in step 4. WithIgnoreUnused is needed because ClientConfig is
++	// commonly squash-embedded into component configs, in which case conf
++	// also holds the parent's sibling fields.
++	if err := conf.Unmarshal(cc, confmap.WithIgnoreUnused()); err != nil {
++		return err
++	}
++
++	// A null 'keepalive' key carries no settings, but decodes as an enabled
++	// section. Marshaling produces it for an unset Keepalive, so treat it as
++	// unset to keep marshaled configurations loadable.
++	keepaliveSet := conf.IsSet("keepalive") && conf.Get("keepalive") != nil
++
++	// Step 3: with the decoded values at hand, reject configurations mixing
++	// both representations, and record uses of the deprecated keys for
++	// ToClient to warn about. Values which match the field's zero value are
++	// no-ops in the legacy logic, so they neither conflict with the
++	// 'keepalive' section nor deserve a warning.
++	var deprecated []string
++	if conf.IsSet("idle_conn_timeout") && cc.IdleConnTimeout != 0 {
++		deprecated = append(deprecated, "'idle_conn_timeout' is deprecated; use 'keepalive::idle_conn_timeout' instead")
++	}
++	if conf.IsSet("max_idle_conns") && cc.MaxIdleConns != 0 {
++		deprecated = append(deprecated, "'max_idle_conns' is deprecated; use 'keepalive::max_idle_conns' instead")
++	}
++	if conf.IsSet("max_idle_conns_per_host") && cc.MaxIdleConnsPerHost != 0 {
++		deprecated = append(deprecated, "'max_idle_conns_per_host' is deprecated; use 'keepalive::max_idle_conns_per_host' instead")
++	}
++	if conf.IsSet("disable_keep_alives") && cc.DisableKeepAlives {
++		deprecated = append(deprecated, "'disable_keep_alives' is deprecated; set 'keepalive::enabled' to false to disable keep-alives")
++	}
++	if keepaliveSet && len(deprecated) > 0 {
++		return errors.New("confighttp.ClientConfig: cannot use deprecated keepalive fields (idle_conn_timeout, max_idle_conns, max_idle_conns_per_host, disable_keep_alives) alongside the 'keepalive' section; migrate to the 'keepalive' section")
++	}
++	cc.deprecationWarnings = deprecated
++
++	// Step 4: fold the decoded 'keepalive' section into the deprecated
++	// fields. Only keys present in the configuration are copied; the
++	// deprecated fields keep supplying the values for the rest. Decoding
++	// leaves Keepalive without a value only for 'keepalive::enabled: false',
++	// so a present section fully determines whether keep-alives are on.
++	if keepaliveSet {
++		if ka := cc.Keepalive.Get(); ka != nil {
++			if conf.IsSet("keepalive::idle_conn_timeout") {
++				cc.IdleConnTimeout = ka.IdleConnTimeout
++			}
++			if conf.IsSet("keepalive::max_idle_conns") {
++				cc.MaxIdleConns = ka.MaxIdleConns
++			}
++			if conf.IsSet("keepalive::max_idle_conns_per_host") {
++				cc.MaxIdleConnsPerHost = ka.MaxIdleConnsPerHost
++			}
++		}
++		cc.DisableKeepAlives = !cc.Keepalive.HasValue()
++	}
++
++	// Step 5: the deprecated fields now hold the effective settings; restore
++	// the invariant that Keepalive is None after unmarshaling (see the field
++	// documentation).
++	cc.Keepalive = configoptional.None[KeepaliveClientConfig]()
++	return nil
+ }
+ 
+ func (cc *ClientConfig) Validate() error {
+@@ -112,14 +217,20 @@
+ 		transport.WriteBufferSize = cc.WriteBufferSize
+ 	}
+ 
+-	transport.DisableKeepAlives = !cc.Keepalive.HasValue()
+-
+ 	if kaCfg := cc.Keepalive.Get(); kaCfg != nil {
+ 		// Unmarshal always leaves Keepalive at None, so a value here was set
+ 		// programmatically afterwards and takes precedence.
+ 		transport.MaxIdleConns = kaCfg.MaxIdleConns
+ 		transport.MaxIdleConnsPerHost = kaCfg.MaxIdleConnsPerHost
+ 		transport.IdleConnTimeout = kaCfg.IdleConnTimeout
++	} else {
++		// Apply the deprecated flat fields exactly as the code before the
++		// 'keepalive' section's introduction did; Unmarshal has already folded
++		// the section into them.
++		transport.DisableKeepAlives = cc.DisableKeepAlives
++		transport.MaxIdleConns = cc.MaxIdleConns
++		transport.MaxIdleConnsPerHost = cc.MaxIdleConnsPerHost
++		transport.IdleConnTimeout = cc.IdleConnTimeout
+ 	}
+ 	transport.MaxConnsPerHost = cc.MaxConnsPerHost
+ 	transport.ForceAttemptHTTP2 = cc.ForceAttemptHTTP2
+--- a/go.opentelemetry.io/collector/config/confighttp/server.go
++++ b/go.opentelemetry.io/collector/config/confighttp/server.go
+@@ -23,10 +23,10 @@
+ 
+ 	"go.opentelemetry.io/collector/component"
+ 	"go.opentelemetry.io/collector/config/confighttp/internal"
+-	"go.opentelemetry.io/collector/config/confighttp/internal/metadata"
+ 	"go.opentelemetry.io/collector/config/confignet"
+ 	"go.opentelemetry.io/collector/config/configopaque"
+ 	"go.opentelemetry.io/collector/config/configoptional"
++	"go.opentelemetry.io/collector/confmap"
+ 	"go.opentelemetry.io/collector/extension/extensionauth"
+ )
+ 
+@@ -46,21 +46,99 @@
+ 	// We typically want to create a TCP server and listen over a network.
+ 	netAddr.Transport = confignet.TransportTypeTCP
+ 
+-	if metadata.PkgConfighttpPrioritizeNewKeepaliveFeatureGate.IsEnabled() {
+-		return ServerConfig{
+-			NetAddr:           netAddr,
+-			WriteTimeout:      30 * time.Second,
+-			ReadHeaderTimeout: 1 * time.Minute,
+-			Keepalive:         configoptional.Some(NewDefaultKeepaliveServerConfig()),
+-		}
+-	}
+-
+ 	return ServerConfig{
+ 		NetAddr:           netAddr,
+ 		WriteTimeout:      30 * time.Second,
+ 		ReadHeaderTimeout: 1 * time.Minute,
+-		Keepalive:         configoptional.Some(NewDefaultKeepaliveServerConfig()),
+-	}
++		// The deprecated flat fields keep carrying the defaults so that
++		// configurations and code which still use them behave as before.
++		// Keepalive stays None; see its documentation.
++		IdleTimeout:       1 * time.Minute,
++		KeepAlivesEnabled: true,
++	}
++}
++
++var _ confmap.Unmarshaler = (*ServerConfig)(nil)
++
++// Unmarshal implements confmap.Unmarshaler. The keepalive settings can arrive
++// through two representations (the deprecated flat fields and the 'keepalive'
++// section) and two channels (programmatic changes to the struct and the
++// configuration). Unmarshal resolves them by folding everything into the
++// deprecated fields, in order of increasing precedence:
++//
++//  1. programmatic values already on the struct, in either representation;
++//  2. deprecated keys present in the configuration;
++//  3. the 'keepalive' section present in the configuration.
++//
++// Mixing 2 and 3 is rejected, so their relative precedence never matters in
++// practice. Deprecated keys in the configuration are also recorded as warnings
++// for ToServer to log. Only keys present in the configuration count for the
++// error and the warnings: programmatic values are neither deprecated usage nor
++// a conflict.
++//
++// The deprecated fields end up holding the effective settings and remain the
++// sole source of truth for ToServer during their deprecation window; Keepalive
++// is always left as None.
++func (sc *ServerConfig) Unmarshal(conf *confmap.Conf) error {
++	// Step 1: fold a programmatically set Keepalive into the deprecated
++	// fields. This must precede decoding so that the configuration overrides
++	// it. A present value can only mean keep-alives enabled with these
++	// settings.
++	if ka := sc.Keepalive.Get(); ka != nil {
++		sc.IdleTimeout = ka.IdleTimeout
++		sc.KeepAlivesEnabled = true
++	}
++
++	// Step 2: decode the configuration. Deprecated keys overwrite their
++	// fields directly; the 'keepalive' section decodes into Keepalive and is
++	// folded in step 4. WithIgnoreUnused is needed because ServerConfig is
++	// commonly squash-embedded into component configs, in which case conf
++	// also holds the parent's sibling fields.
++	if err := conf.Unmarshal(sc, confmap.WithIgnoreUnused()); err != nil {
++		return err
++	}
++
++	// A null 'keepalive' key carries no settings, but decodes as an enabled
++	// section. Marshaling produces it for an unset Keepalive, so treat it as
++	// unset to keep marshaled configurations loadable.
++	keepaliveSet := conf.IsSet("keepalive") && conf.Get("keepalive") != nil
++
++	// Step 3: with the decoded values at hand, reject configurations mixing
++	// both representations, and record uses of the deprecated keys for
++	// ToServer to warn about. Values which are no-ops in the legacy logic (a
++	// zero idle_timeout, or keep_alives_enabled: true) neither conflict with
++	// the 'keepalive' section nor deserve a warning.
++	var deprecated []string
++	if conf.IsSet("idle_timeout") && sc.IdleTimeout != 0 {
++		deprecated = append(deprecated, "'idle_timeout' is deprecated; use 'keepalive::idle_timeout' instead")
++	}
++	if conf.IsSet("keep_alives_enabled") && !sc.KeepAlivesEnabled {
++		deprecated = append(deprecated, "'keep_alives_enabled' is deprecated; set 'keepalive::enabled' to false to disable keep-alives")
++	}
++	if keepaliveSet && len(deprecated) > 0 {
++		return errors.New("confighttp.ServerConfig: cannot use deprecated keepalive fields (idle_timeout, keep_alives_enabled) alongside the 'keepalive' section; migrate to the 'keepalive' section")
++	}
++	sc.deprecationWarnings = deprecated
++
++	// Step 4: fold the decoded 'keepalive' section into the deprecated
++	// fields. Only keys present in the configuration are copied; the
++	// deprecated fields keep supplying the values for the rest. Decoding
++	// leaves Keepalive without a value only for 'keepalive::enabled: false',
++	// so a present section fully determines whether keep-alives are on.
++	if keepaliveSet {
++		if ka := sc.Keepalive.Get(); ka != nil {
++			if conf.IsSet("keepalive::idle_timeout") {
++				sc.IdleTimeout = ka.IdleTimeout
++			}
++		}
++		sc.KeepAlivesEnabled = sc.Keepalive.HasValue()
++	}
++
++	// Step 5: the deprecated fields now hold the effective settings; restore
++	// the invariant that Keepalive is None after unmarshaling (see the field
++	// documentation).
++	sc.Keepalive = configoptional.None[KeepaliveServerConfig]()
++	return nil
+ }
+ 
+ // ToListener creates a net.Listener.
+@@ -245,6 +323,12 @@
+ 		// Unmarshal always leaves Keepalive at None, so a value here was set
+ 		// programmatically afterwards and takes precedence.
+ 		idleTimeout = kaCfg.IdleTimeout
++	} else {
++		// Apply the deprecated flat fields exactly as the code before the
++		// 'keepalive' section's introduction did; Unmarshal has already folded
++		// the section into them.
++		keepAlivesEnabled = sc.KeepAlivesEnabled
++		idleTimeout = sc.IdleTimeout
+ 	}
+ 
+ 	server := &http.Server{
+--- a/go.opentelemetry.io/collector/config/confighttp/generated_config.go
++++ b/go.opentelemetry.io/collector/config/confighttp/generated_config.go
+@@ -100,6 +100,12 @@
+ 	// therefore set programmatically after unmarshaling (or the config was
+ 	// never unmarshaled) and takes precedence over the deprecated fields.
+ 	Keepalive configoptional.Optional[KeepaliveClientConfig] `mapstructure:"keepalive,omitempty"`
++
++	// Deprecated flat settings retained for Alloy 1.20 and its collector components.
++	IdleConnTimeout     time.Duration `mapstructure:"idle_conn_timeout,omitempty"`
++	MaxIdleConns        int           `mapstructure:"max_idle_conns,omitempty"`
++	MaxIdleConnsPerHost int           `mapstructure:"max_idle_conns_per_host,omitempty"`
++	DisableKeepAlives   bool          `mapstructure:"disable_keep_alives,omitempty"`
+ 
+ 	// placeholder for the private fields
+ 	privateClientConfigFields
+@@ -252,6 +258,10 @@
+ 	// and takes precedence over the deprecated fields.
+ 	Keepalive configoptional.Optional[KeepaliveServerConfig] `mapstructure:"keepalive,omitempty"`
+ 
++	// Deprecated flat settings retained for Alloy 1.20 and its collector components.
++	IdleTimeout       time.Duration `mapstructure:"idle_timeout,omitempty"`
++	KeepAlivesEnabled bool          `mapstructure:"keep_alives_enabled,omitempty"`
++
+ 	// placeholder for the private fields
+ 	privateServerConfigFields
+ 

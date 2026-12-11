@@ -253,9 +253,8 @@ def _patch_modules(source: Path, beyla: Path, definition: Path, selected: dict, 
         patch(destination, definition / module['patch'])
     # Keep the embedded payload, collector and root-module tests on the same
     # checksum-verified fixes before vendoring or compiling any of them.
-    run('go', 'mod', 'edit', '-require=golang.org/x/net@v0.60.0', cwd=beyla)
     for graph in (beyla, source / 'collector', source):
-        go_pins.apply(graph, selected['security_modules'], run)
+        go_pins.apply(graph, selected['security_modules'], run, beyla=graph == beyla)
     run('go', 'mod', 'download', 'all', cwd=beyla)
     run('go', 'mod', 'verify', cwd=beyla)
     run('go', 'mod', 'vendor', cwd=beyla)
@@ -277,7 +276,7 @@ def build_ui(source: Path, evidence: Path) -> list:
     return npm_modules
 
 
-def _vendor_collector(source: Path, selected: dict, definition: Path) -> Path:
+def _vendor_collector(source: Path, selected: dict) -> Path:
     collector = source / 'collector'
     run('go', 'mod', 'download', 'all', cwd=collector)
     run('go', 'mod', 'verify', cwd=collector)
@@ -297,7 +296,6 @@ def _vendor_collector(source: Path, selected: dict, definition: Path) -> Path:
         else:
             lines.append(line)
     (collector / 'vendor/modules.txt').write_text('\n'.join(lines) + '\n')
-    patch(collector / 'vendor', definition / 'loki-compatibility.patch')
     return collector
 
 
@@ -366,18 +364,30 @@ def main() -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(beyla_binary, target)
     npm_modules = build_ui(source, evidence)
-    collector = _vendor_collector(source, selected, definition)
-    # Root-module tests use the same stable compatibility patch as the vendor build.
-    loki = replacements / 'loki'
-    module_copy(work, 'github.com/grafana/loki/v3', 'v3.7.8', loki)
-    patch(loki, definition / 'loki-compatibility.patch', strip=5)
-    run(
-        'go',
-        'mod',
-        'edit',
-        '-replace=github.com/grafana/loki/v3=./lanrith-patches/loki',
-        cwd=source,
-    )
+    collector = _vendor_collector(source, selected)
+
+    # Build and test the same compatibility changes while retaining the upstream
+    # module identities in the vendored release binary and its vulnerability scan.
+    http_module = 'go.opentelemetry.io/collector/config/confighttp'
+    http_pin = selected['security_modules'][http_module]
+    for module, version, checksum, directory, filename in (
+        ('github.com/grafana/loki/v3', 'v3.7.8', None, 'loki', 'loki-compatibility.patch'),
+        (
+            http_module,
+            http_pin['version'],
+            http_pin['sum'],
+            'confighttp',
+            'http-keepalive-compatibility.patch',
+        ),
+    ):
+        compatibility = definition / filename
+        patch(collector / 'vendor', compatibility)
+
+        patched = replacements / directory
+        module_copy(work, module, version, patched, checksum)
+        patch(patched, compatibility, strip=5)
+        run('go', 'mod', 'edit', f'-replace={module}=./lanrith-patches/{directory}', cwd=source)
+
     run(
         'go',
         'test',
@@ -385,6 +395,7 @@ def main() -> None:
         '-mod=mod',
         '-race',
         './internal/component/loki/write',
+        './internal/component/otelcol',
         './internal/component/prometheus/exporter/snowflake',
         './internal/web/ui',
         cwd=source,
@@ -468,7 +479,8 @@ def main() -> None:
                 'npm_assessment_sha256': file_record(evidence / 'npm-audit.json')['sha256'],
                 'npm_modules': npm_modules,
                 'native_tests': (
-                    'config, Loki write, Snowflake exporter, SQL configuration, UI module'
+                    'config, Loki write, OpenTelemetry config, Snowflake exporter, '
+                    'SQL configuration, UI module'
                 ),
             }
         )
