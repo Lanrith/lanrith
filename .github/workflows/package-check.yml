@@ -17,6 +17,8 @@ concurrency:
 jobs:
   preflight:
     uses: ./.github/workflows/check.yml
+    with:
+      package-qualification: true
   cache:
     needs: preflight
     if: ${{ !inputs.cold_build }}
@@ -25,7 +27,7 @@ jobs:
   packages:
     needs: [preflight, cache]
     if: ${{ !cancelled() && needs.preflight.result == 'success' }}
-    name: Verify published packages and build TAYGA
+    name: ${{ needs.preflight.outputs.package-job-name || 'Verify published packages and build TAYGA' }}
     outputs:
       artifact-id: ${{ steps.stage.outputs.artifact-id }}
     runs-on: ubuntu-24.04

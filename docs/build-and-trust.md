@@ -69,7 +69,8 @@ The package stage installs Grafana's Alloy Debian release, FD.io's VPP Debian
 packages and the PAM-RSSH Trixie package. The exporters ship as upstream Linux
 amd64 archives. Packaging puts their published binaries, licenses and available
 notices at the paths used by the image. Debian's signed Trixie snapshots supply
-Unbound. TAYGA retains its local checksum fix.
+Unbound. TAYGA retains its local checksum fix. The package job publishes the check
+name required by the PR base revision so a policy rename can qualify its own change.
 
 The reviewed artifact URLs, sizes and SHA-256 digests are in
 `builders/published-packages.json`. The VPP install disables the package's

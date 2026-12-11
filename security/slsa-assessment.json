@@ -72,7 +72,7 @@
     ".github/workflows/archive-evidence.yml": "57767221fbec91e620559625267c0b9865a8ebd9b3cf0ba68b9683ed24a056d4",
     ".github/workflows/automation-canary.yml": "3a43c2aef4ab43557a546731023c9ab8240b42e1b7954979f462b30bb64a2a28",
     ".github/workflows/build-base.yml": "9457e2f1ac590f00ebeb3d7fcbda409c8549473a8114d88ad7b4ad05e3eebb0d",
-    ".github/workflows/check.yml": "c71c8ac27118f5645c54b2c583d4513efb4d438fd81e8f52ef4e9415e6564235",
+    ".github/workflows/check.yml": "55bf18bfbc94fb32e39fe12ee74bc51ff259e551a58ef89212e9d8097a1ee3d5",
     ".github/workflows/consumer-qualification.yml": "97106dcd516a8baeaaf00b2428f60f173b9f3e2d798b4e756be0b6ab0f49744b",
     ".github/workflows/maintenance-reconcile.yml": "906d5d6b13f1fa869c1ee4ee49005505684c2447e9b726deb77fbbcc41b52d75",
     ".github/workflows/prepare-workflow-updates.yml": "2fcd45f39a3bc8b7ad8ec2455f4e5763e9d2fab8f936c958db8a815f5c4b113f",

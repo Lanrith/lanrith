@@ -45,6 +45,7 @@ WORKFLOWS = {
 ROLES = {
     'build / packages': 'packages',
     'build / build': 'native',
+    'Unsigned package compilation': 'packages',
     'Verify published packages and build TAYGA': 'packages',
     'Assemble filesystem and qualify services': 'native',
 }
