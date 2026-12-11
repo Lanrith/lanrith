@@ -1,0 +1,105 @@
+{
+  "alloy": {
+    "beyla": {
+      "offset": 197336916,
+      "sha256": "8d505dbedfb9a53493f99c3924995a2a83f840728fc9072f01f37986b36b36a0",
+      "size": 187705665
+    },
+    "beyla_commit": "786c08ea5050d5a33581cfc2e1f313559ed93de0",
+    "embedded_java": {
+      "offset": 131206272,
+      "sha256": "a27343a65d6a87ae5f94af84ae362aa50cfdb85ca915855a33c9b77eb84bd376",
+      "size": 5068820
+    },
+    "java_agent": {
+      "sha256": "3a2bf39c8db96b857e76c78afb4241e46d0eb083c40d3e479cdf98f67119c65a",
+      "size": 5071651,
+      "url": "https://raw.githubusercontent.com/grafana/opentelemetry-ebpf-instrumentation/4838a24c32f99da1ecb0990233dee1f2fffceafb/pkg/internal/java/embedded/obi-java-agent.jar"
+    },
+    "java_manifest": {
+      "sha256": "ec0d2c062942e4e665a01f0766cc583a97ece0e8bc5c07946b3b419f55362e66",
+      "size": 5868,
+      "url": "https://raw.githubusercontent.com/grafana/opentelemetry-ebpf-instrumentation/4838a24c32f99da1ecb0990233dee1f2fffceafb/pkg/internal/java/agent/build.gradle.kts"
+    },
+    "npm_lock": {
+      "sha256": "08968c927f083b206a302526721ecb33622f7710034b0e563a2bedfbda0bc178",
+      "size": 184369,
+      "url": "https://raw.githubusercontent.com/grafana/alloy/0fa97b293b92927a6003e28ad6643b4ad3cf614f/internal/web/ui/package-lock.json"
+    },
+    "obi_commit": "4838a24c32f99da1ecb0990233dee1f2fffceafb",
+    "package": {
+      "sha256": "f4425bb3e5b8b90e572d53dc1c2c7c7695e2158588b3fff27021f08e10115977",
+      "size": 179259018,
+      "url": "https://github.com/grafana/alloy/releases/download/v1.22.1/alloy-1.22.1-1.amd64.deb"
+    },
+    "package_version": "1.22.1-1",
+    "source_commit": "0fa97b293b92927a6003e28ad6643b4ad3cf614f",
+    "tag": "v1.22.1"
+  },
+  "chrony-exporter": {
+    "archive": {
+      "sha256": "cfa8cf00f9b5373402d7151a135aaa1923edeb5823fc757d04729e3fcf913b96",
+      "size": 9916859,
+      "url": "https://github.com/SuperQ/chrony_exporter/releases/download/v0.16.0/chrony_exporter-0.16.0.linux-amd64.tar.gz"
+    },
+    "directory": "chrony_exporter-0.16.0.linux-amd64",
+    "licenses": [
+      "LICENSE"
+    ]
+  },
+  "node-exporter": {
+    "archive": {
+      "sha256": "5c00c5234f1ee45900b25539a5a0ab82146a098c15c16a4ec3bc855b597a6477",
+      "size": 13272560,
+      "url": "https://github.com/prometheus/node_exporter/releases/download/v1.13.1/node_exporter-1.13.1.linux-amd64.tar.gz"
+    },
+    "directory": "node_exporter-1.13.1.linux-amd64",
+    "licenses": [
+      "LICENSE",
+      "NOTICE"
+    ]
+  },
+  "pam-rssh": {
+    "cargo_lock": {
+      "sha256": "fac2e87fae325cc4c805a305b776e7c0ee3ee03b9e2ce821c9f5a42ad82d7c93",
+      "size": 16192,
+      "url": "https://raw.githubusercontent.com/z4yx/pam_rssh/bdcd330e05a5cdb3deaf2c5b46151f1d5a3dda89/Cargo.lock"
+    },
+    "package": {
+      "sha256": "88b6991ed9c6b1c19fee4a6404bc051cb845581d4bdbfa4d31487795bb82189b",
+      "size": 242628,
+      "url": "https://github.com/z4yx/pam_rssh/releases/download/v1.2.3-rc2/debian-trixie-amd64-pam-rssh_1.2.3-2_amd64.deb"
+    },
+    "package_version": "1.2.3-2",
+    "source_commit": "bdcd330e05a5cdb3deaf2c5b46151f1d5a3dda89",
+    "tag": "v1.2.3-rc2"
+  },
+  "vpp": {
+    "libvppinfra": {
+      "sha256": "af6f4a51395222306a892d515f8329d3569375078b1e38789e1f1d5eb17d156a",
+      "size": 207988,
+      "url": "https://packagecloud.io/fdio/release/debian/pool/bookworm/main/libv/vpp/libvppinfra_26.10-release_amd64.deb"
+    },
+    "vpp": {
+      "sha256": "b8b1498a03d243371850ec8550b2ff9da6923a61736c63d2591ce19f5c64f727",
+      "size": 4844256,
+      "url": "https://packagecloud.io/fdio/release/debian/pool/bookworm/main/v/vpp/vpp_26.10-release_amd64.deb"
+    },
+    "vpp-drivers": {
+      "sha256": "2996c794a6976cc17cbb017d99063a67f056a4ea3418da33bfca59d19faee692",
+      "size": 316928,
+      "url": "https://packagecloud.io/fdio/release/debian/pool/bookworm/main/v/vpp/vpp-drivers_26.10-release_amd64.deb"
+    },
+    "vpp-plugin-core": {
+      "sha256": "996b117d47d3c80c905ade7f488758af8e6bfe3cd86b2549ca9dcf3b41084933",
+      "size": 4664264,
+      "url": "https://packagecloud.io/fdio/release/debian/pool/bookworm/main/v/vpp/vpp-plugin-core_26.10-release_amd64.deb"
+    },
+    "vpp-plugin-dpdk": {
+      "sha256": "7aa4266ed466c2caff419b7886245aca79c9d1a3e236f611bfc798b3b76bf276",
+      "size": 5482896,
+      "url": "https://packagecloud.io/fdio/release/debian/pool/bookworm/main/v/vpp/vpp-plugin-dpdk_26.10-release_amd64.deb"
+    }
+  },
+  "vpp_version": "26.10-release"
+}

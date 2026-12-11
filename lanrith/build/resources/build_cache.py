@@ -11,7 +11,6 @@ import stat
 import subprocess
 import sys
 import tarfile
-from collections.abc import Mapping
 from pathlib import Path
 from typing import BinaryIO
 
@@ -26,13 +25,13 @@ from lanrith.contracts.release.release import (
     unique,
 )
 
-PREFIX = 'lanrith-build-v1-Linux-X64-'
+CACHE_SCHEMA = 2
+PREFIX = 'lanrith-build-v2-Linux-X64-'
 REPOSITORY = 'Lanrith/lanrith'
 WORKFLOW = REPOSITORY + '/.github/workflows/build-base.yml'
-COMPILER_LIMIT = 4 * 1024**3
 PAYLOAD_LIMIT = 5 * 1024**3
 EXPANDED_LIMIT = 12 * 1024**3
-COMPONENTS = {'mkosi', 'vpp', 'unbound', 'tayga', 'pam', 'alloy'}
+COMPONENTS = {'mkosi', 'tayga'}
 
 
 class LimitedWriter:
@@ -65,11 +64,9 @@ def producer_files(project: Path) -> dict:
             for part in p.relative_to(project).parts
         )
     ]
-    paths += list((project / 'builders').rglob('Containerfile'))
-    # Go cache entries are only compatible with the exact reviewed Alloy/Beyla
-    # sources and patches that produced them, even when native package pins or
-    # Debian snapshot timestamps change. The installed toolchain is checked too.
-    paths += [p for p in (project / 'builders/alloy').rglob('*') if p.is_file()]
+    paths += [
+        p for p in (project / 'builders').rglob('*') if p.is_file() and '__pycache__' not in p.parts
+    ]
     paths += list((project / '.github/workflows').glob('*.yml'))
     paths += [project / name for name in ('requirements.txt', 'pyproject.toml')]
     return {
@@ -88,22 +85,6 @@ def key(project: Path) -> str:
         'selection': file_record(project / 'build-inputs.json')['sha256'],
     }
     return PREFIX + hashlib.sha256(canonical(inputs)).hexdigest()
-
-
-def compiler_key(arguments: Mapping[str, str], payload: str) -> str:
-    """Bind the compiler cache key to its payload digest and selected images."""
-    # The probe runs inside the image. Bind its result to the independently
-    # reviewed OCI inputs so a different base cannot spoof an equal fingerprint.
-    return hashlib.sha256(
-        canonical(
-            {
-                'payload_sha256': payload,
-                'images': {
-                    name: arguments[name] for name in ('DEBIAN_IMAGE', 'GO_IMAGE', 'NODE_IMAGE')
-                },
-            }
-        )
-    ).hexdigest()
 
 
 def ordinary(path: Path, limit: int) -> None:
@@ -138,9 +119,8 @@ def verify(candidate: Path, project: Path) -> dict:
     metadata = json.loads(read(candidate / 'cache.json', 65536), object_pairs_hook=unique)
     require(
         isinstance(metadata, dict)
-        and set(metadata)
-        == {'schema', 'source_commit', 'key', 'payload', 'images', 'compiler_identity'}
-        and metadata['schema'] == 1
+        and set(metadata) == {'schema', 'source_commit', 'key', 'payload', 'images'}
+        and metadata['schema'] == CACHE_SCHEMA
         and isinstance(metadata['source_commit'], str)
         and re.fullmatch(r'[0-9a-f]{40}', metadata['source_commit'])
         and isinstance(metadata['key'], str)
@@ -158,20 +138,11 @@ def verify(candidate: Path, project: Path) -> dict:
         'Invalid cached image selection.',
     )
     for component, tag in metadata['images'].items():
-        name = 'alloy-builder' if component == 'alloy' else component
         require(
             isinstance(tag, str)
-            and re.fullmatch(r'(localhost/)?lanrith-' + name + r':[0-9a-f]{64}', tag),
+            and re.fullmatch(r'(localhost/)?lanrith-' + component + r':[0-9a-f]{64}', tag),
             'Invalid cached image identity.',
         )
-    require(
-        metadata['compiler_identity'] is None
-        or (
-            isinstance(metadata['compiler_identity'], str)
-            and re.fullmatch(r'[0-9a-f]{64}', metadata['compiler_identity'])
-        ),
-        'Invalid cached compiler identity.',
-    )
     for name in ('cache.json', 'cache.tar.gz'):
         result = subprocess.run(
             [
@@ -234,8 +205,7 @@ def verify(candidate: Path, project: Path) -> dict:
         name = item['path']
         if (
             name.endswith('.py')
-            or name.startswith('builders/alloy/')
-            or (name.startswith('builders/') and name.endswith('/Containerfile'))
+            or name.startswith('builders/')
             or (name.startswith('.github/workflows/') and name.endswith('.yml'))
             or name in ('requirements.txt', 'pyproject.toml')
         ):
@@ -344,7 +314,6 @@ def initialize(project: Path, work: Path, candidate: Path | None, environment: d
         'key': key(project),
         'restored_images': {},
         'images': {},
-        'compiler_identity': None,
     }
     if candidate is not None:
         incoming = root / 'incoming'
@@ -355,28 +324,10 @@ def initialize(project: Path, work: Path, candidate: Path | None, environment: d
                 candidate / 'cache.tar.gz',
                 incoming,
                 limits=archive.ArchiveLimits(
-                    entries=100000, maximum_size=EXPANDED_LIMIT, maximum_file=8 * 1024**3
+                    entries=1, maximum_size=EXPANDED_LIMIT, maximum_file=8 * 1024**3
                 ),
-                nested=True,
             )
-            require(
-                'images.tar' in names
-                and all(
-                    name == 'images.tar'
-                    or re.fullmatch(r'compiler/[0-9a-f]{2}/[0-9a-f]{64}-[ad]', name)
-                    for name in names
-                ),
-                'Build cache contains an unexpected payload.',
-            )
-            require(
-                metadata['compiler_identity'] is not None or not (incoming / 'compiler').exists(),
-                'Compiler cache has no toolchain identity.',
-            )
-            require(
-                sum(p.stat().st_size for p in (incoming / 'compiler').glob('*/*'))
-                <= COMPILER_LIMIT,
-                'Compiler cache exceeds its retention limit.',
-            )
+            require(names == {'images.tar'}, 'Build cache contains an unexpected payload.')
             validate_images(incoming / 'images.tar', metadata['images'])
             subprocess.run(
                 [build_tool('docker'), 'load', '--input', str(incoming / 'images.tar')],
@@ -386,9 +337,7 @@ def initialize(project: Path, work: Path, candidate: Path | None, environment: d
                 timeout=300,
             )
             (incoming / 'images.tar').unlink()
-            current.update(
-                restored_images=metadata['images'], compiler_identity=metadata['compiler_identity']
-            )
+            current['restored_images'] = metadata['images']
             record.update(
                 status='verified',
                 source_commit=metadata['source_commit'],
@@ -455,50 +404,6 @@ def reuse_image(component: str, tag: str) -> bool:
     return False
 
 
-def restore_compiler(destination: Path, identity: str) -> bool:
-    """Restore the cached compiler payload when its build identity matches."""
-    root, value = state()
-    if value and value['compiler_identity'] == identity and (root / 'incoming/compiler').is_dir():
-        require(
-            destination.is_dir() and not any(destination.iterdir()),
-            'Compiler destination must be new.',
-        )
-        destination.rmdir()
-        (root / 'incoming/compiler').rename(destination)
-        return True
-    return False
-
-
-def retain_compiler(source: Path, identity: str) -> None:
-    """Retain the compiler payload and record the identity required for reuse."""
-    root, value = state()
-    if not value or not value['capture']:
-        return
-    destination = root / 'compiler'
-    destination.mkdir(mode=0o700)
-    files = []
-    for path in source.glob('*/*'):
-        relative = path.relative_to(source).as_posix()
-        if re.fullmatch(r'[0-9a-f]{2}/[0-9a-f]{64}-[ad]', relative):
-            info = path.lstat()
-            require(
-                stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and info.st_nlink == 1,
-                'Compiler cache contains an unsafe file.',
-            )
-            files.append((info.st_mtime_ns, relative, info.st_size, path))
-    total = 0
-    for _, relative, size, path in sorted(files, reverse=True):
-        if total + size > COMPILER_LIMIT:
-            continue
-        target = destination / relative
-        target.parent.mkdir(mode=0o700, exist_ok=True)
-        path.rename(target)
-        target.chmod(0o600)
-        total += size
-    value['compiler_identity'] = identity
-    save_state(root, value)
-
-
 def export(destination: Path, environment: dict) -> bool | dict:
     """Snapshot package-stage data before privileged filesystem and VM work."""
     root, value = state()
@@ -526,20 +431,18 @@ def export(destination: Path, environment: dict) -> bool | dict:
             ) as compressed,
             tarfile.open(fileobj=compressed, mode='w|', format=tarfile.USTAR_FORMAT) as stream,
         ):
-            for path in [image_tar, *sorted((root / 'compiler').glob('*/*'))]:
-                member = stream.gettarinfo(str(path), path.relative_to(root).as_posix())
-                member.uid = member.gid = member.mtime = 0
-                member.uname = member.gname = ''
-                member.mode = 0o600
-                with path.open('rb') as content:
-                    stream.addfile(member, content)
+            member = stream.gettarinfo(str(image_tar), 'images.tar')
+            member.uid = member.gid = member.mtime = 0
+            member.uname = member.gname = ''
+            member.mode = 0o600
+            with image_tar.open('rb') as content:
+                stream.addfile(member, content)
         ordinary(payload, PAYLOAD_LIMIT)
         metadata = {
-            'schema': 1,
+            'schema': CACHE_SCHEMA,
             'source_commit': environment['GITHUB_SHA'],
             'key': value['key'],
             'images': value['images'],
-            'compiler_identity': value['compiler_identity'],
             'payload': file_record(payload),
         }
         (destination / 'cache.json').write_bytes(canonical(metadata))
@@ -549,9 +452,6 @@ def export(destination: Path, environment: dict) -> bool | dict:
                 name: file_record(destination / name) for name in ('cache.json', 'cache.tar.gz')
             },
         }
-        # Compiler objects are now in the sealed archive. Keep them out of the
-        # later privileged stages and release their disk allocation.
-        shutil.rmtree(root / 'compiler', ignore_errors=True)
         shutil.rmtree(root / 'incoming', ignore_errors=True)
     except (ValueError, OSError, subprocess.SubprocessError, tarfile.TarError):
         shutil.rmtree(destination)

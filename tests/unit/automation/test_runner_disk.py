@@ -47,6 +47,7 @@ class RunnerDiskTests(unittest.TestCase):
         temporary: str | Path,
         after: int,
         *,
+        before: int = 18 * GIB,
         command_error: Exception | None = None,
         profile: str = 'platform',
     ) -> tuple | None:
@@ -57,7 +58,7 @@ class RunnerDiskTests(unittest.TestCase):
 
         with (
             patch.dict(os.environ, self.environment(temporary)),
-            patch.object(runner.shutil, 'disk_usage', side_effect=[usage(18 * GIB), usage(after)]),
+            patch.object(runner.shutil, 'disk_usage', side_effect=[usage(before), usage(after)]),
             patch.object(runner.subprocess, 'run', side_effect=command_error) as command,
             contextlib.redirect_stdout(io.StringIO()) as output,
         ):
@@ -82,6 +83,16 @@ class RunnerDiskTests(unittest.TestCase):
             self.assertNotIn('private-canary', json.dumps(value))
             self.assertEqual(value['runner']['ImageVersion'], 'synthetic-image')
             self.assertTrue(command.call_args.kwargs['check'])
+
+    def test_sufficient_initial_space_skips_cleanup_at_the_budget(self) -> None:
+        """Keep installed SDKs when the initial measurement already meets the budget."""
+        with tempfile.TemporaryDirectory() as temporary:
+            value, command, _ = self.evaluate(temporary, 60 * GIB, before=60 * GIB)
+
+        command.assert_not_called()
+        self.assertEqual(value['cleanup_paths'], [])
+        self.assertEqual(value['before'], value['after'])
+        self.assertEqual(value['result'], 'pass')
 
     def test_insufficient_space_fails_with_actual_measurement_and_retained_report(self) -> None:
         """Insufficient space fails with actual measurement and retained report."""
@@ -246,7 +257,12 @@ class RunnerDiskHandoffTests(unittest.TestCase):
         """Prepare runner disk space before downloading compiler and native artifacts."""
         for name in ('build-base.yml', 'package-check.yml'):
             workflow = yaml.safe_load((ROOT / '.github/workflows' / name).read_text())
-            for job in ('packages', 'build'):
+            jobs = (
+                ('packages', 'build')
+                if name == 'build-base.yml'
+                else ('packages', 'image', 'profiles')
+            )
+            for job in jobs:
                 with self.subTest(workflow=name, job=job):
                     steps = workflow['jobs'][job]['steps']
                     prepared = next(i for i, s in enumerate(steps) if s.get('id') == 'runner-disk')

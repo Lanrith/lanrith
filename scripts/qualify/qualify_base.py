@@ -54,10 +54,10 @@ CHECKS = {
         'interrupted-staging',
         'failed-health-fallback',
         'populated-state-upgrade-and-rollback',
-        'initrd-provisioning-failure-boundary',
         'firewall-listener-failure-boundary',
         'unprivileged-control-boundary',
     },
+    'tpm2-provisioning-failure': {'initrd-provisioning-failure-boundary'},
     'manual-encryption': {
         'protected-installer-unlock',
         'secure-boot',
@@ -306,6 +306,51 @@ def publish(path: Path, data: bytes) -> None:
         Path(temporary).replace(path)
     finally:
         Path(temporary).unlink(missing_ok=True)
+
+
+def combine_vm_profiles(directory: Path, project: Path) -> None:
+    """Join same-run profile reports after verifying each image, probe and timestamp."""
+    now = dt.datetime.now(dt.UTC)
+    expected = {
+        'schema': 1,
+        'test': 'x86-64-uefi-factory-ab',
+        'result': 'pass',
+        'filesystem_sha256': file_record(directory / 'lanrith-base.tar.gz')['sha256'],
+        'initrd_sha256': file_record(directory / 'lanrith-initrd-base.tar.gz')['sha256'],
+        'source_sha256': file_record(project / 'tests/vm/platform/vm.py')['sha256'],
+    }
+    profiles = []
+    combined = dict(expected)
+    stamps = []
+    for name in ('consoles', 'tpm2', 'tpm2-provisioning-failure', 'manual', 'rootless'):
+        record = value(directory / f'vm-{name}.json')
+        require(
+            all(record.get(key) == val for key, val in expected.items()),
+            'VM shard has different inputs or failed.',
+        )
+        stamp = dt.datetime.fromisoformat(record['assessed_at'])
+        require(
+            stamp.tzinfo and dt.timedelta(0) <= now - stamp <= dt.timedelta(hours=6),
+            'VM shard is stale.',
+        )
+        stamps.append(stamp)
+        if name == 'consoles':
+            combined['factory_consoles'] = record['factory_consoles']
+        else:
+            (profile,) = record['profiles']
+            require(
+                profile['profile']
+                == {
+                    'tpm2': 'tpm2-ab',
+                    'tpm2-provisioning-failure': 'tpm2-provisioning-failure',
+                    'manual': 'manual-encryption',
+                    'rootless': 'rootless-administration',
+                }[name],
+                'Unexpected VM shard profile.',
+            )
+            profiles.append(profile)
+    combined.update(profiles=profiles, assessed_at=min(stamps).isoformat())
+    publish(directory / 'native-qualification.json', canonical(combined))
 
 
 def _check_native(directory: Path, project: Path, now: dt.datetime) -> None:
@@ -619,7 +664,10 @@ def main() -> None:
     """Combine native qualification evidence with the build platform assessment."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--directory', type=Path, required=True)
+    parser.add_argument('--combine-vm-profiles', action='store_true')
     args = parser.parse_args()
+    if args.combine_vm_profiles:
+        combine_vm_profiles(args.directory, Path(__file__).resolve().parents[2])
     qualified = qualify(args.directory, Path(__file__).resolve().parents[2], os.environ)
     sys.stdout.write(
         (

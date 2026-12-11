@@ -14,7 +14,6 @@ from automation.common import (
     digest,
     document,
     now,
-    osv_queries,
     pages,
     require,
     run,
@@ -79,47 +78,22 @@ def findings(raw: bytes) -> list:
 
 def covered(binary: str, observed: list[tuple[str, str, str]], root: Path, previous: dict) -> list:
     """Identify published findings lacking a corresponding source remediation."""
-    alloy = document((root / 'builders/alloy/source.json').read_bytes())
-    selection = document((root / 'build-inputs.json').read_bytes())
-    proposed = {}
-    if binary in ('alloy', 'alloy-beyla'):
-        proposed = {n: p['version'] for n, p in alloy['security_modules'].items()}
-        proposed['stdlib'] = alloy['go_version'].removeprefix('go')
-    elif binary in ('prometheus-node-exporter', 'prometheus-chrony-exporter'):
-        component = binary.removeprefix('prometheus-')
-        exporter = document((root / 'builders' / component / 'source.json').read_bytes())
-        proposed['stdlib'] = exporter['go_version'].removeprefix('go')
-    else:
+    if binary not in (
+        'alloy',
+        'alloy-beyla',
+        'prometheus-node-exporter',
+        'prometheus-chrony-exporter',
+    ):
+        selection = document((root / 'build-inputs.json').read_bytes())
         component = 'discovery-bridge' if binary == 'discovery-bridge' else 'router-policy-agent'
         if selection['component_releases'][component] != previous['component_releases'][component]:
-            # component_selection already authenticated a newly qualified release;
-            # image qualification rescans the exact replacement binaries.
+            # Qualification rescans the authenticated replacement release.
             return []
-    blockers = []
-    for identity, module, installed in observed:
-        selected = proposed.get(module)
-        if selected and version(selected) > version(installed):
-            old, new = osv_queries(
-                [
-                    {'package': {'ecosystem': 'Go', 'name': module}, 'version': value}
-                    for value in (installed, selected)
-                ]
-            )
-            if identity in {v['id'] for v in old.get('vulns', [])} and identity not in {
-                v['id'] for v in new.get('vulns', [])
-            }:
-                continue
-        blockers.append(
-            binary
-            + ': '
-            + identity
-            + ' in '
-            + module
-            + ' '
-            + installed
-            + '; no verified fix is covered by the proposed inputs'
-        )
-    return blockers
+
+    return [
+        f'{binary}: {identity} in {module} {installed}; review the replacement package'
+        for identity, module, installed in observed
+    ]
 
 
 def reconcile(root: Path, tools: Path, previous: dict) -> None:
@@ -225,7 +199,14 @@ def reconcile(root: Path, tools: Path, previous: dict) -> None:
                 timeout=300,
             )
             observed = findings(result.stdout)
-            blockers.extend(covered(name, observed, root, previous))
+            component = 'alloy' if name == 'alloy-beyla' else name.removeprefix('prometheus-')
+            vendor = (
+                component in ('alloy', 'chrony-exporter', 'node-exporter')
+                and old['custom']['components'].get(component, {}).get('distribution')
+                == 'upstream-release'
+            )
+            if not vendor:
+                blockers.extend(covered(name, observed, root, previous))
             if os.environ.get('LANRITH_EVIDENCE_DIR'):
                 destination = Path(os.environ['LANRITH_EVIDENCE_DIR'])
                 destination.mkdir(parents=True, exist_ok=True)
@@ -237,6 +218,7 @@ def reconcile(root: Path, tools: Path, previous: dict) -> None:
                             'release': release['html_url'],
                             'selection_sha256': digest((work / 'selection.json').read_bytes()),
                             'binary': name,
+                            'awaiting_upstream': observed if vendor else [],
                             'response_sha256': digest(result.stdout),
                             'retrieved_at': now(),
                         }

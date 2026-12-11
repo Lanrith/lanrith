@@ -165,15 +165,12 @@ def _install_resolver_binaries(base: Path) -> tuple[dict, dict, str]:
             shutil.copyfile(candidates / target.name, target)
             target.chmod(0o755)
     version = run('/usr/sbin/unbound', '-V').stdout.decode()
-    selected_version = [
-        line.split('=', 1)[1]
-        for line in (ROOT / 'builders/unbound-source.lock').read_text().splitlines()
-        if line.startswith('UNBOUND_UPSTREAM_VERSION=')
+    selected = json.loads((ROOT / 'security/policy.json').read_bytes())['required_exact_packages'][
+        'unbound'
     ]
+    upstream = selected.split(':')[-1].rsplit('-', 1)[0]
     require(
-        len(selected_version) == 1
-        and '--enable-dnstap' in version
-        and version.splitlines()[0] == 'Version ' + selected_version[0],
+        '--enable-dnstap' in version and version.splitlines()[0] == 'Version ' + upstream,
         'Selected native resolver differs or lacks dnstap.',
     )
     return subject, base_binaries, version

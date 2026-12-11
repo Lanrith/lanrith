@@ -5,6 +5,14 @@ on:
     branches: [main]
   workflow_dispatch:
   workflow_call:
+    inputs:
+      package-qualification:
+        type: boolean
+        default: false
+    outputs:
+      package-job-name:
+        description: Package check name required by the PR base
+        value: ${{ jobs.workflows.outputs.package-job-name }}
 permissions:
   contents: read
 cache-mode: none
@@ -16,10 +24,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: .go-version
-          cache: false
       - name: Install test tools
         run: |
           sudo apt-get update -qq
@@ -28,13 +32,10 @@ jobs:
           "$RUNNER_TEMP/test-env/bin/pip" install --only-binary=:all: --require-hashes -r requirements.txt -r requirements-dev.txt
       - name: Install the pinned exporter for the native Chrony test
         run: |
-          revision=$(jq -er '.commit' builders/chrony-exporter/source.json)
-          GOBIN="$RUNNER_TEMP/ntp-tools" go install "github.com/superq/chrony_exporter@$revision"
+          python3 -m lanrith.build.packages.published chrony-exporter "$RUNNER_TEMP/ntp-tools"
           sudo install -m 0755 "$RUNNER_TEMP/ntp-tools/chrony_exporter" /usr/bin/prometheus-chrony-exporter
       - name: Python formatting, lint, package boundaries and unit tests
         run: make -k check-python PYTHON="$RUNNER_TEMP/test-env/bin/python" RUFF="$RUNNER_TEMP/test-env/bin/ruff"
-      - name: Replay a security update with the pinned npm resolver and offline feeds
-        run: '"$RUNNER_TEMP/test-env/bin/python" tests/native/automation/npm_resolver.py'
       - name: Source checks and native service parsers
         run: |
           python3 scripts/checks/check_source.py
@@ -82,10 +83,23 @@ jobs:
           ${{ matrix.python }} -m unittest tests.unit.build.release.test_workstation -v
   workflows:
     runs-on: ubuntu-24.04
+    outputs:
+      package-job-name: ${{ steps.package-name.outputs.name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: ${{ inputs.package-qualification && 2 || 1 }}
+      - id: package-name
+        name: Read the package check name required by the PR base
+        if: inputs.package-qualification && github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git show "$BASE_SHA:security/update-policy.json" |
+            jq -er '.required_workflows[".github/workflows/package-check.yml"]
+                    | map(select(. == "Verify published packages and build TAYGA" or . == "Unsigned package compilation"))
+                    | if length == 1 then "name=" + .[0] else error("Unknown package check name") end' >> "$GITHUB_OUTPUT"
       - name: Validate workflow security invariants
         run: python3 scripts/checks/check_workflows.py
       - name: Validate GitHub Actions syntax

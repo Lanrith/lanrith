@@ -12,7 +12,6 @@ on:
       - tests/fixtures/automation/**
       - tests/unit/automation/**
       - security/update-policy.json
-      - builders/alloy/source.json
       - .github/workflows/automation-canary.yml
 permissions:
   contents: read

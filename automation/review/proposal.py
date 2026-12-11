@@ -26,10 +26,8 @@ from automation.common import (
     version,
 )
 from automation.dependencies import (
-    embedded_go,
     go_dependencies,
     inputs,
-    native_sources,
     npm_toolchain,
     published_go,
     python_dependencies,
@@ -639,53 +637,15 @@ def _update_project_toolchains(root: Path, policy: dict, reasons: list) -> None:
 
 
 def _update_builder_go_versions(root: Path, policy: dict, reasons: list) -> None:
-    for name in (
-        'builders/alloy/source.json',
-        'builders/node-exporter/source.json',
-        'builders/chrony-exporter/source.json',
-    ):
-        path = root / name
-        pin = document(path.read_bytes())
-        current = pin['go_version'].removeprefix('go')
-        selected, found = inputs.go_security_update(current, policy['go_branches'])
-        reasons.extend(found)
-        if selected != current:
-            pin['go_version'] = ('go' if 'builder' in pin else '') + selected
-            pin['builder' if 'builder' in pin else 'go_image'] = inputs.image(
-                'golang', selected + '-bookworm'
-            )
+    # The mkosi builder still uses this Go image to compile the age adapter.
+    path = root / 'builders/mkosi/go-toolchain.json'
+    pin = document(path.read_bytes())
+    selected, found = inputs.go_security_update(pin['go_version'], policy['go_branches'])
+    reasons.extend(found)
+    if selected != pin['go_version']:
+        pin['go_version'] = selected
+        pin['go_image'] = inputs.image('golang', selected + '-bookworm')
         path.write_bytes(canonical(pin))
-
-
-def _update_alloy_dependencies(root: Path, policy: dict, reasons: list) -> dict:
-    alloy = root / 'builders/alloy/source.json'
-    pin = document(alloy.read_bytes())
-    selected, found = inputs.node_security_update(
-        pin['node_version'],
-        policy['node_branches'],
-        allow_minor=policy.get('automatic_minor_security_updates', False),
-    )
-    reasons.extend(found)
-    if selected != pin['node_version']:
-        pin['node_version'] = selected
-        pin['node_image'] = inputs.image('node', selected + '-bookworm')
-        alloy.write_bytes(canonical(pin))
-    patch = root / 'builders/alloy/ui-dependencies.patch'
-
-    previous_modules = pin['security_modules']
-    pin['security_modules'], embedded_reasons = embedded_go.update(
-        previous_modules, allow_minor=policy.get('automatic_minor_security_updates', False)
-    )
-    reasons.extend(embedded_reasons)
-    updated, found = npm_updates(pin, patch.read_bytes(), policy)
-    if updated != patch.read_bytes() or pin['security_modules'] != previous_modules:
-        prefix, separator, number = pin['package_version'].rpartition('+lanrith')
-        require(separator and number.isdigit(), 'Alloy package has no reviewed local revision.')
-        pin['package_version'] = prefix + '+lanrith' + str(int(number) + 1)
-        patch.write_bytes(updated)
-        alloy.write_bytes(canonical(pin))
-    reasons.extend(found)
-    return pin
 
 
 def _update_debian_snapshot(root: Path, tools: Path, reasons: list, blocked: list | None) -> None:
@@ -698,14 +658,6 @@ def _update_debian_snapshot(root: Path, tools: Path, reasons: list, blocked: lis
         return
     if found:
         refresh_snapshot(root)
-        unbound_fixes = {r['fixed'] for r in found if r['package'] == 'unbound'}
-        if unbound_fixes:
-            require(
-                len(unbound_fixes) == 1,
-                'Unbound advisories disagree on the required source version.',
-            )
-            path = root / 'builders/unbound-source.lock'
-            path.write_bytes(native_sources.unbound(path.read_bytes(), unbound_fixes.pop()))
         reasons.extend(found)
 
 
@@ -734,14 +686,11 @@ def _update_component_releases(root: Path, reasons: list) -> dict:
     return selection
 
 
-def _write_package_policy(root: Path, pin: dict, selection: dict) -> None:
+def _write_package_policy(root: Path, pin: dict, selection: dict, reasons: list) -> None:
     security_path = root / 'security/policy.json'
     security = document(security_path.read_bytes())
     versions = {'alloy': pin['package_version']}
-    unbound_version = inputs.lock_values((root / 'builders/unbound-source.lock').read_bytes())[
-        'UNBOUND_VERSION'
-    ]
-    versions.update(dict.fromkeys(('unbound', 'libunbound8', 'unbound-anchor'), unbound_version))
+    versions.update(inputs.unbound_versions(reasons))
     for component, selected in selection['component_releases'].items():
         for name in (
             ['discovery-bridge']
@@ -751,7 +700,8 @@ def _write_package_policy(root: Path, pin: dict, selection: dict) -> None:
             versions[name] = selected['tag'][1:]
     for name, value in versions.items():
         security['required_exact_packages'][name] = value
-        security['local_package_sources'][name]['version'] = value
+        if name in security['local_package_sources']:
+            security['local_package_sources'][name]['version'] = value
     security_path.write_bytes(canonical(security))
 
 
@@ -782,10 +732,10 @@ def propose(
     _update_project_toolchains(root, policy, reasons)
     if repo == 'Lanrith/lanrith':
         _update_builder_go_versions(root, policy, reasons)
-        pin = _update_alloy_dependencies(root, policy, reasons)
+        pin = document((root / 'builders/published-packages.json').read_bytes())['alloy']
         _update_debian_snapshot(root, tools, reasons, blocked)
         selection = _update_component_releases(root, reasons)
-        _write_package_policy(root, pin, selection)
+        _write_package_policy(root, pin, selection, reasons)
 
         published_go.reconcile(root, tools, document(before['build-inputs.json']))
     if (root / 'go.mod').exists():

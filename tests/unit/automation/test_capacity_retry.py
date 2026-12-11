@@ -169,7 +169,7 @@ class CapacityFixture:
             pull_requests=[{'number': 48, 'head': {'sha': HEAD}, 'base': {'sha': SOURCE}}],
         )
         self.event['workflow_run'] = self.run.copy()
-        self.jobs['jobs'][0]['name'] = 'Unsigned package compilation'
+        self.jobs['jobs'][0]['name'] = 'Verify published packages and build TAYGA'
 
     def execute(
         self,

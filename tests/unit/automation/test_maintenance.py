@@ -15,7 +15,6 @@ from unittest.mock import MagicMock, patch
 from automation import common
 from automation.common import MaintenanceError, canonical, digest, document, safe_path
 from automation.dependencies import inputs
-from automation.dependencies.native_sources import validate_unbound
 from automation.maintenance import cleanup
 from automation.release import evidence, releases
 from automation.review import controller as review
@@ -194,13 +193,14 @@ class InputPolicyTests(unittest.TestCase):
             with self.subTest(path=name), self.assertRaises(MaintenanceError):
                 self.validate(name, b'old', b'new')
 
-    def test_alloy_source_replacement_cannot_hide_in_an_allowed_json_path(self) -> None:
-        """Alloy source replacement cannot hide in an allowed JSON path."""
-        old = document((ROOT / 'builders/alloy/source.json').read_bytes())
-        new = dict(old, commit='f' * 40)
+    def test_published_package_pin_changes_require_human_review(self) -> None:
+        """Require human review when selecting a new published vendor package."""
+        path = 'builders/published-packages.json'
+        old = document((ROOT / path).read_bytes())
+        new = dict(old, vpp_version='0.0.0')
 
         with self.assertRaises(MaintenanceError):
-            self.validate('builders/alloy/source.json', canonical(old), canonical(new))
+            self.validate(path, canonical(old), canonical(new))
 
     def test_policy_cannot_enforce_with_the_author_as_reviewer(self) -> None:
         """Policy cannot enforce with the author as reviewer."""
@@ -497,16 +497,6 @@ class EvidenceRetentionTests(unittest.TestCase):
                         gzip.decompress(archive.extractfile(raw).read()), response.read.return_value
                     )
                     self.assertEqual(len(members), 2)
-
-    def test_native_source_cannot_rotate_signing_authority_in_a_security_update(self) -> None:
-        """Native source cannot rotate signing authority in a security update."""
-        original = (ROOT / 'builders/unbound-source.lock').read_bytes()
-        changed = original.replace(
-            b'UNBOUND_RELEASE_KEY_FINGERPRINT=', b'UNBOUND_RELEASE_KEY_FINGERPRINT=F'
-        )
-
-        with self.assertRaises(MaintenanceError):
-            validate_unbound(original, changed, [])
 
     def test_cleanup_rechecks_reruns_before_any_delete(self) -> None:
         """Recheck workflow reruns before deleting any cleanup candidate."""

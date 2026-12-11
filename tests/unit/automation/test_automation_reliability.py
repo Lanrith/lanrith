@@ -94,18 +94,6 @@ class PublishedCoverageTests(unittest.TestCase):
         self.assertEqual(len(result), 1)
         self.assertIn('example.org/unlisted', result[0])
 
-    def test_increased_version_does_not_clear_an_advisory_that_still_applies(self) -> None:
-        """Increased version does not clear an advisory that still applies."""
-        findings = [('GO-2026-1234', 'go.opentelemetry.io/otel', 'v1.46.0')]
-        affected = {'vulns': [{'id': 'GO-2026-1234'}]}
-        for response, blocked in (
-            ([affected, {}], False),
-            ([affected, affected], True),
-            ([{}, {}], True),
-        ):
-            with patch.object(published_go, 'osv_queries', return_value=response):
-                self.assertEqual(bool(published_go.covered('alloy', findings, ROOT, {})), blocked)
-
 
 class PythonUpdateTests(unittest.TestCase):
     """Exercise Python security updates against pinned inputs and advisory fixes."""

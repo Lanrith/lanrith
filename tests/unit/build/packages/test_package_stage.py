@@ -24,14 +24,13 @@ class PackageStageTests(unittest.TestCase):
         (work / 'packages').mkdir(parents=True)
         output.mkdir()
         for name in (
-            'pam_rssh.so',
-            'pam-rssh.notices.txt',
+            'pam-rssh_1.2.3-2_amd64.deb',
             'alloy-beyla.scan',
             'alloy_1.0_amd64.deb',
             'example_2.0~rc1-1~bpo13+2_amd64.deb',
         ):
             (work / 'packages' / name).write_bytes(('synthetic ' + name).encode())
-        (work / 'packages/pam_rssh.so').chmod(0o755)
+        (work / 'packages/pam-rssh_1.2.3-2_amd64.deb').chmod(0o755)
         for name in (
             'builder.tar',
             'build-cache.json',
@@ -65,13 +64,15 @@ class PackageStageTests(unittest.TestCase):
 
             self.assertEqual(self.restore(root, source, project), builder)
             self.assertEqual(
-                (root / 'native/packages/pam_rssh.so').read_bytes(), b'synthetic pam_rssh.so'
+                (root / 'native/packages/pam-rssh_1.2.3-2_amd64.deb').read_bytes(),
+                b'synthetic pam-rssh_1.2.3-2_amd64.deb',
             )
             backport = root / 'native/packages/example_2.0~rc1-1~bpo13+2_amd64.deb'
 
             self.assertEqual(backport.read_bytes(), ('synthetic ' + backport.name).encode())
             self.assertEqual(
-                stat.S_IMODE((root / 'native/packages/pam_rssh.so').stat().st_mode), 0o755
+                stat.S_IMODE((root / 'native/packages/pam-rssh_1.2.3-2_amd64.deb').stat().st_mode),
+                0o755,
             )
             self.assertEqual(
                 (root / 'native-output/builder.tar').read_bytes(), b'synthetic builder.tar'

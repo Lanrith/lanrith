@@ -31,7 +31,7 @@
       "result": "satisfied-by-design"
     },
     "isolated-caches": {
-      "evidence": "Cache-service extraction is isolated on a disposable read-only-cache runner. The separate package compilation VM authenticates SHA-256 provenance for both cache subjects, pins repository/main/hosted/source/signer identity, and independently compares producer Python, container recipes, Alloy definitions and workflows with GitHub source. Exact input identities govern complete image reuse; BuildKit keys govern remaining layers. Alloy also requires matching installed tool/header/library/loader bytes. Compilation uses no privileged containers. Package and cache outputs are sealed and uploaded by immutable artifact ID before a different VM performs privileged image and boot qualification. The signing job receives cache data directly from the compiler job and attests/saves it only after the native job records production qualification. Native code cannot change the compiler job artifact or its control-plane output. Build workers have cache-mode none; restore is read-only and signing/save is write-only. Invalid or unavailable cache data falls back to a clean build; reports, scans and native qualification are fresh.",
+      "evidence": "Cache-service extraction is isolated on a disposable read-only-cache runner. The separate package compilation VM authenticates SHA-256 provenance for both cache subjects, pins repository/main/hosted/source/signer identity, and independently compares producer Python, builder inputs and workflows with GitHub source. Exact input identities govern complete image reuse; BuildKit keys govern remaining layers. Compilation uses no privileged containers. Package and cache outputs are sealed and uploaded by immutable artifact ID before a different VM performs privileged image and boot qualification. The signing job receives cache data directly from the compiler job and attests/saves it only after the native job records production qualification. Native code cannot change the compiler job artifact or its control-plane output. Build workers have cache-mode none; restore is read-only and signing/save is write-only. Invalid or unavailable cache data falls back to a clean build; reports, scans and native qualification are fresh.",
       "result": "satisfied-by-design"
     },
     "isolated-concurrent-builds": {
@@ -70,15 +70,15 @@
   "result": "design-assessed",
   "reviewed_workflows": {
     ".github/workflows/archive-evidence.yml": "57767221fbec91e620559625267c0b9865a8ebd9b3cf0ba68b9683ed24a056d4",
-    ".github/workflows/automation-canary.yml": "f596af19a8632cb0d5fce6aaca71e4d5e9566d8143d4874911394dd7c8888876",
-    ".github/workflows/build-base.yml": "9e2f8cfd75079aad561afee5a3dc038da33de3b8111fbc40bc906c355d8a1e13",
-    ".github/workflows/check.yml": "06363fd5a3f85aed45636d5259fcdc9287b805cdd544d5212a4b72bbc5879840",
+    ".github/workflows/automation-canary.yml": "3a43c2aef4ab43557a546731023c9ab8240b42e1b7954979f462b30bb64a2a28",
+    ".github/workflows/build-base.yml": "9457e2f1ac590f00ebeb3d7fcbda409c8549473a8114d88ad7b4ad05e3eebb0d",
+    ".github/workflows/check.yml": "55bf18bfbc94fb32e39fe12ee74bc51ff259e551a58ef89212e9d8097a1ee3d5",
     ".github/workflows/consumer-qualification.yml": "97106dcd516a8baeaaf00b2428f60f173b9f3e2d798b4e756be0b6ab0f49744b",
     ".github/workflows/maintenance-reconcile.yml": "906d5d6b13f1fa869c1ee4ee49005505684c2447e9b726deb77fbbcc41b52d75",
     ".github/workflows/prepare-workflow-updates.yml": "2fcd45f39a3bc8b7ad8ec2455f4e5763e9d2fab8f936c958db8a815f5c4b113f",
     ".github/workflows/publish-release.yml": "e5b90eac0e27b239f0410f5f5de70277f6c05dc6b40e08da1e40507106613b80",
     ".github/workflows/release.yml": "648fc4cac2fd0a10ac9bd4b210d547785688efd23a1bebe29373b10260764063",
-    ".github/workflows/restore-cache.yml": "4768ec8e668dbd8a37246bd5094ba2f9ff1d9ae9e8a7560848973f4645c0c572",
+    ".github/workflows/restore-cache.yml": "d7523727f2953644f723d3163ce5327ace56f78d4365a7bc36fa4faf642647d3",
     ".github/workflows/retry-runner-capacity.yml": "15a16c3951cf4ec9633b38502122d3c204fd1a42438d0eb4e2f1cdb3d37504a2",
     ".github/workflows/security-proposal.yml": "11447af71497b8ba784176659f6fd4675effca83b33130eb9e7a9384dce62c43",
     ".github/workflows/security-review.yml": "7bebd46e8cd75b993c546acbdb2867562d7cd662c32d41938db18d4bf30f0b89"

@@ -118,11 +118,12 @@ class StageWorkspace:
                 'build-cache.json',
                 'custom-security.json',
                 'package-checkpoint.json',
-                'packages/pam_rssh.so',
-                'packages/pam-rssh.notices.txt',
                 'packages/alloy-beyla.scan',
             }
             <= names
+            and any(
+                name.startswith('packages/pam-rssh_') and name.endswith('.deb') for name in names
+            )
             and any(name.startswith('packages/alloy_') and name.endswith('.deb') for name in names),
             'Package stage is incomplete.',
         )

@@ -62,7 +62,7 @@ const acceptTypes = ['application/json',
 def main() -> None:
     """Exercise detection, pinned resolution, independent validation and outage rejection."""
     fixture = document((ROOT / 'tests/fixtures/automation/npm-resolver.json').read_bytes())
-    pin = document((ROOT / 'builders/alloy/source.json').read_bytes())
+    pin = fixture['toolchain']
     policy = document((ROOT / 'security/update-policy.json').read_bytes())
     source = {
         'package.json': json.dumps(fixture['package']).encode(),

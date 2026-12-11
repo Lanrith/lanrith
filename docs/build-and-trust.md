@@ -29,32 +29,17 @@ advanced integrations require their own qualification.
 After changing a release workflow, reassess its controls and update the hashes
 in `security/slsa-assessment.json`. A stale assessment blocks publication.
 
-GitHub Actions caching saves package-builder images with BuildKit's inline
-cache metadata, plus up to 4 GiB of Alloy compiler objects. It does not retain
+GitHub Actions caches the mkosi and TAYGA builder images with BuildKit's inline
+cache metadata. It does not retain
 owner inputs, signing keys, test VMs, filesystem output or security reports.
 Each compressed cache handoff is limited to 5 GiB; cache storage remains subject
 to GitHub's repository quota and eviction policy. No paid storage is enabled by
 the workflow. The first build and an evicted cache require a full build.
 
-The cache service is an untrusted download source. A separate runner restores
-its archive and forwards only opaque files by immutable artifact ID. The fresh
-build VM verifies both cache subjects with GitHub/Sigstore provenance, requiring
-this repository, hosted runners, `main`, and the exact source and signer commit.
-It independently checks the producer's Python code, container recipes, Alloy
-source definitions and workflows against GitHub's source tree. A signature from
-an incompatible historical workflow is insufficient. Cached Docker imports can
-create only the selected Lanrith tags; they cannot replace pinned base images.
-
-An image with the same complete input identity is reused directly. BuildKit
-matches other available image layers against their build inputs. Alloy compiler reuse
-also requires identical reviewed source definitions and a fingerprint of the
-installed tools, headers, C libraries, loader configuration and symlink choices.
-The compiler key also includes the reviewed Debian, Go and Node OCI digests;
-a different base cannot substitute matching probe output.
-A new Debian snapshot can reuse compiler data when those actual bytes remain
-identical. A compiler, library or Alloy source change forces the affected work
-to rebuild. Source checkouts and dependency verification remain fresh. Alloy's
-behavior tests use `-count=1` so a compiler cache cannot suppress test execution.
+The fresh package runner verifies the cache subjects against GitHub provenance for
+the exact hosted main producer. An identical mkosi or TAYGA input set can reuse
+its recorded image. A cold build reconstructs those two images. Each build
+downloads the reviewed vendor artifacts and scans the binaries it will install.
 
 Package compilation runs without privileged containers on its own VM. It seals
 and uploads package and cache data by immutable artifact ID. Image assembly and
@@ -71,8 +56,7 @@ Cache export failure does not block an otherwise qualified release.
 
 The manual Package qualification workflow accepts `cold_build: true` to ignore
 cross-run data. Use it to compare a clean qualification with a warm run. The
-release's `build-cache.json` records cache admission, and Alloy evidence records
-whether its compiler cache was used. Cache hits alone are not a performance
+release's `build-cache.json` records cache admission. Cache hits alone are not a performance
 measurement; compare completed hosted runs before reporting a time saving.
 
 `platform.lock` pins the Lanrith repository, release, source commit, signer
@@ -81,26 +65,29 @@ matching builder digest. `gh attestation verify` enforces the repository,
 trusted workflow, exact source/signer commits, GitHub OIDC issuer and hosted
 runners. Replacing a mutable tag does not replace those trusted bytes.
 
-Alloy is built with its complete component registry, embedded UI and matching
-Beyla source. Reviewed dependency patches, supported compiler versions and
-unstripped Go symbols keep the binary scanner's coverage precise. The embedded
-Beyla executable is retained outside the router filesystem as an independent
-scan subject. Packaging and base admission both verify its digest and unique
-byte range inside the actual Alloy executable. The deployed image contains
-one embedded Beyla payload; it does not need a duplicate scan-only executable. UI, Cargo,
-Java and upstream-source advisory checks supplement Go and Debian coverage.
-The SBOM records these dependency graphs; package notices retain upstream
-licenses, including any reviewed correction for an omitted archive notice.
+The package stage installs Grafana's Alloy Debian release, FD.io's VPP Debian
+packages and the PAM-RSSH Trixie package. The exporters ship as upstream Linux
+amd64 archives. Packaging puts their published binaries, licenses and available
+notices at the paths used by the image. Debian's signed Trixie snapshots supply
+Unbound. TAYGA retains its local checksum fix. The package job publishes the check
+name required by the PR base revision so a policy rename can qualify its own change.
 
-Security-only proposals run every six hours across Lanrith and its two component
-repositories. They select authenticated fixes on existing supported patch lines,
-preserve checksum and signature verification, and record the advisory, exact
-input changes and policy revision. Existing npm fixes outside the approved patch
-set can be proposed for human review, including a same-major minor migration.
-These retain the direct dependency set, locked graph and installation behavior.
-Native source upgrades and workflow or policy
-changes require human review. Upstream source candidates in
-`docs/upstream-proposals.json` remain review proposals.
+The reviewed artifact URLs, sizes and SHA-256 digests are in
+`builders/published-packages.json`. The VPP install disables the package's
+immediate sysctl reload, and image finalization removes the vendor hugepage
+reservation. Each PR runs the TPM2 A/B update sequence, the independent TPM2 provisioning-failure
+probe, manual encryption, rootless administration and console provisioning on separate
+runners against the same filesystem and initrd.
+The admission job checks every profile, input digest and report timestamp.
+
+Vendor Go binaries and Alloy's embedded Beyla executable are scanned each run.
+The SBOM includes their actual Go modules, Alloy's UI, the embedded Java agent's
+dependencies and PAM's Cargo dependencies. The build and retained-release scans
+record third-party dependency findings for vendor follow-up. When a dependency has findings and the publisher ships a newer release, the
+gate requires review of the newer package. Scanner outages and Lanrith component findings
+still block qualification. Vendor package changes require human review.
+Security proposals continue to cover Debian, project toolchains and Lanrith's
+own published components.
 
 A separate restricted App inspects the actual PR bytes and fresh GitHub
 qualification results. The initial rollout is report-only. Once the pilot is

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build and rescan non-Debian packages; no retained reports grant admission."""
+"""Stage published packages and scan the exact binaries selected for the image."""
 
 from __future__ import annotations
 
@@ -7,22 +7,22 @@ import argparse
 import datetime as dt
 import hashlib
 import json
-import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import zipfile
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import tomllib
 
-from lanrith.build.packages import advisories, apt_security
+from automation.dependencies.published_go import findings
+from lanrith.build.packages import advisories, npm_advisories, published
 from lanrith.build.packages.sbom import go_modules
-from lanrith.build.resources import build_cache, build_resources
 from lanrith.contracts.release.release import canonical, file_record, require
-from scripts.build.build_base import locks
 
 if TYPE_CHECKING:
     from typing import Unpack
@@ -49,12 +49,9 @@ def _package_exporter(work: Path, output: Path, version: str, component: str) ->
         (root / ('usr/share/doc/' + name)).mkdir(parents=True)
         shutil.copyfile(work / component.replace('-', '_'), root / ('usr/bin/' + name))
         (root / ('usr/bin/' + name)).chmod(0o755)
-        shutil.copyfile(
-            work / component / 'LICENSE', root / ('usr/share/doc/' + name + '/copyright')
-        )
-        shutil.copyfile(
-            work / 'exporter-notices.txt', root / ('usr/share/doc/' + name + '/THIRD-PARTY-NOTICES')
-        )
+        shutil.copyfile(work / 'LICENSE', root / ('usr/share/doc/' + name + '/copyright'))
+        if (work / 'NOTICE').is_file():
+            shutil.copyfile(work / 'NOTICE', root / ('usr/share/doc/' + name + '/NOTICE'))
         (root / 'DEBIAN/control').write_text(
             f'Package: {name}\nVersion: {version}\nArchitecture: amd64\n'
             'Maintainer: Lanrith <maintainers@lanrith.org>\nSection: net\nPriority: optional\n'
@@ -65,246 +62,221 @@ def _package_exporter(work: Path, output: Path, version: str, component: str) ->
         return package
 
 
-def _upstream_reviews() -> dict:
-    reports = {}
-    for component, repository, patched in (
-        ('vpp', 'FDio/vpp', {'GHSA-rc9p-89wj-mx7h'}),
-        ('tayga-internal', 'apalrd/tayga', set()),
-    ):
-        feed = run(
-            'gh',
-            'api',
-            'repos/' + repository + '/security-advisories',
-            '--paginate',
-            capture_output=True,
-            text=True,
-        ).stdout
-        records = json.loads(feed)
-        require(
-            isinstance(records, list) and all(item.get('ghsa_id') in patched for item in records),
-            'An upstream native component has an unreviewed advisory.',
-        )
-        reports[component] = {
-            'advisory_feed_sha256': hashlib.sha256(feed.encode()).hexdigest(),
-            'reviewed_patches': sorted(patched),
-        }
+def _vendor_go(binary: Path, scanner: str, revisions: dict[str, str] | None = None) -> tuple:
+    metadata = json.loads(run('go', 'version', '-m', '-json', binary, capture_output=True).stdout)
+    for dependency in metadata['Deps']:
+        selected = dependency.get('Replace', dependency)
+        if selected.get('Version') == '(devel)':
+            require(revisions and dependency['Path'] in revisions, 'Unidentified local Go module.')
+            selected.update(Path=dependency['Path'], Version=revisions[dependency['Path']])
+    modules = go_modules(metadata)
+
+    raw = run(scanner, '-json', '-mode=binary', binary, capture_output=True).stdout
+    observed = findings(raw)
+    return modules, {
+        'disposition': 'awaiting-upstream' if observed else 'clear',
+        'findings': observed,
+        'response_sha256': hashlib.sha256(raw).hexdigest(),
+    }
+
+
+def _advisory_feed(repository: str) -> list:
+    raw = run(
+        'gh',
+        'api',
+        '--paginate',
+        '--slurp',
+        'repos/' + repository + '/security-advisories',
+        capture_output=True,
+    ).stdout
+    pages = json.loads(raw)
     require(
-        file_record(ROOT / 'builders/patches/GHSA-rc9p-89wj-mx7h.patch')['sha256']
-        == locks(ROOT / 'builders/vpp-source.lock')['VPP_SECURITY_PATCH_SHA256'],
-        'Reviewed VPP security patch differs from its lock.',
+        isinstance(pages, list) and all(isinstance(page, list) for page in pages),
+        'Invalid vendor advisory feed.',
     )
+    return [item for page in pages for item in page]
+
+
+def _alloy_source_reviews() -> dict:
+    feeds = {}
+    for repository in (
+        'grafana/alloy',
+        'grafana/beyla',
+        'grafana/opentelemetry-ebpf-instrumentation',
+        'open-telemetry/opentelemetry-ebpf-instrumentation',
+    ):
+        records = _advisory_feed(repository)
+        require(
+            repository != 'grafana/alloy' or not records,
+            'Review the Alloy product advisory against the selected release.',
+        )
+        feeds[repository] = [
+            {'id': item['ghsa_id'], 'affected': item['vulnerabilities']} for item in records
+        ]
+    return feeds
+
+
+def _upstream_reviews(pins: dict, output: Path) -> dict:
+    reports = {}
+    for component, repository in (('vpp', 'FDio/vpp'), ('tayga-internal', 'apalrd/tayga')):
+        records = _advisory_feed(repository)
+        if component == 'vpp':
+            advisories.check_vpp(records, pins['vpp_version'])
+        else:
+            require(not records, 'TAYGA has an unreviewed advisory.')
+        reports[component] = {
+            'advisory_feed_sha256': hashlib.sha256(canonical(records)).hexdigest(),
+            'advisories': [item['ghsa_id'] for item in records],
+        }
+    reports['vpp']['upstream_version'] = pins['vpp_version']
+    for pin in pins['vpp'].values():
+        published.fetch(pin, output / pin['url'].rsplit('/', 1)[1])
     return reports
 
 
-def _build_exporter(work: Path, output: Path, scanner: str, component: str) -> dict:
-    definition = ROOT / 'builders' / component
-    binary = component.replace('-', '_')
-    name = 'prometheus-' + component
-    pin = json.loads((definition / 'source.json').read_text())
-    source = work / component
-    run('git', 'clone', '--depth', '1', '--branch', pin['tag'], pin['repository'], str(source))
-    require(
-        run(
-            'git', '-C', str(source), 'rev-parse', 'HEAD', capture_output=True, text=True
-        ).stdout.strip()
-        == pin['commit'],
-        'Exporter source tag changed.',
-    )
-    patch = definition / 'dependencies.patch'
-    if component == 'node-exporter':
-        run('git', '-C', str(source), 'apply', '--check', str(patch))
-        run('git', '-C', str(source), 'apply', str(patch))
-    shutil.copyfile(ROOT / 'scripts/build/alloy/collect_notices.py', work / 'collect_notices.py')
-    shutil.copyfile(ROOT / 'lanrith/build/packages/go_download.py', work / 'go-download.py')
-    shutil.copyfile(definition / 'build.sh', work / 'build-exporter.sh')
-    run(
-        'docker',
-        'run',
-        '--rm',
-        '--cap-drop',
-        'ALL',
-        '--security-opt',
-        'no-new-privileges',
-        '--user',
-        str(os.getuid()) + ':' + str(os.getgid()),
-        *build_resources.arguments(),
-        *[
-            item
-            for key, value in build_resources.compiler_environment().items()
-            for item in ('--env', key + '=' + value)
-        ],
-        '--env',
-        'GOCACHE=/work/go-cache',
-        '--env',
-        'GOMODCACHE=/work/go-mod',
-        '--env',
-        'GOENV=off',
-        '--env',
-        'LANRITH_GO_VERSION=' + pin['go_version'],
-        '--env',
-        'LANRITH_PACKAGE_VERSION=' + pin['package_version'],
-        '-v',
-        str(work) + ':/work',
-        '-v',
-        str(scanner) + ':/scanner:ro',
-        '-w',
-        '/work/' + component,
-        pin['builder'],
-        'sh',
-        '-ec',
-        'sh /work/build-exporter.sh; /scanner ./... > /work/exporter-source.txt; '
-        f'/scanner -mode=binary /work/{binary} > /work/exporter-binary.txt',
-    )
+def _stage_exporter(work: Path, output: Path, scanner: str, component: str) -> dict:
+    pin = json.loads((ROOT / 'builders' / component / 'source.json').read_bytes())
+    binary = published.exporter(component, work)
+    modules, scan = _vendor_go(binary, scanner)
+    if scan['findings']:
+        require(
+            published.current_release(component, pin['tag'], run) == 'awaiting-upstream',
+            'Review the newer exporter release for outstanding dependency findings.',
+        )
     package = _package_exporter(work, output, pin['package_version'], component)
-    binary_sha = file_record(work / binary)['sha256']
+    name = 'prometheus-' + component
     return {
+        'distribution': 'upstream-release',
         'source_commit': pin['commit'],
-        **({'patch_sha256': file_record(patch)['sha256']} if patch.is_file() else {}),
+        'vendor_tag': pin['tag'],
         'package_sha256': file_record(package)['sha256'],
-        'binary_sha256': {name: binary_sha},
-        'go_modules': {
-            name: go_modules(
-                json.loads(
-                    run(
-                        'go',
-                        'version',
-                        '-m',
-                        '-json',
-                        str(work / binary),
-                        capture_output=True,
-                        text=True,
-                    ).stdout
-                )
-            )
-        },
-        'scans': {
-            name: file_record(work / name)['sha256']
-            for name in ('exporter-source.txt', 'exporter-binary.txt')
-        },
+        'binary_sha256': {name: file_record(binary)['sha256']},
+        'go_modules': {name: modules},
+        'scans': {name: scan},
     }
 
 
-def _build_alloy(work: Path, output: Path) -> dict:
-    run(
-        sys.executable,
-        str(ROOT / 'scripts/build/alloy/build_alloy.py'),
-        '--work',
-        str(work / 'alloy-build'),
-        '--output',
-        str(output),
-        '--evidence',
-        str(work / 'alloy-assessment.json'),
+def _stage_pam(work: Path, output: Path, pin: dict) -> dict:
+    package = published.fetch(
+        pin['package'], output / ('pam-rssh_' + pin['package_version'] + '_amd64.deb')
     )
-    report = json.loads((work / 'alloy-assessment.json').read_text())
-    # The assessed package contains its notices. Release the large source,
-    # vendor and compiler caches before assembling the remaining filesystem.
-    run(
-        'go',
-        'clean',
-        '-modcache',
-        cwd=work,
-        env={
-            **os.environ,
-            'GOENV': 'off',
-            'GOTOOLCHAIN': 'local',
-            'GOMODCACHE': str(work / 'alloy-build/modules'),
-        },
-    )
-    shutil.rmtree(work / 'alloy-build')
-    return report
-
-
-def _build_pam(work: Path, output: Path, inputs: dict) -> dict:
-    pam = work / 'pam'
-    commit = 'fb6e93908fa5c95fbad7682de081bcc70f341216'
-    run('git', 'clone', '--recursive', 'https://github.com/z4yx/pam_rssh.git', str(pam))
-    run('git', '-C', str(pam), 'checkout', '--detach', commit)
-    run('git', '-C', str(pam), 'submodule', 'update', '--init', '--recursive')
-    require(
-        run(
-            'git', '-C', str(pam), 'rev-parse', 'HEAD', capture_output=True, text=True
-        ).stdout.strip()
-        == commit,
-        'PAM source revision differs.',
-    )
-
-    # Query every locked Cargo dependency, including build dependencies.
-    locked = tomllib.loads((pam / 'Cargo.lock').read_text())
-    queries = advisories.cargo_queries(locked)
-    diagnostic = work / 'pam-rssh-osv.json'
-    feed_digest = advisories.assess(queries, diagnostic=diagnostic)
-    notices = pam / 'collect_notices.py'
-    shutil.copyfile(ROOT / 'scripts/build/alloy/collect_notices.py', notices)
-    shutil.copyfile(ROOT / 'builders/pam/.dockerignore', pam / '.dockerignore')
-    apt_identity = apt_security.stage(ROOT, pam, 'bookworm')
-    pam_inputs = {
-        key: inputs[key]
-        for key in (
-            'PAM_RSSH_BUILDER_OCI',
-            'PAM_RSSH_RUST_VERSION',
-            'DEBIAN_BOOKWORM_SNAPSHOT',
-            'DEBIAN_BOOKWORM_SECURITY_SNAPSHOT',
+    lock = published.fetch(pin['cargo_lock'], work / 'Cargo.lock')
+    queries = advisories.cargo_queries(tomllib.loads(lock.read_text()))
+    result = advisories.report(queries)
+    if result['findings']:
+        require(
+            published.current_release('pam-rssh', pin['tag'], run) == 'awaiting-upstream',
+            'Review the newer PAM-RSSH release for outstanding dependency findings.',
         )
-    }
-    identity = hashlib.sha256(
-        canonical(
-            {
-                'arguments': pam_inputs,
-                'commit': commit,
-                'containerfile': file_record(ROOT / 'builders/pam/Containerfile')['sha256'],
-                'context_filter': file_record(ROOT / 'builders/pam/.dockerignore')['sha256'],
-                'apt_security': apt_identity,
-                'notices': file_record(notices)['sha256'],
-            }
-        )
-    ).hexdigest()
-    pam_tag = 'lanrith-pam:' + identity
-    argv = [
-        'docker',
-        'build',
-        '--pull',
-        '--platform',
-        'linux/amd64',
-        '--file',
-        str(ROOT / 'builders/pam/Containerfile'),
-        '--tag',
-        pam_tag,
-    ]
-    argv += build_resources.arguments()
-    argv += build_cache.image_arguments('pam')
-    argv += [
-        argument
-        for key in (
-            'PAM_RSSH_BUILDER_OCI',
-            'PAM_RSSH_RUST_VERSION',
-            'DEBIAN_BOOKWORM_SNAPSHOT',
-            'DEBIAN_BOOKWORM_SECURITY_SNAPSHOT',
-        )
-        for argument in ('--build-arg', key + '=' + inputs[key])
-    ]
-    if not build_cache.reuse_image('pam', pam_tag):
-        run(*argv, str(pam))
-    build_cache.record_image('pam', pam_tag)
-    container = run(
-        'docker', 'create', pam_tag, '/none', capture_output=True, text=True
-    ).stdout.strip()
-    try:
-        run('docker', 'cp', container + ':/libpam_rssh.so', str(output / 'pam_rssh.so'))
-        run(
-            'docker',
-            'cp',
-            container + ':/notices.txt',
-            str(output / 'pam-rssh.notices.txt'),
-        )
-    finally:
-        run('docker', 'rm', container, stdout=subprocess.DEVNULL)
     return {
-        'source_commit': commit,
-        'cargo_lock_sha256': file_record(pam / 'Cargo.lock')['sha256'],
-        'advisory_feed_sha256': feed_digest,
-        'queried_packages': len(queries),
+        'distribution': 'upstream-release',
+        'source_commit': pin['source_commit'],
+        'vendor_tag': pin['tag'],
+        'package_sha256': file_record(package)['sha256'],
+        'cargo_lock_sha256': file_record(lock)['sha256'],
         'queries': queries,
-        'diagnostic': json.loads(diagnostic.read_text()),
+        'advisory_feed_sha256': result['feed_sha256'],
+        'findings': result['findings'],
+    }
+
+
+def _embedded_file(binary: Path, pin: dict, destination: Path) -> None:
+    with binary.open('rb') as source, destination.open('xb') as target:
+        source.seek(pin['offset'])
+        remaining = pin['size']
+        while remaining:
+            block = source.read(min(1024 * 1024, remaining))
+            require(block, 'Incomplete embedded vendor artifact.')
+            remaining -= target.write(block)
+    require(
+        file_record(destination)['sha256'] == pin['sha256'], 'Embedded vendor artifact differs.'
+    )
+
+
+def _java_queries(work: Path, beyla: Path, pin: dict) -> list:
+    deployed = work / 'embedded.jar'
+    _embedded_file(beyla, pin['embedded_java'], deployed)
+    reference = published.fetch(pin['java_agent'], work / 'release.jar')
+
+    # Grafana's JARs have different application resources. Verify every shaded
+    # dependency class against the JAR from the reviewed OBI source revision.
+    def classes(path: Path) -> dict:
+        with zipfile.ZipFile(path) as jar:
+            return {
+                name: hashlib.sha256(jar.read(name)).hexdigest()
+                for name in jar.namelist()
+                if '/net/bytebuddy/' in name and name.endswith('.class')
+            }
+
+    compiled = classes(deployed)
+    require(compiled and compiled == classes(reference), 'Embedded Java dependency classes differ.')
+    manifest = published.fetch(pin['java_manifest'], work / 'build.gradle.kts')
+    dependencies = re.findall(r'implementation\("([^"]+)"\)', manifest.read_text())
+    require(dependencies, 'Missing Java runtime dependencies.')
+    return [
+        {'package': {'ecosystem': 'Maven', 'name': name}, 'version': version}
+        for dependency in dependencies
+        for name, version in [dependency.rsplit(':', 1)]
+    ]
+
+
+def _stage_alloy(work: Path, output: Path, pin: dict, scanner: str) -> dict:
+    package = published.fetch(
+        pin['package'], output / ('alloy_' + pin['package_version'] + '_amd64.deb')
+    )
+    run('dpkg-deb', '--extract', package, work / 'alloy')
+    binary = work / 'alloy/usr/bin/alloy'
+    beyla = output / 'alloy-beyla.scan'
+    _embedded_file(binary, pin['beyla'], beyla)
+    modules, scan = _vendor_go(
+        binary,
+        scanner,
+        dict.fromkeys(
+            ('github.com/grafana/alloy', 'github.com/grafana/alloy/syntax'), pin['source_commit']
+        ),
+    )
+    nested, nested_scan = _vendor_go(
+        beyla,
+        scanner,
+        {
+            'github.com/grafana/beyla/v3': pin['beyla_commit'],
+            'go.opentelemetry.io/obi': pin['obi_commit'],
+        },
+    )
+    java_queries = _java_queries(work, beyla, pin)
+    java = advisories.report(java_queries)
+    lock = published.fetch(pin['npm_lock'], work / 'package-lock.json')
+    npm_modules = npm_advisories.lock_modules(json.loads(lock.read_bytes()))
+    npm = npm_advisories.report(npm_modules)
+    if scan['findings'] or nested_scan['findings'] or java['findings'] or npm['findings']:
+        require(
+            published.current_release('alloy', pin['tag'], run) == 'awaiting-upstream',
+            'Review the newer Alloy release for outstanding dependency findings.',
+        )
+    return {
+        'distribution': 'upstream-release',
+        'source_commit': pin['source_commit'],
+        'vendor_tag': pin['tag'],
+        'package_sha256': pin['package']['sha256'],
+        'binary_sha256': file_record(binary)['sha256'],
+        'modules': modules,
+        'beyla': {
+            'binary_sha256': pin['beyla']['sha256'],
+            'commit': pin['beyla_commit'],
+            'obi_commit': pin['obi_commit'],
+            'modules': nested,
+        },
+        'scans': {'alloy': scan, 'alloy-beyla': nested_scan},
+        'java_agent': {
+            'sha256': pin['embedded_java']['sha256'],
+            'queries': java_queries,
+            'advisory_feed_sha256': java['feed_sha256'],
+            'findings': java['findings'],
+        },
+        'npm_modules': npm_modules,
+        'npm_osv_feed_sha256': npm['feed_sha256'],
+        'npm_findings': npm['findings'],
+        'upstream_advisories': _alloy_source_reviews(),
     }
 
 
@@ -361,13 +333,12 @@ def _scan_component_packages(work: Path, output: Path, scanner: str) -> dict:
 
 
 def main() -> None:
-    """Build the requested custom packages and verify their fresh evidence."""
+    """Stage the selected releases and record their verified evidence."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--evidence', required=True, type=Path)
     args = parser.parse_args()
-    inputs = locks(ROOT / 'builders/build-inputs.lock')
-    reports = _upstream_reviews()
+    pins = json.loads(published.LOCK.read_bytes())
     scanner = shutil.which('govulncheck')
     require(
         scanner is not None
@@ -376,14 +347,14 @@ def main() -> None:
     )
     with tempfile.TemporaryDirectory(prefix='lanrith-custom.', dir=args.output.parent) as temporary:
         work = Path(temporary)
+        reports = _scan_component_packages(work, args.output, scanner)
+        reports.update(_upstream_reviews(pins, args.output))
         for component in ('node-exporter', 'chrony-exporter'):
-            component_work = work / (component + '-build')
+            component_work = work / component
             component_work.mkdir()
-            reports[component] = _build_exporter(component_work, args.output, scanner, component)
-        reports['alloy'] = _build_alloy(work, args.output)
-        reports['pam-rssh'] = _build_pam(work, args.output, inputs)
-        # Recheck the exact component binaries independently of their original release age.
-        reports.update(_scan_component_packages(work, args.output, scanner))
+            reports[component] = _stage_exporter(component_work, args.output, scanner, component)
+        reports['alloy'] = _stage_alloy(work, args.output, pins['alloy'], scanner)
+        reports['pam-rssh'] = _stage_pam(work, args.output, pins['pam-rssh'])
     args.evidence.write_bytes(
         canonical(
             {

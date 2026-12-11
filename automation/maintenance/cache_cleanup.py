@@ -27,7 +27,9 @@ INVENTORY_ATTEMPTS = 3
 
 
 REPOSITORY = 'Lanrith/lanrith'
-KEY = re.compile(r'^lanrith-build-v1-Linux-X64-[0-9a-f]{64}-([1-9][0-9]{0,18})-([1-9][0-9]{0,3})$')
+KEY = re.compile(
+    r'^lanrith-build-v[12]-Linux-X64-[0-9a-f]{64}-([1-9][0-9]{0,18})-([1-9][0-9]{0,3})$'
+)
 POLICY = {
     'successful_sources': 2,
     'recent_access_hours': 2,

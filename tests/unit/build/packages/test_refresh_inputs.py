@@ -4,11 +4,9 @@ import datetime as dt
 import hashlib
 import importlib.util
 import json
-import re
 import unittest
 from pathlib import Path
 
-from automation.dependencies.inputs import lock_values
 from lanrith.contracts.release.release import ReleaseError
 
 source = Path(__file__).resolve().parents[4] / 'scripts/maintenance/refresh_inputs.py'
@@ -53,24 +51,31 @@ class SnapshotSelectionTests(unittest.TestCase):
     def test_selected_security_repair_inputs_are_fixed_and_digest_bound(self) -> None:
         """Selected security repair inputs are fixed and digest bound."""
         root = source.parents[2]
-        alloy = json.loads((root / 'builders/alloy/source.json').read_text())
+        toolchain = json.loads((root / 'builders/mkosi/go-toolchain.json').read_text())
         exporter = json.loads((root / 'builders/node-exporter/source.json').read_text())
         selection = json.loads((root / 'build-inputs.json').read_text())
         policy = json.loads((root / 'security/policy.json').read_text())
 
-        self.assertGreaterEqual(tuple(map(int, alloy['go_version'].split('.'))), (1, 27, 3))
+        self.assertGreaterEqual(tuple(map(int, toolchain['go_version'].split('.'))), (1, 27, 3))
         self.assertGreaterEqual(
             tuple(map(int, exporter['go_version'].removeprefix('go').split('.'))), (1, 26, 10)
         )
-        self.assertEqual(policy['required_exact_packages']['alloy'], alloy['package_version'])
+        published = json.loads((root / 'builders/published-packages.json').read_bytes())
+        self.assertEqual(
+            policy['required_exact_packages']['alloy'], published['alloy']['package_version']
+        )
+        self.assertNotIn('unbound', policy['local_package_sources'])
+        for name in published['vpp']:
+            self.assertEqual(policy['required_exact_packages'][name], published['vpp_version'])
         self.assertEqual(
             policy['required_exact_packages']['prometheus-node-exporter'],
             exporter['package_version'],
         )
-        unbound = lock_values((root / 'builders/unbound-source.lock').read_bytes())[
-            'UNBOUND_VERSION'
-        ]
-        self.assertEqual(policy['required_exact_packages']['unbound'], unbound)
+        for name in ('libunbound8', 'unbound-anchor'):
+            self.assertEqual(
+                policy['required_exact_packages'][name],
+                policy['required_exact_packages']['unbound'],
+            )
         for component, minimum in (
             ('discovery-bridge', (0, 1, 1)),
             ('router-policy-agent', (0, 1, 4)),
@@ -88,34 +93,5 @@ class SnapshotSelectionTests(unittest.TestCase):
             for name in names:
                 self.assertEqual(policy['required_exact_packages'][name], pin['tag'][1:])
                 self.assertEqual(policy['local_package_sources'][name]['version'], pin['tag'][1:])
-        ui_patch = (root / 'builders/alloy/ui-dependencies.patch').read_text()
-        for dependency, minimum in (
-            ('@vitest/mocker', (4, 1, 12)),
-            ('undici', (7, 30, 1)),
-            ('minimatch', (11, 0, 10)),
-            ('vite', (7, 3, 7)),
-            ('cross-spawn', (7, 1, 1)),
-            ('react-router', (7, 18, 5)),
-        ):
-            with self.subTest(dependency=dependency):
-                # A minimum security floor must accept later verified patches.
-                # Exact historical versions would break every future update.
-                prefix = (
-                    'https://registry.npmjs.org/'
-                    + dependency
-                    + '/-/'
-                    + dependency.rsplit('/', 1)[-1]
-                    + '-'
-                )
-                selected = re.findall(
-                    r'^\+\s+"resolved": "' + re.escape(prefix) + r'([0-9]+\.[0-9]+\.[0-9]+)\.tgz"',
-                    ui_patch,
-                    re.MULTILINE,
-                )
-                self.assertTrue(selected, dependency)
-                self.assertTrue(
-                    all(tuple(map(int, value.split('.'))) >= minimum for value in selected),
-                    dependency,
-                )
         for name, expected in selection['custom_package_inputs'].items():
             self.assertEqual(hashlib.sha256((root / name).read_bytes()).hexdigest(), expected, name)

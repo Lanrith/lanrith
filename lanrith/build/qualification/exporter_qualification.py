@@ -76,7 +76,7 @@ def qualify_package(package: Path, pin: dict, expected_binary: str) -> None:
         release and release == pin['package_version'],
         'Node exporter package release differs from pin.',
     )
-    revision = pin['commit'] + '-modified'
+    revision = pin['commit']
     with tempfile.TemporaryDirectory(prefix='exporter-package.') as temporary:
         subprocess.run(['/usr/bin/dpkg-deb', '--extract', package, temporary], check=True)
         binary = Path(temporary) / 'usr/bin/prometheus-node-exporter'
@@ -91,7 +91,7 @@ def qualify_package(package: Path, pin: dict, expected_binary: str) -> None:
             re.MULTILINE,
         )
         require(
-            match and match.groups() == (release, revision),
+            match and match.groups() == (pin['version'], revision),
             'Node exporter CLI identity differs from pin.',
         )
         with local_scrape(binary) as scrape:
@@ -101,7 +101,7 @@ def qualify_package(package: Path, pin: dict, expected_binary: str) -> None:
         require(len(samples) == 1, 'Expected one exporter build-info sample.')
         labels = dict(re.findall(r'(?:^|,)(\w+)="([^"]*)"', samples[0]))
         require(
-            labels.get('version') == release and labels.get('revision') == revision,
+            labels.get('version') == pin['version'] and labels.get('revision') == revision,
             'Node exporter metric identity differs from pin.',
         )
 

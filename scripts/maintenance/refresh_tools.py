@@ -1,12 +1,10 @@
 #!/usr/bin/env python3
 """Propose supported toolchain patches and report source changes requiring review."""
 
-import datetime as dt
 import json
 import re
 import subprocess
 import sys
-import tomllib
 from pathlib import Path
 
 sys.path.insert(0, str(ROOT := Path(__file__).resolve().parents[2]))
@@ -59,55 +57,20 @@ def image(name: str, tag: str) -> str:
 
 def main() -> None:
     """Resolve supported patch releases for the toolchains pinned by the builders."""
-    alloy_path = ROOT / 'builders/alloy/source.json'
-    alloy = json.loads(alloy_path.read_text())
-    exporter_path = ROOT / 'builders/node-exporter/source.json'
-    exporter = json.loads(exporter_path.read_text())
-    chrony_path = ROOT / 'builders/chrony-exporter/source.json'
-    chrony = json.loads(chrony_path.read_text())
+    toolchain_path = ROOT / 'builders/mkosi/go-toolchain.json'
+    toolchain = json.loads(toolchain_path.read_text())
     releases = json.loads(fetch('https://go.dev/dl/?mode=json'))
-    supported = [item['version'].removeprefix('go') for item in releases if item.get('stable')]
-    for data, key, image_key, prefix in (
-        (alloy, 'go_version', 'go_image', ''),
-        (exporter, 'go_version', 'builder', 'go'),
-        (chrony, 'go_version', 'builder', 'go'),
-    ):
-        current = data[key].removeprefix('go')
-        choices = [value for value in supported if version(value)[:2] == version(current)[:2]]
-        require(choices, 'Selected Go branch has no supported upstream release.')
-        latest = max(choices, key=version)
-        data[key], data[image_key] = prefix + latest, image('golang', latest + '-bookworm')
-    nodes = json.loads(fetch('https://nodejs.org/dist/index.json'))
-    schedule = json.loads(
-        fetch('https://raw.githubusercontent.com/nodejs/Release/main/schedule.json')
-    )
-    branch = 'v' + str(version(alloy['node_version'])[0])
-    require(
-        dt.datetime.now(dt.UTC).date() < dt.date.fromisoformat(schedule[branch]['end']),
-        'Selected Node branch is end of life; review a supported branch migration.',
-    )
-    choices = [
-        item['version'].removeprefix('v')
-        for item in nodes
-        if item.get('lts')
-        and version(item['version'].removeprefix('v'))[0] == version(alloy['node_version'])[0]
+    current = version(toolchain['go_version'])[:2]
+    supported = [
+        item['version'].removeprefix('go')
+        for item in releases
+        if item.get('stable') and version(item['version'].removeprefix('go'))[:2] == current
     ]
-    require(choices, 'Selected Node branch has no supported LTS release.')
-    alloy['node_version'] = max(choices, key=version)
-    alloy['node_image'] = image('node', alloy['node_version'] + '-bookworm')
-    rust = tomllib.loads(
-        fetch('https://static.rust-lang.org/dist/channel-rust-stable.toml').decode()
-    )
-    rust_version = rust['pkg']['rust']['version'].split()[0]
-    version(rust_version)
-    lock_path = ROOT / 'builders/build-inputs.lock'
-    text = lock_path.read_text()
-    for key, value in {
-        'PAM_RSSH_RUST_VERSION': rust_version,
-        'PAM_RSSH_BUILDER_OCI': image('rust', rust_version + '-slim-bookworm'),
-    }.items():
-        text, count = re.subn(r'^' + key + '=.+$', key + '=' + value, text, flags=re.MULTILINE)
-        require(count == 1, 'Toolchain lock does not have one selected value.')
+    require(supported, 'The mkosi Go build tool has no supported release on its branch.')
+    latest = max(supported, key=version)
+    if latest != toolchain['go_version']:
+        toolchain['go_version'] = latest
+        toolchain['go_image'] = image('golang', latest + '-bookworm')
     proposals = {}
     # Source upgrades can invalidate patches or change behavior. Record a reviewed
     # candidate rather than silently copying a new tag into an old patch recipe.
@@ -137,7 +100,7 @@ def main() -> None:
                 'repository': repository,
                 'tag': chosen['tag_name'],
                 'release': chosen['html_url'],
-                'review': 'source, patches, native behavior and security',
+                'review': 'release assets, digests, native behavior and security',
             }
         else:
             proposals[name] = {
@@ -153,13 +116,10 @@ def main() -> None:
         'review': 'scanner source, coverage changes and native scan fixtures',
     }
     for path, value in (
-        (alloy_path, alloy),
-        (exporter_path, exporter),
-        (chrony_path, chrony),
+        (toolchain_path, toolchain),
         (ROOT / 'docs/upstream-proposals.json', {'schema': 1, 'candidates': proposals}),
     ):
         path.write_text(json.dumps(value, sort_keys=True, indent=2) + '\n')
-    lock_path.write_text(text)
     sys.stdout.write(
         'Proposed supported toolchain updates and upstream source review candidates; nothing '
         'was approved.\n'

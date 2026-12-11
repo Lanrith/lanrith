@@ -83,7 +83,7 @@ jobs:
           path: ${{ runner.temp }}/lanrith-cache-candidate
           merge-multiple: true
       - id: build
-        name: Compile and assess packages without privileged containers
+        name: Verify published packages and build the TAYGA package and mkosi image
         env:
           GH_TOKEN: ${{ github.token }}
           LANRITH_REUSABLE_WORKFLOW_SHA: ${{ job.workflow_sha }}

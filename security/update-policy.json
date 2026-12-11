@@ -12,7 +12,7 @@
       "Required checks"
     ],
     ".github/workflows/package-check.yml": [
-      "Unsigned package compilation",
+      "Verify published packages and build TAYGA",
       "Unsigned filesystem and native qualification",
       "Current security feeds"
     ]

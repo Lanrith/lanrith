@@ -274,8 +274,8 @@ class AptSecurityTests(unittest.TestCase):
     def test_each_debian_build_stage_is_patched_before_its_first_apt_call(self) -> None:
         """Each debian build stage is patched before its first APT call."""
         count = 0
-        for component in ('mkosi', 'alloy', 'pam', 'vpp', 'unbound', 'tayga'):
-            text = (ROOT / 'builders' / component / 'Containerfile').read_text()
+        for recipe in (ROOT / 'builders').rglob('Containerfile'):
+            text = recipe.read_text()
             for stage in text.split('\nFROM ')[1:]:
                 if 'apt-get' in stage:
                     count += 1
@@ -284,7 +284,7 @@ class AptSecurityTests(unittest.TestCase):
                         stage.index('/bin/sh /opt/lanrith-apt-bootstrap/install.sh'),
                         stage.index('apt-get'),
                     )
-        self.assertEqual(count, 9)
+        self.assertEqual(count, 3)
 
         script = (ROOT / 'builders/install-apt-security.sh').read_text()
 
@@ -433,22 +433,19 @@ class HostedAptSecurityTests(unittest.TestCase):
         spec.loader.exec_module(base)
         inputs = base.locks(ROOT / 'builders/build-inputs.lock')
         docker = build_tool('docker')
-        for distribution, image in [
-            ('trixie', inputs['MKOSI_BUILDER_OCI']),
-            ('bookworm', inputs['PAM_RSSH_BUILDER_OCI']),
-        ]:
+        distribution = 'trixie'
+        for image in sorted({inputs['MKOSI_BUILDER_OCI'], inputs['TAYGA_BUILDER_OCI']}):
             with (
-                self.subTest(distribution=distribution),
+                self.subTest(image=image),
                 tempfile.TemporaryDirectory(prefix='lanrith-apt-probe.') as temporary,
             ):
                 context = Path(temporary)
-                snapshot_key = 'DEBIAN_BOOKWORM' if distribution == 'bookworm' else 'DEBIAN'
                 configure = shlex.join(
                     [
                         '/bin/sh',
                         '/opt/lanrith-apt-bootstrap/configure-snapshots.sh',
-                        inputs[snapshot_key + '_SNAPSHOT'],
-                        inputs[snapshot_key + '_SECURITY_SNAPSHOT'],
+                        inputs['DEBIAN_SNAPSHOT'],
+                        inputs['DEBIAN_SECURITY_SNAPSHOT'],
                     ]
                 )
                 security.stage(ROOT, context, distribution)

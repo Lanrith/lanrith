@@ -25,7 +25,10 @@ class PartialProposalTests(unittest.TestCase):
         """Create a clean repository containing the minimal proposal inputs."""
         for name, raw in {
             'security/update-policy.json': canonical({'repository': REPO, 'paid_ai': False}),
-            'builders/alloy/ui-dependencies.patch': b'old\n',
+            'builders/published-packages.json': canonical(
+                {'alloy': {'package_version': '1.0.0-1'}}
+            ),
+            'builders/mkosi/go-toolchain.json': b'old\n',
             'build-inputs.json': b'{}\n',
         }.items():
             path = root / name
@@ -50,7 +53,7 @@ class PartialProposalTests(unittest.TestCase):
         )
 
     def test_partial_candidate_is_audited_and_never_claims_resolver_recovery(self) -> None:
-        """A Debian failure preserves the npm candidate but leaves the incident open."""
+        """A Debian failure preserves the toolchain candidate but leaves the incident open."""
         self.evaluate(change=True)
 
     def test_no_independent_candidate_remains_blocked_not_current(self) -> None:
@@ -66,14 +69,14 @@ class PartialProposalTests(unittest.TestCase):
             output = root / 'proposal-result.json'
             github_output = root / 'github-output'
 
-            def alloy(directory: Path, _policy: dict, reasons: list) -> dict:
+            def toolchain(directory: Path, _policy: dict, reasons: list) -> None:
                 if change:
-                    (directory / 'builders/alloy/ui-dependencies.patch').write_bytes(b'fixed\n')
+                    (directory / 'builders/mkosi/go-toolchain.json').write_bytes(b'fixed\n')
                     reasons.append(
                         {
                             'type': 'security-fix',
-                            'ecosystem': 'npm',
-                            'package': 'cross-spawn',
+                            'ecosystem': 'Go',
+                            'package': 'stdlib',
                             'installed': '7.1.0',
                             'fixed': '7.1.1',
                             'id': 'GHSA-w3gc-668g-rf8f',
@@ -81,7 +84,6 @@ class PartialProposalTests(unittest.TestCase):
                             'evidence_sha256': 'd' * 64,
                         }
                     )
-                return {}
 
             with (
                 patch.dict(
@@ -109,8 +111,7 @@ class PartialProposalTests(unittest.TestCase):
                     ],
                 ),
                 patch.object(proposal, '_update_project_toolchains'),
-                patch.object(proposal, '_update_builder_go_versions'),
-                patch.object(proposal, '_update_alloy_dependencies', side_effect=alloy),
+                patch.object(proposal, '_update_builder_go_versions', side_effect=toolchain),
                 patch.object(
                     proposal,
                     'debian_reasons',

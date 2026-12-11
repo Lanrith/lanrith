@@ -16,7 +16,8 @@ def base_configuration(
         'WithRecommends=no\nCleanPackageMetadata=yes\nPackages='
         + ','.join(packages)
         + '\n'
-        + (f'\n[Build]\nSandboxTrees={package_manager_tree}\n' if package_manager_tree else '')
+        + '\n[Build]\nEnvironment=VPP_INSTALL_SKIP_SYSCTL=1\n'
+        + (f'SandboxTrees={package_manager_tree}\n' if package_manager_tree else '')
     )
 
 
