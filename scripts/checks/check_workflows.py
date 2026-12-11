@@ -296,9 +296,9 @@ for path in (root / '.github/workflows').glob('*.yml'):
             set(jobs['build']['needs']) != {'image', 'profiles'}
             or jobs['profiles']['needs'] != 'image'
             or set(jobs['profiles']['strategy']['matrix']['profile'])
-            != {'tpm2', 'manual', 'rootless', 'consoles'}
+            != {'tpm2', 'tpm2-provisioning-failure', 'manual', 'rootless', 'consoles'}
         ):
-            msg = 'Image admission requires all four boot qualification jobs'
+            msg = 'Image admission requires all five boot qualification jobs'
             raise AssertionError(msg)
         report = next(
             s

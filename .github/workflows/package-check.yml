@@ -25,7 +25,7 @@ jobs:
   packages:
     needs: [preflight, cache]
     if: ${{ !cancelled() && needs.preflight.result == 'success' }}
-    name: Unsigned package compilation
+    name: Verify published packages and build TAYGA
     outputs:
       artifact-id: ${{ steps.stage.outputs.artifact-id }}
     runs-on: ubuntu-24.04
@@ -59,7 +59,7 @@ jobs:
           artifact-ids: ${{ needs.cache.outputs.artifact-id }}
           path: ${{ runner.temp }}/lanrith-cache-candidate
           merge-multiple: true
-      - name: Compile and assess packages without privileged containers
+      - name: Verify published packages and build the TAYGA package and mkosi image
         env:
           GH_TOKEN: ${{ github.token }}
           CACHE_ARTIFACT: ${{ needs.cache.outputs.artifact-id }}
@@ -146,7 +146,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        profile: [tpm2, manual, rootless, consoles]
+        profile: [tpm2, tpm2-provisioning-failure, manual, rootless, consoles]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

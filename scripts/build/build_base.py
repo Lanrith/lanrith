@@ -76,12 +76,11 @@ def locks(path: Path) -> dict:
 
 def image(component: str, work: Path, inputs: dict) -> str:
     """Build or reuse the selected component image and record its cache identity."""
+    require(component in ('mkosi', 'tayga'), 'Unknown source builder.')
     context = work / ('context-' + component)
     shutil.copytree(PROJECT / 'builders' / component, context)
     if component == 'mkosi':
         ids_package.stage(PROJECT, context)
-    if component == 'vpp':
-        shutil.copytree(PROJECT / 'builders/patches', context / 'patches')
     apt_security.stage(PROJECT, context, 'trixie')
     values = {
         key: value
@@ -91,7 +90,7 @@ def image(component: str, work: Path, inputs: dict) -> str:
     }
     if component == 'mkosi':
         values['RELEASE_GO_IMAGE'] = json.loads(
-            (PROJECT / 'builders/alloy/source.json').read_bytes()
+            (PROJECT / 'builders/mkosi/go-toolchain.json').read_bytes()
         )['go_image']
     else:
         values.update(locks(PROJECT / 'builders' / (component + '-source.lock')))
@@ -251,7 +250,7 @@ def compile_packages(args: Namespace, selection: dict, inputs: dict) -> str:
     )
     builder = image('mkosi', args.work, inputs)
     extract_packages(builder, packages)
-    # Exercise the pinned updater interface before the expensive source builds.
+    # Exercise the pinned updater interface with the exact mkosi tools.
     run(
         'docker',
         'run',

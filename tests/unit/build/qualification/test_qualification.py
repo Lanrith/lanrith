@@ -395,7 +395,7 @@ class QualificationTests(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text('synthetic workflow fixture')
             workflows[name] = release.file_record(path)['sha256']
-        (project / 'security').mkdir()
+        (project / 'security').mkdir(exist_ok=True)
         (project / 'security/slsa-assessment.json').write_bytes(
             release.canonical(
                 {
@@ -620,6 +620,7 @@ class QualificationTests(unittest.TestCase):
                 ('manual', 'manual-encryption'),
                 ('rootless', 'rootless-administration'),
                 ('tpm2', 'tpm2-ab'),
+                ('tpm2-provisioning-failure', 'tpm2-provisioning-failure'),
             ):
                 shard = {
                     **native,
@@ -634,7 +635,7 @@ class QualificationTests(unittest.TestCase):
                 {item['profile'] for item in merged['profiles']}, set(qualification.CHECKS)
             )
 
-            path = directory / 'vm-manual.json'
+            path = directory / 'vm-tpm2-provisioning-failure.json'
             wrong = json.loads(path.read_bytes()) | {'filesystem_sha256': '0' * 64}
             path.write_bytes(release.canonical(wrong))
             with self.assertRaises(release.ReleaseError):
@@ -659,7 +660,9 @@ class QualificationTests(unittest.TestCase):
                 elif alteration == 'missing-failure-path':
                     native['profiles'][0]['checks'].remove('interrupted-staging')
                 elif alteration == 'missing-provisioning-failure-boundary':
-                    native['profiles'][0]['checks'].remove('initrd-provisioning-failure-boundary')
+                    next(
+                        p for p in native['profiles'] if p['profile'] == 'tpm2-provisioning-failure'
+                    )['checks'].remove('initrd-provisioning-failure-boundary')
                 elif alteration == 'missing-firewall-failure-boundary':
                     native['profiles'][0]['checks'].remove('firewall-listener-failure-boundary')
                 else:

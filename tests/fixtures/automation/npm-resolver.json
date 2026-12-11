@@ -1,4 +1,9 @@
 {
+  "toolchain": {
+    "commit": "95e12cf8961fabc9db6858f7e79bde5c814a07a0",
+    "node_image": "docker.io/library/node@sha256:2d5b39aa633d9bf2eab1c6fcff0d76f19f9780a26a51b2619f7c7c65abbacb3d",
+    "node_version": "24.24.0"
+  },
   "source": {
     "description": "Reduced reproduction of npm10.9.9 dropping unrelated libc metadata during the December6 security update. Test-only recorded advisory and registry inputs.",
     "failed_run": "https://github.com/Lanrith/lanrith/actions/runs/47626436521",

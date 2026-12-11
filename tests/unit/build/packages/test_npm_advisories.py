@@ -241,54 +241,30 @@ class NpmAdvisoryParityTests(unittest.TestCase):
             ):
                 inputs.npm_reason(CROSS_SPAWN, 'cross-spawn', installed, fixed)
 
-    def test_builder_and_retained_scan_enforce_the_same_real_shared_result(self) -> None:
-        """Replay PR #143 through both entry points with OSV still empty."""
-        modules = {}
-        for name, relative in (
-            ('worker', 'scripts/build/alloy/alloy_worker.py'),
-            ('retained', 'scripts/security/security_audit.py'),
-        ):
-            spec = importlib.util.spec_from_file_location(name, ROOT / relative)
-            modules[name] = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(modules[name])
+    def test_retained_scan_reports_npm_findings_when_osv_is_empty(self) -> None:
+        """Report the npm advisory against the published Alloy UI inventory."""
+        spec = importlib.util.spec_from_file_location(
+            'retained', ROOT / 'scripts/security/security_audit.py'
+        )
+        retained = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(retained)
         actual_report = npm.report
 
-        with tempfile.TemporaryDirectory() as temporary:
+        def scan(items: list, **kwargs: object) -> dict:
+            return actual_report(items, request=self.fetch, **kwargs)
+
+        with (
+            tempfile.TemporaryDirectory() as temporary,
+            patch.object(npm, 'report', side_effect=scan),
+        ):
             root = Path(temporary)
-            ui = root / 'internal/web/ui'
-            ui.mkdir(parents=True)
-            (ui / 'package-lock.json').write_bytes(
-                canonical(
-                    {
-                        'lockfileVersion': 3,
-                        'packages': {
-                            'node_modules/' + item['name']: {'version': item['version']}
-                            for item in self.modules
-                        },
-                    }
-                )
-            )
             failures, errors = [], []
+            retained.dependency_scan(self.modules, 'alloy-ui-dependencies', root, failures, errors)
+            report = json.loads((root / 'alloy-ui-dependencies-diagnostic.json').read_bytes())
 
-            def scan(items: list, **kwargs: object) -> dict:
-                return actual_report(items, request=self.fetch, **kwargs)
-
-            with (
-                patch.object(npm, 'report', side_effect=scan),
-                patch.object(modules['worker'], 'run') as run,
-            ):
-                with self.assertRaisesRegex(ReleaseError, 'Alloy UI'):
-                    modules['worker'].build_ui(root, root)
-                modules['retained'].dependency_scan(
-                    self.modules, 'alloy-ui-dependencies', root, failures, errors
-                )
-
-            build = json.loads((root / 'npm-audit.json').read_bytes())
-            retained = json.loads((root / 'alloy-ui-dependencies-diagnostic.json').read_bytes())
-            self.assertEqual(build['findings'], retained['findings'])
-            self.assertEqual(failures, ['alloy-ui-dependencies'])
-            self.assertEqual(errors, [])
-            self.assertEqual(run.call_count, 1)
+        self.assertTrue(report['findings'])
+        self.assertEqual(failures, ['alloy-ui-dependencies'])
+        self.assertEqual(errors, [])
 
 
 if __name__ == '__main__':

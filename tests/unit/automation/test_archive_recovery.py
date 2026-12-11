@@ -81,7 +81,11 @@ class ArchiveRecoveryTests(unittest.TestCase):
     def test_failed_compilation_or_pr_workflow_cannot_be_retried(self) -> None:
         """Failed compilation or pr workflow cannot be retried."""
         self.jobs.append(
-            {'id': 999, 'name': 'Unsigned package compilation', 'conclusion': 'failure'}
+            {
+                'id': 999,
+                'name': 'Verify published packages and build TAYGA',
+                'conclusion': 'failure',
+            }
         )
         self.assertEqual(self.decisions()[0], [])
         self.run['event'] = 'pull_request'

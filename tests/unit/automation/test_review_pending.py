@@ -257,7 +257,7 @@ class PendingValidationTests(unittest.TestCase):
         self.runs[PACKAGE] = [
             dict(self.run, path=PACKAGE, id=124, status='queued', conclusion=None)
         ]
-        self.policy['required_workflows'][PACKAGE] = ['Unsigned package compilation']
+        self.policy['required_workflows'][PACKAGE] = ['Verify published packages and build TAYGA']
 
         with self.assertRaises(review.ValidationPendingError) as caught:
             self.evaluate()

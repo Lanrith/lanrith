@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build and rescan non-Debian packages; no retained reports grant admission."""
+"""Stage published packages and scan the exact binaries selected for the image."""
 
 from __future__ import annotations
 
@@ -333,7 +333,7 @@ def _scan_component_packages(work: Path, output: Path, scanner: str) -> dict:
 
 
 def main() -> None:
-    """Build the requested custom packages and verify their fresh evidence."""
+    """Stage the selected releases and record their verified evidence."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--evidence', required=True, type=Path)
@@ -350,7 +350,7 @@ def main() -> None:
         reports = _scan_component_packages(work, args.output, scanner)
         reports.update(_upstream_reviews(pins, args.output))
         for component in ('node-exporter', 'chrony-exporter'):
-            component_work = work / (component + '-build')
+            component_work = work / component
             component_work.mkdir()
             reports[component] = _stage_exporter(component_work, args.output, scanner, component)
         reports['alloy'] = _stage_alloy(work, args.output, pins['alloy'], scanner)

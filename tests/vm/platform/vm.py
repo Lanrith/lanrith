@@ -2436,7 +2436,6 @@ def provisioning_failure(
     value: dict, base: Path, initrd: Path | None, work: Path, secret: Path
 ) -> None:
     """Check that a post-provisioning failure keeps the guest in the initrd."""
-    work.mkdir(mode=0o700)
     assembly = work / 'image'
     identity = build.assembly(
         value,
@@ -2514,7 +2513,6 @@ def provisioning_failure(
         release.require(
             stream.read(6) == b'LUKS\xba\xbe', 'The failure probe did not create encrypted state.'
         )
-    shutil.rmtree(work)
     sys.stdout.write('Native VM: completed provisioning failed closed before switch-root.\n')
     sys.stdout.flush()
 
@@ -2883,16 +2881,6 @@ def qualify(inputs: ImageBuild, *, manual: bool = False) -> dict:
         fault = _check_interrupted_staging(disk, guest, third_path, state)
         # Resume from the authenticated inbox with the original upload removed.
         _check_candidate_fallback(guest, third_path, state)
-        # The accepted synthetic disk is no longer needed. Reclaim it before
-        # constructing the independent provisioning-failure probe.
-        disk.unlink()
-        provisioning_failure(
-            inputs.configuration,
-            inputs.base,
-            inputs.initrd,
-            inputs.workspace / 'provisioning-failure',
-            inputs.signing_directory,
-        )
         return {
             'profile': 'tpm2-ab',
             'result': 'pass',
@@ -2917,7 +2905,6 @@ def qualify(inputs: ImageBuild, *, manual: bool = False) -> dict:
                 'interrupted-staging',
                 'failed-health-fallback',
                 'populated-state-upgrade-and-rollback',
-                'initrd-provisioning-failure-boundary',
                 'firewall-listener-failure-boundary',
                 'unprivileged-control-boundary',
             ],
@@ -3070,7 +3057,16 @@ def _boot_profile(name: str, work: Path, base: Path, initrd: Path, value: dict) 
         start_ssh_agent(resources, secret)
         profile = work / name
         profile.mkdir(mode=0o700)
-        if name == 'rootless':
+        if name == 'tpm2-provisioning-failure':
+            value['hardware']['boot']['tpm'] = 'required'
+            provisioning_failure(value, base, initrd, profile, secret)
+            result = {
+                'profile': 'tpm2-provisioning-failure',
+                'result': 'pass',
+                'checks': ['initrd-provisioning-failure-boundary'],
+            }
+
+        elif name == 'rootless':
             result = qualify_rootless(value, base, initrd, profile, secret)
         else:
             result = qualify(
@@ -3086,7 +3082,9 @@ def main() -> None:
     """Build and boot disposable disks for the selected UEFI qualification scenario."""
     parser = qualification_parser(__doc__)
     parser.add_argument(
-        '--profile', choices=('all', 'consoles', 'tpm2', 'manual', 'rootless'), default='all'
+        '--profile',
+        choices=('all', 'consoles', 'tpm2', 'tpm2-provisioning-failure', 'manual', 'rootless'),
+        default='all',
     )
     args = parser.parse_args()
     base, initrd, work = regular(args.base), regular(args.initrd_base), args.work
@@ -3109,7 +3107,7 @@ def main() -> None:
     try:
         if args.profile in ('all', 'consoles'):
             report['factory_consoles'] = _console_checks(work, base, initrd)
-        for name in ('tpm2', 'manual', 'rootless'):
+        for name in ('tpm2', 'tpm2-provisioning-failure', 'manual', 'rootless'):
             if args.profile in ('all', name):
                 report['profiles'].append(_boot_profile(name, work, base, initrd, value))
         report['result'] = 'pass'

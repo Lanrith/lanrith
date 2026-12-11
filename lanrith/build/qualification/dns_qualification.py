@@ -63,7 +63,7 @@ IMPLEMENTATION = {
     'lanrith/runtime/policy/policy_runtime.py',
     'lanrith/contracts/release/release.py',
     'lanrith/build/release/signing.py',
-    'builders/unbound-source.lock',
+    'security/policy.json',
     'tests/unit/compiler/extensions/test_extension_network.py',
     'tests/support/extensions/extension_network.py',
     'examples/minimal.yaml',

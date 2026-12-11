@@ -57,10 +57,10 @@ def image(name: str, tag: str) -> str:
 
 def main() -> None:
     """Resolve supported patch releases for the toolchains pinned by the builders."""
-    alloy_path = ROOT / 'builders/alloy/source.json'
-    alloy = json.loads(alloy_path.read_text())
+    toolchain_path = ROOT / 'builders/mkosi/go-toolchain.json'
+    toolchain = json.loads(toolchain_path.read_text())
     releases = json.loads(fetch('https://go.dev/dl/?mode=json'))
-    current = version(alloy['go_version'])[:2]
+    current = version(toolchain['go_version'])[:2]
     supported = [
         item['version'].removeprefix('go')
         for item in releases
@@ -68,9 +68,9 @@ def main() -> None:
     ]
     require(supported, 'The mkosi Go build tool has no supported release on its branch.')
     latest = max(supported, key=version)
-    if latest != alloy['go_version']:
-        alloy['go_version'] = latest
-        alloy['go_image'] = image('golang', latest + '-bookworm')
+    if latest != toolchain['go_version']:
+        toolchain['go_version'] = latest
+        toolchain['go_image'] = image('golang', latest + '-bookworm')
     proposals = {}
     # Source upgrades can invalidate patches or change behavior. Record a reviewed
     # candidate rather than silently copying a new tag into an old patch recipe.
@@ -116,7 +116,7 @@ def main() -> None:
         'review': 'scanner source, coverage changes and native scan fixtures',
     }
     for path, value in (
-        (alloy_path, alloy),
+        (toolchain_path, toolchain),
         (ROOT / 'docs/upstream-proposals.json', {'schema': 1, 'candidates': proposals}),
     ):
         path.write_text(json.dumps(value, sort_keys=True, indent=2) + '\n')

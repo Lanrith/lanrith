@@ -74,8 +74,9 @@ Unbound. TAYGA retains its local checksum fix.
 The reviewed artifact URLs, sizes and SHA-256 digests are in
 `builders/published-packages.json`. The VPP install disables the package's
 immediate sysctl reload, and image finalization removes the vendor hugepage
-reservation. Each PR boots TPM2, manual encryption, rootless administration and
-console provisioning on separate runners against the same filesystem and initrd.
+reservation. Each PR runs the TPM2 A/B update sequence, the independent TPM2 provisioning-failure
+probe, manual encryption, rootless administration and console provisioning on separate
+runners against the same filesystem and initrd.
 The admission job checks every profile, input digest and report timestamp.
 
 Vendor Go binaries and Alloy's embedded Beyla executable are scanned each run.

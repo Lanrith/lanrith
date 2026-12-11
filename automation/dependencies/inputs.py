@@ -24,9 +24,7 @@ from automation.common import (
     version,
 )
 from automation.dependencies import (
-    embedded_go,
     go_dependencies,
-    native_sources,
     python_dependencies,
 )
 from automation.review import proposal
@@ -38,6 +36,17 @@ if TYPE_CHECKING:
 
 
 NPM_LOCKFILE_VERSION = 3
+
+
+def unbound_versions(reasons: list[dict]) -> dict:
+    """Select Debian binary package versions from verified Unbound security fixes."""
+    fixed = {
+        r['fixed']
+        for r in reasons
+        if r['type'] == 'debian-security-fix' and r['package'] == 'unbound'
+    }
+    require(len(fixed) <= 1, 'Unbound advisories disagree on the fixed Debian package version.')
+    return dict.fromkeys(('unbound', 'libunbound8', 'unbound-anchor'), fixed.pop()) if fixed else {}
 
 
 def changed_fields(before: dict, after: dict) -> set:
@@ -692,88 +701,17 @@ class _DependencyReview:
                 'Integration image does not match the selected compiler.',
             )
 
-    def _node_release(self, old: dict, new: dict) -> None:
-        if self.policy.get('automatic_minor_security_updates', False):
-            before_node, after_node = (
-                version(old['node_version']),
-                version(new['node_version']),
-            )
-            require(
-                before_node < after_node and before_node[0] == after_node[0],
-                'Node security update leaves its supported stable major.',
-            )
-        else:
-            stable_patch(
-                old['node_version'],
-                new['node_version'],
-                ['.'.join(map(str, version(old['node_version'])[:2]))],
-            )
-        require(
-            str(version(new['node_version'])[0]) in self.policy['node_branches']
-            and any(
-                r['type'] == 'node-security-release'
-                and r['installed'] == old['node_version']
-                and r['fixed'] == new['node_version']
-                for r in self.reasons
-            ),
-            'Node patch has no matching security release.',
-        )
-        require(
-            new['node_image'] == image('node', new['node_version'] + '-bookworm'),
-            'Node image does not match its security release.',
-        )
-
-    def _component(self, path: str, old_raw: bytes, new_raw: bytes) -> None:
+    def _mkosi_toolchain(self, old_raw: bytes, new_raw: bytes) -> None:
         old, new = document(old_raw), document(new_raw)
-        allowed = (
-            {
-                'go_version',
-                'go_image',
-                'node_version',
-                'node_image',
-                'package_version',
-                'security_modules',
-            }
-            if 'alloy' in path
-            else {'go_version', 'builder'}
-        )
-        fields = changed_fields(old, new)
-        require(fields <= allowed, 'Component update changed reviewed source or build recipes.')
-        if 'security_modules' in fields:
-            embedded_go.validate(
-                old['security_modules'],
-                new['security_modules'],
-                self.reasons,
-                allow_minor=self.policy.get('automatic_minor_security_updates', False),
-            )
-            require(
-                'package_version' in fields,
-                'Embedded security updates must advance the local package revision.',
-            )
-        if 'go_version' in fields:
-            validate_go(old['go_version'], new['go_version'], self.reasons, self.policy)
-            key = 'go_image' if 'alloy' in path else 'builder'
-            require(
-                new[key] == image('golang', new['go_version'].removeprefix('go') + '-bookworm'),
-                'Go image differs from the authenticated selected version.',
-            )
         require(
-            not fields & {'go_image', 'builder'} or 'go_version' in fields,
-            'Image changed without a compiler security update.',
+            changed_fields(old, new) == {'go_version', 'go_image'},
+            'Invalid mkosi Go toolchain change.',
         )
-        if fields & {'node_version', 'node_image'}:
-            self._node_release(old, new)
-        if 'package_version' in fields:
-            prefix, separator, number = old['package_version'].rpartition('+lanrith')
-            require(
-                separator
-                and new['package_version'] == prefix + '+lanrith' + str(int(number) + 1)
-                and (
-                    'builders/alloy/ui-dependencies.patch' in self.after.changes
-                    or 'security_modules' in fields
-                ),
-                'Unexpected local package revision.',
-            )
+        validate_go(old['go_version'], new['go_version'], self.reasons, self.policy)
+        require(
+            new['go_image'] == image('golang', new['go_version'] + '-bookworm'),
+            'Go image differs from the authenticated selected version.',
+        )
 
     def _platform_inputs(self, old_raw: bytes, new_raw: bytes) -> None:
         old, new = document(old_raw), document(new_raw)
@@ -888,12 +826,7 @@ class _DependencyReview:
                 'package_version'
             ]
         }
-        unbound_version = lock_values(self.after.read('builders/unbound-source.lock'))[
-            'UNBOUND_VERSION'
-        ]
-        expected.update(
-            dict.fromkeys(('unbound', 'libunbound8', 'unbound-anchor'), unbound_version)
-        )
+        expected.update(unbound_versions(self.reasons))
         for component, pin in selection['component_releases'].items():
             for name in (
                 ['discovery-bridge']
@@ -926,12 +859,8 @@ class _DependencyReview:
                 validate_go(
                     old_raw.decode().strip(), new_raw.decode().strip(), self.reasons, self.policy
                 )
-            elif path in (
-                'builders/alloy/source.json',
-                'builders/node-exporter/source.json',
-                'builders/chrony-exporter/source.json',
-            ):
-                self._component(path, old_raw, new_raw)
+            elif path == 'builders/mkosi/go-toolchain.json':
+                self._mkosi_toolchain(old_raw, new_raw)
             elif path == 'builders/alloy/ui-dependencies.patch':
                 pin = document(self.before.read('builders/alloy/source.json'))
                 if validate_npm_manifests(
@@ -941,9 +870,6 @@ class _DependencyReview:
                     self.policy,
                 ):
                     manual_findings.append(HUMAN_NPM_REVIEW)
-            elif path == 'builders/unbound-source.lock':
-                native_sources.validate_unbound(old_raw, new_raw, self.reasons)
-                manual_findings.append(HUMAN_NATIVE_REVIEW)
             else:
                 validators = {
                     '.github/toolchains.json': self._toolchains,

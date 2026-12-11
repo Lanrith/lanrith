@@ -68,7 +68,7 @@ def prepare(profile: str = 'platform') -> dict:
         'started_at': dt.datetime.now(dt.UTC).isoformat(),
         'profile': profile,
         'minimum_free_bytes': minimum,
-        'cleanup_paths': list(UNUSED_SDKS),
+        'cleanup_paths': [],
         'runner': {
             key: os.environ[key]
             for key in (
@@ -101,11 +101,17 @@ def prepare(profile: str = 'platform') -> dict:
             f'{record["before"]["free_bytes"] / 1024**3:.2f} GiB free.\n'
         )
         sys.stdout.flush()
-        subprocess.run(
-            ['/usr/bin/sudo', '/usr/bin/rm', '-rf', '--one-file-system', '--', *UNUSED_SDKS],
-            check=True,
-        )
-        record['after'] = observe()
+        if record['before']['free_bytes'] < minimum:
+            record['cleanup_paths'] = list(UNUSED_SDKS)
+            subprocess.run(
+                ['/usr/bin/sudo', '/usr/bin/rm', '-rf', '--one-file-system', '--', *UNUSED_SDKS],
+                check=True,
+            )
+            record['after'] = observe()
+        else:
+            record['after'] = record['before']
+            sys.stdout.write('Disk budget already met. Skipping SDK cleanup.\n')
+
         available = record['after']['free_bytes']
         sys.stdout.write(
             f'Runner disk after SDK cleanup: {available / 1024**3:.2f} '

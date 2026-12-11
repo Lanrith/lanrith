@@ -170,7 +170,6 @@ ignore = [
 
 # The selected Go compiler reports its local version and builds the test-authored main.go
 # with a private cache and output path. The fixture disables automatic toolchain downloads.
-"tests/unit/build/resources/test_build_cache.py" = ["S603"]
 
 # Git reads and stages fixture-authored paths in the temporary repository.
 "tests/unit/automation/test_workflow_proposal_paths.py" = ["S603"]
@@ -310,7 +309,6 @@ ignore = [
 # identity. pathlib would normalize a link containing a "." path component.
 # Namespace setup passes interface names, namespace handles, mount paths and sysctl settings as
 # individual ip, nsenter and mount-tool arguments.
-"scripts/build/compiler_identity.py" = ["PTH115"]
 
 # The signed contract pins /usr/bin/router-policy-helper. Exec retains the systemd service PID
 # and its activation sockets when the policy launcher hands control to the helper.
@@ -363,7 +361,6 @@ ignore = [
 
 # The notice collector resolves Go to an absolute path. It reads module metadata with go list
 # and locates the standard library with go env GOROOT.
-"scripts/build/alloy/collect_notices.py" = ["S603"]
 
 # The source checker resolves Git to an absolute path and runs two fixed read-only queries in
 # the source directory.
@@ -481,7 +478,6 @@ ignore = [
 
 # The Go worker runs go mod download in the selected module directory and retries the same argv
 # only for transient transport errors.
-"lanrith/build/packages/go_download.py" = ["S603"]
 
 # State growth invokes block, LUKS and ext4 tools with the identified volume and sizes. Partition
 # edits and filesystem growth run under the disk lock.
@@ -508,8 +504,6 @@ ignore = [
 
 # The Alloy build invokes the selected container engine and staged scanner. Its worker passes
 # pinned Go, Git and npm inputs as argv.
-"scripts/build/alloy/alloy_worker.py" = ["S603"]
-"scripts/build/alloy/build_alloy.py" = ["S603"]
 
 # Base, consumer and package builds invoke the container engine, repository scripts and package
 # tools. Each argument is passed independently, including mount specifications and the reviewed

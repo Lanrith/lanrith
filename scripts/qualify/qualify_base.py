@@ -54,10 +54,10 @@ CHECKS = {
         'interrupted-staging',
         'failed-health-fallback',
         'populated-state-upgrade-and-rollback',
-        'initrd-provisioning-failure-boundary',
         'firewall-listener-failure-boundary',
         'unprivileged-control-boundary',
     },
+    'tpm2-provisioning-failure': {'initrd-provisioning-failure-boundary'},
     'manual-encryption': {
         'protected-installer-unlock',
         'secure-boot',
@@ -322,7 +322,7 @@ def combine_vm_profiles(directory: Path, project: Path) -> None:
     profiles = []
     combined = dict(expected)
     stamps = []
-    for name in ('consoles', 'tpm2', 'manual', 'rootless'):
+    for name in ('consoles', 'tpm2', 'tpm2-provisioning-failure', 'manual', 'rootless'):
         record = value(directory / f'vm-{name}.json')
         require(
             all(record.get(key) == val for key, val in expected.items()),
@@ -342,6 +342,7 @@ def combine_vm_profiles(directory: Path, project: Path) -> None:
                 profile['profile']
                 == {
                     'tpm2': 'tpm2-ab',
+                    'tpm2-provisioning-failure': 'tpm2-provisioning-failure',
                     'manual': 'manual-encryption',
                     'rootless': 'rootless-administration',
                 }[name],

@@ -28,7 +28,7 @@ class PartialProposalTests(unittest.TestCase):
             'builders/published-packages.json': canonical(
                 {'alloy': {'package_version': '1.0.0-1'}}
             ),
-            'builders/alloy/source.json': b'old\n',
+            'builders/mkosi/go-toolchain.json': b'old\n',
             'build-inputs.json': b'{}\n',
         }.items():
             path = root / name
@@ -71,7 +71,7 @@ class PartialProposalTests(unittest.TestCase):
 
             def toolchain(directory: Path, _policy: dict, reasons: list) -> None:
                 if change:
-                    (directory / 'builders/alloy/source.json').write_bytes(b'fixed\n')
+                    (directory / 'builders/mkosi/go-toolchain.json').write_bytes(b'fixed\n')
                     reasons.append(
                         {
                             'type': 'security-fix',
