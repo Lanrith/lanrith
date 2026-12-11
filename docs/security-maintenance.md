@@ -58,6 +58,60 @@ another admission review, which finishes the waiting check. A failed,
 cancelled, skipped or stale validation still fails admission. Pending validation
 cannot grant an automated approval or permit a merge.
 
+## Findings awaiting an upstream fix
+
+Security admission blocks fixes that are available and coverage that cannot be
+verified. A confirmed vulnerability with no published patched version does not
+block merging independent fixes or publishing their qualified immutable release.
+This is a recorded admission decision, not a claim that the dependency is free
+of vulnerabilities.
+
+The build, retained-release assessment and dependency resolver use authoritative
+package-specific patch evidence. Go checks use the complete JSON symbol scan and
+its advisory records; Debian uses the exact installed source version and suite;
+OSV and npm checks retain full advisory records. An unavailable feed, malformed
+response, incomplete scan, unsupported Debian suite, or a fix requiring a migration
+still blocks. A textual `N/A` or missing patch field alone is insufficient.
+
+When Debian marks a finding `undetermined` for a supported suite and lists no
+fixed version, the scan records the CVE, suite, installed source version and
+tracker record with state `undetermined`. Each run checks Debian again. A
+published fix newer than the installed version blocks qualification. End-of-life
+entries and malformed tracker responses also block.
+
+Confirmed unfixed findings are recorded as `awaiting-upstream-fix`, alongside installed
+versions, upstream evidence and observation time. The signed retained assessment
+and its immutable diagnostics retain those findings even when admission passes.
+Scheduled scans reassess them without a suppression list. Once an upstream fix
+appears, the finding becomes blocking and the resolver proposes a verified update
+within the existing version policy. Existing checks and independent approval still
+apply; major or source migrations continue to need human review.
+
+A Go patch only claims to resolve advisories absent from the selected version.
+Another advisory remaining in the module inventory cannot cancel those fixes;
+mandatory source and binary scans establish its actual applicability and patch
+availability. The npm final-graph check applies the same admission rule as the
+package builder and retained assessment.
+
+Alloy, Node Exporter and Chrony Exporter use authenticated upstream releases.
+Lanrith records findings in their bundled dependencies and advances the package
+when the vendor publishes a fix.
+
+Component CI uses the portable `component_go_scan.py` entry point, copied to
+`packaging/check-go-security.py` in each component repository. It retrieves the
+policy manifest and its complete source inventory from the exact qualified
+controller commit in `security/maintenance-source.json`, verifies every digest,
+and runs the same Go admission code. Source and binary scan output, the decision,
+compiler version and policy receipt are retained as small CI artifacts for one
+day; release assessments retain their own immutable security evidence.
+
+An older qualified controller without this manifest keeps the existing strict
+scanner gate. Only a missing manifest permits that compatibility path; unavailable
+feeds, missing policy files and digest mismatches block. The new component policy
+becomes active after the platform release is qualified and each component's
+reviewed controller pin selects that release. No unqualified controller pin is
+needed to bootstrap the rollout.
+
 ## WAN sensor package
 
 The Lanrith release maintainer tracks OISF patch releases and Debian backports
@@ -339,6 +393,61 @@ on workflow completion and checks scan freshness every six hours. It alerts at
 18 hours, before production evidence expires at 24 hours. Recovery requires a
 healthy assessment and attested publication evidence for the stable immutable
 release; opening or merging a PR does not close the alert.
+
+Release, retained scanning, proposal, reconciliation and canary workflows also
+call the watchdog directly after their main work. The report includes the
+current workflow's result before GitHub marks that parent run complete. An
+unrelated open incident does not turn an otherwise successful parent into a
+failed build. Conditional downstream skips do not refresh the scan clock.
+Cleanup and reconciliation cancellations are ignored only when the same
+protected source has a newer successful or still-recent active replacement.
+
+The independent `scripts/maintenance/heartbeat.py` monitor can run on existing
+infrastructure. Every five minutes it checks the fixed maintenance workflow
+allowlist in the three Lanrith repositories. It reserves a recovery on persistent
+storage before requesting a main-branch evaluation. A lost response consumes
+that reservation; repeated polls do not blindly dispatch again. It reports
+disabled workflows, stale active runs and unresolved reservations. It requires
+a dedicated App with Actions write and Contents read permissions, and refuses
+an updater or reviewer App. Its allowlist contains no release or approval
+workflow. Configure the notification host with
+`LANRITH_HEARTBEAT_NOTIFICATION_HOST`; credentials are read from mounted files.
+Cluster deployment and notification delivery must be validated separately.
+
+Native macOS qualification selects the explicit standard `macos-15-intel` pool
+and Python 3.12, avoiding the ARM pool selected by `macos-15` during its repeated
+runner-allocation failures. The signed-download and real-terminal tests remain
+required; GitHub documents this standard pool as free for public repositories.
+
+Hosted-runner recovery accepts GitHub's exact capacity annotation only when the
+macOS job ran no steps, its requested Intel or ARM label matches, no runner was
+assigned, the workflow bytes match protected main and other jobs show no
+independent failure. It archives the decision before rerunning that job
+and its dependants, with at most three total attempts. A failed test or an
+unexplained cancellation does not qualify. Download retries retain fixed error
+categories, diagnostic length and digest without printing credential-bearing
+URLs or response bodies.
+
+Hosted Ubuntu tool installation selects only the runner's signed
+`/etc/apt/sources.list.d/ubuntu.sources`, for both index refresh and installation.
+Unused preinstalled vendor repositories cannot block CI, proposal, review or
+consumer qualification. Three transport retries are allowed; missing Ubuntu
+sources, failed refreshes and invalid signatures still fail the job. Workflow
+checks reject unscoped installs and authentication bypasses. The frozen Debian
+image sources are governed separately by their existing package policy.
+
+Publication now archives an attested completion plan before closing remediation
+issues. Older merged candidates qualify only when their exact changed inputs
+remain in the published source, or their exact qualified component identities
+and installed versions appear in the verified release inventory. The plan
+includes the original candidate, approval and successful CI evidence. A higher
+version alone is insufficient. Closure rechecks the immutable publication and
+the unchanged issue body, then links the completion archive and its digest.
+
+Cleanup records current nonexpired artifact count, bytes, oldest creation time
+and active handoff bytes. These are observations of retained storage, not the
+account's monthly bill. Existing retention and authenticated-archive requirements
+still govern deletion.
 
 Retained assessment always includes the latest stable release. A passing newer
 release can explicitly supersede vulnerable older ones; their signed assessments

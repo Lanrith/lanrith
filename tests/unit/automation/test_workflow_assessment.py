@@ -86,6 +86,36 @@ class WorkflowAssessmentPreflightTests(unittest.TestCase):
         )
         self.assertIn('before the package build', result.stderr)
 
+    def test_host_package_installs_reject_unscoped_sources_and_authentication_bypasses(
+        self,
+    ) -> None:
+        """Keep third-party repositories out while failing real Ubuntu transport/auth errors."""
+        for old, new in (
+            (
+                '-o Dir::Etc::sourceparts=/dev/null',
+                '-o Dir::Etc::sourceparts=/etc/apt/sources.list.d',
+            ),
+            ('sudo apt-get "${apt_options[@]}" install', 'sudo apt-get install'),
+            ('update -qq', 'update -qq || true'),
+            ('install --yes', 'install --yes --allow-unauthenticated'),
+            ('-o APT::Update::Error-Mode=any', '-o APT::Update::Error-Mode=persistent'),
+            ('test -s /etc/apt/sources.list.d/ubuntu.sources', 'true'),
+        ):
+
+            def change(root: Path, old: str = old, new: str = new) -> None:
+                name = '.github/workflows/check.yml'
+                path = root / name
+                path.write_text(path.read_text().replace(old, new))
+                assessment = root / 'security/slsa-assessment.json'
+                value = json.loads(assessment.read_bytes())
+                value['reviewed_workflows'][name] = hashlib.sha256(path.read_bytes()).hexdigest()
+                assessment.write_text(json.dumps(value))
+
+            result = self.check(change)
+            with self.subTest(change=new):
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('Host APT installs must require signed Ubuntu sources', result.stderr)
+
     def test_canary_cannot_gain_write_authority_even_with_an_updated_assessment_hash(self) -> None:
         """Recorded test advisories must never carry production approval or release authority."""
 
@@ -330,3 +360,23 @@ class WorkflowAssessmentPreflightTests(unittest.TestCase):
                     ).returncode,
                     0,
                 )
+
+    def test_reusable_workflow_cannot_silently_require_broader_component_permissions(self) -> None:
+        """Catch a shared-controller permission mismatch before a component update PR exists."""
+
+        def change(root: Path) -> None:
+            name = '.github/workflows/prepare-workflow-updates.yml'
+            path = root / name
+            path.write_text(
+                path.read_text().replace(
+                    '      actions: read\n', '      actions: read\n      issues: write\n'
+                )
+            )
+            assessment = root / 'security/slsa-assessment.json'
+            value = json.loads(assessment.read_bytes())
+            value['reviewed_workflows'][name] = hashlib.sha256(path.read_bytes()).hexdigest()
+            assessment.write_text(json.dumps(value))
+
+        result = self.check(change)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('exceeds component caller permissions', result.stderr)

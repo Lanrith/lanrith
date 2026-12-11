@@ -14,6 +14,7 @@ import datetime as dt
 import hashlib
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -416,7 +417,9 @@ def radius_peer(policy: dict, network: Sequence[str], marker: str) -> Iterator[P
                 backend.terminate()
 
 
-def radius_request(policy: dict, network: Sequence[str], source: str, marker: str) -> list:
+def radius_request(
+    policy: dict, network: Sequence[str], source: str, marker: str, *, expected_reply: bool = False
+) -> list:
     """Send a RADIUS request from the selected client address using its test credential."""
     packet = (
         'User-Name = "020000000001"\nUser-Password = "020000000001"\n'
@@ -441,7 +444,24 @@ def radius_request(policy: dict, network: Sequence[str], source: str, marker: st
         capture_output=True,
         timeout=8,
     )
-    return [row.split()[1] for row in result.stdout.splitlines() if row.startswith(b'Received ')]
+    replies = [row.split()[1] for row in result.stdout.splitlines() if row.startswith(b'Received ')]
+    if expected_reply and replies != [b'Access-Reject']:
+        # This offline container contains synthetic credentials only. Still
+        # redact all generated markers and bound the packet client's diagnostics.
+        diagnostic = re.sub(
+            rb'[0-9a-f]{64}', b'[fixture-key]', (result.stdout + b'\n' + result.stderr)[-4096:]
+        )
+        sys.stderr.buffer.write(
+            b'RADIUS client failed authenticated reply validation:\n' + diagnostic + b'\n'
+        )
+        state = run(
+            'systemctl',
+            'show',
+            'freeradius.service',
+            '--property=ActiveState,SubState,Result,NRestarts',
+        )
+        sys.stderr.buffer.write(state[-1024:])
+    return replies
 
 
 def native_radius_clients(
@@ -455,7 +475,9 @@ def native_radius_clients(
     ]
     with radius_peer(policy, network, markers['radius_upstream']) as proof:
         for index, (source, reference, other) in enumerate(cases, 1):
-            replies = radius_request(policy, network, source, markers[reference])
+            replies = radius_request(
+                policy, network, source, markers[reference], expected_reply=True
+            )
             if replies != [b'Access-Reject']:
                 raise AssertionError('Missing authenticated NAS reply for ' + reference)
             if proof.read_text() != str(index):
@@ -550,8 +572,10 @@ def native_radius_startup(root: Path, value: dict) -> None:
                 run('mount', '-o', 'remount,bind,ro', published)
                 run('systemctl', 'daemon-reload')
                 run('systemctl', 'start', daemon)
+                sys.stdout.write('RADIUS credential qualification: ' + slot + ' start\n')
                 native_radius_clients(policy, network, radius_markers(slot), crossed=True)
                 run('systemctl', 'restart', daemon)
+                sys.stdout.write('RADIUS credential qualification: ' + slot + ' restart\n')
                 native_radius_clients(policy, network, radius_markers(slot))
                 check_fixture(published.read_bytes() == (tree / str(published)[1:]).read_bytes())
             finally:

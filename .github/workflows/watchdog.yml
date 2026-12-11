@@ -6,19 +6,35 @@ on:
   schedule:
     - cron: '43 */6 * * *'
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      completed-workflow:
+        type: string
+        required: true
+      completed-result:
+        type: string
+        required: true
 permissions:
   contents: read
   actions: read
   issues: write
 jobs:
   freshness:
+    if: github.repository == 'Lanrith/lanrith' && github.ref == 'refs/heads/main'
+    concurrency:
+      group: security-health-report
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     env:
       GH_TOKEN: ${{ github.token }}
+      LANRITH_COMPLETED_WORKFLOW: ${{ inputs.completed-workflow }}
+      LANRITH_COMPLETED_RESULT: ${{ inputs.completed-result }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
           persist-credentials: false
       - name: Check latest failures and security assessment age
         run: python3 scripts/maintenance/watchdog.py

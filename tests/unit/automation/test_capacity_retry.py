@@ -682,3 +682,151 @@ class CapacityCleanupTests(unittest.TestCase):
 
         self.assertEqual([a['id'] for a in result['artifacts']], [1, 2, 3, 4])
         self.assertEqual(result['bytes'], 4096)
+
+
+class UnacquiredRunnerTests(CapacityFixture, unittest.TestCase):
+    """A cancelled hosted job is recoverable only with authenticated capacity evidence."""
+
+    def setUp(self) -> None:
+        """Model the observed macOS abandonment and failed aggregate check."""
+        super().setUp()
+        self.pull_request()
+        self.jobs = {
+            'total_count': 2,
+            'jobs': [
+                {
+                    'id': 20,
+                    'name': 'preflight / workstation (macos-15, python3.12)',
+                    'labels': ['macos-15'],
+                    'runner_id': 0,
+                    'runner_name': '',
+                    'status': 'completed',
+                    'conclusion': 'cancelled',
+                    'steps': [],
+                },
+                {
+                    'id': 21,
+                    'name': 'preflight / Required checks',
+                    'status': 'completed',
+                    'conclusion': 'failure',
+                    'steps': [],
+                },
+            ],
+        }
+        self.check = {
+            'id': 20,
+            'head_sha': HEAD,
+            'app': {'id': 15368},
+            'conclusion': 'cancelled',
+            'output': {'annotations_count': 1},
+        }
+        self.annotations = [
+            {
+                'path': '.github',
+                'annotation_level': 'failure',
+                'message': 'The job was not acquired by Runner of type hosted '
+                'even after multiple attempts',
+            }
+        ]
+
+    def get(self, endpoint: str, **kwargs: Unpack[GitHubRequestOptions]) -> dict | list | None:
+        """Serve GitHub-owned annotations separately from untrusted job output."""
+        if '/check-runs/20/annotations?' in endpoint:
+            return copy.deepcopy(self.annotations)
+        if endpoint.endswith('/check-runs/20'):
+            return copy.deepcopy(self.check)
+        return super().get(endpoint, **kwargs)
+
+    def test_abandoned_runner_retries_only_job_and_dependants_with_archived_evidence(self) -> None:
+        """No source, approval or successful build step is replaced by recovery."""
+        plan = self.inspect()
+        self.assertTrue(plan['eligible'])
+        self.assertTrue(plan['runner_evidence']['annotations_sha256'])
+        self.advance = True
+        result = self.execute(plan)
+        self.assertTrue(result['retry_accepted'])
+        self.assertEqual(self.mutations[0][0], 'repos/' + REPO + '/actions/jobs/20/rerun')
+        self.assertFalse(self.inspect()['eligible'])
+
+    def test_both_reviewed_macos_pools_bind_the_exact_requested_label(self) -> None:
+        """The Intel default and historical ARM pool retain the same guarded retry policy."""
+        for path, prefix in (
+            ('.github/workflows/check.yml', ''),
+            ('.github/workflows/package-check.yml', 'preflight / '),
+        ):
+            for label in ('macos-15', 'macos-15-intel'):
+                with self.subTest(path=path, label=label):
+                    self.setUp()
+                    self.run['path'] = path
+                    self.run['name'] = capacity.WORKFLOWS[path]
+                    self.event['workflow_run'] = self.run.copy()
+                    self.jobs['jobs'][0]['name'] = prefix + f'workstation ({label}, python3.12)'
+                    self.jobs['jobs'][0]['labels'] = [label]
+                    self.jobs['jobs'][1]['name'] = prefix + 'Required checks'
+
+                    plan = self.inspect()
+
+                    self.assertTrue(plan['eligible'])
+                    self.assertEqual(plan['runner_evidence']['requested_label'], label)
+
+    def test_unknown_mismatched_or_assigned_runner_cannot_be_retried_as_unstarted(self) -> None:
+        """A matching job name is insufficient without the matching unassigned runner metadata."""
+        for mutation in (
+            {'labels': ['macos-15-intel']},
+            {'labels': ['self-hosted', 'macOS']},
+            {'labels': []},
+            {'runner_id': 42},
+            {'runner_id': None},
+            {'runner_name': 'assigned-runner'},
+            {'name': 'preflight / workstation (macos-latest, python3.12)'},
+        ):
+            with self.subTest(mutation=mutation):
+                self.setUp()
+                self.jobs['jobs'][0].update(mutation)
+
+                self.assertFalse(self.inspect()['eligible'])
+                self.assertEqual(self.mutations, [])
+
+    def test_unproven_cancel_test_failure_changed_source_and_exhausted_budget_stay_blocked(
+        self,
+    ) -> None:
+        """Cancellation alone, or a failed real step, never authorizes an automatic rerun."""
+        for case in (
+            'user-cancel',
+            'executed',
+            'other-failure',
+            'active',
+            'foreign-app',
+            'changed-head',
+            'changed-workflow',
+            'budget',
+        ):
+            with self.subTest(case=case):
+                self.setUp()
+                if case == 'user-cancel':
+                    self.annotations[0]['message'] = 'The operation was canceled.'
+                elif case == 'executed':
+                    self.jobs['jobs'][0]['steps'] = [{'name': 'Test', 'conclusion': 'failure'}]
+                elif case == 'other-failure':
+                    self.jobs['jobs'][1]['name'] = 'preflight / source'
+                elif case == 'active':
+                    self.jobs['jobs'][1]['status'] = 'in_progress'
+                elif case == 'foreign-app':
+                    self.check['app']['id'] = 123
+                elif case == 'changed-head':
+                    self.check['head_sha'] = 'c' * 40
+                elif case == 'changed-workflow':
+                    self.changed_preparation = True
+                else:
+                    self.run['run_attempt'] = 3
+                    self.event['workflow_run'] = self.run.copy()
+                self.assertFalse(self.inspect()['eligible'])
+                self.assertEqual(self.mutations, [])
+
+    def test_annotation_change_between_archive_and_retry_is_rejected(self) -> None:
+        """Execution rechecks the authenticated evidence, not merely the saved plan."""
+        plan = self.inspect()
+        self.annotations[0]['message'] = 'The operation was canceled.'
+        with self.assertRaisesRegex(MaintenanceError, 'stale'):
+            self.execute(plan)
+        self.assertEqual(self.mutations, [])

@@ -20,7 +20,8 @@ from automation.common import (
     sha,
 )
 from automation.dependencies import inputs
-from automation.release import evidence
+from automation.maintenance import audit_archive
+from automation.release import completion, evidence
 from automation.release.release_authorization import authorize_merge
 from automation.review import notifications
 
@@ -350,9 +351,14 @@ def blocked_issue(repo: str, report: Path) -> None:
         'repos/' + repo + '/issues?state=open&creator=github-actions%5Bbot%5D&per_page=100'
     )
     matches = [i for i in existing if i['title'] == title and 'pull_request' not in i]
+    state = (
+        'waiting for upstream publication'
+        if value.get('state') == 'waiting-for-upstream'
+        else 'blocked'
+    )
     body = (
         'The trusted security proposal resolver could not complete.\n\n'
-        'State: **blocked**. This is not a successful security assessment.\n\n'
+        'State: **' + state + '**. This is not a successful security assessment.\n\n'
         'Reason: '
         + value.get(
             'error',
@@ -470,9 +476,14 @@ def track(repo: str, candidate_path: Path, pr: int | None = None) -> None:
 def resolver_recovered(repo: str, report: Path) -> None:
     """Close only the resolver incident, never the security findings themselves."""
     value = evidence.read(report)
-    if value.get('kind') == 'proposal-result' and value.get('state') == 'proposed-with-blockers':
+    if value.get('kind') == 'proposal-result' and value.get('state') in (
+        'proposed-with-blockers',
+        'waiting-for-upstream',
+    ):
         require(
-            value.get('candidate') and value.get('blocked_scans') and value.get('error'),
+            (value.get('candidate') or value['state'] == 'waiting-for-upstream')
+            and value.get('blocked_scans')
+            and value.get('error'),
             'Partial proposal must retain its candidate and blocked scan evidence.',
         )
         blocked_issue(repo, report)
@@ -505,8 +516,76 @@ def resolver_recovered(repo: str, report: Path) -> None:
             )
 
 
+def _older_completions(repo: str, source: str, issues: list, publication: dict) -> list:
+    """Recheck older reviewed candidates against the exact later publication."""
+    found = []
+    for issue in issues:
+        carried = completion.carried_candidate(repo, source, issue, get=api, read=contents)
+        if carried is None:
+            continue
+        pr, candidate = carried
+        witness = completion.unchanged_witness(repo, source, candidate, read=contents)
+        with tempfile.TemporaryDirectory(prefix='lanrith-carried-remediation.') as temporary:
+            root = Path(temporary)
+            if witness is None and repo == 'Lanrith/lanrith':
+                for name in ('inputs.json', 'inventory.json'):
+                    expected = publication['assets'].get(name)
+                    require(
+                        expected and re.fullmatch(r'sha256:[0-9a-f]{64}', expected),
+                        'Later publication lacks the released input/inventory digest.',
+                    )
+                    common.run(
+                        'gh',
+                        'release',
+                        'download',
+                        publication['tag'],
+                        '--repo',
+                        repo,
+                        '--dir',
+                        temporary,
+                        '--pattern',
+                        name,
+                        capture_output=True,
+                    )
+                    require(
+                        'sha256:' + digest((root / name).read_bytes()) == expected,
+                        'Later remediation inventory differs from verified publication.',
+                    )
+                witness = completion.component_witness(
+                    candidate,
+                    document((root / 'inputs.json').read_bytes()),
+                    document((root / 'inventory.json').read_bytes()),
+                )
+            if witness is None:
+                continue
+            # Collect the exact old head's approval and successful required runs.
+            # A merge or a greater version number alone never proves completion.
+            history = collect(
+                repo, pr['merge_commit_sha'], root / 'history.json', publication['tag']
+            )
+            approvals = [
+                p
+                for p in history['pull_requests']
+                if p['number'] == pr['number']
+                and p.get('candidate', {}).get('candidate_id') == candidate['candidate_id']
+            ]
+            require(
+                len(approvals) == 1 and approvals[0]['approvals'],
+                'Older automatic remediation lacks its original approval and CI evidence.',
+            )
+            found.append(
+                {
+                    'issue': issue['number'],
+                    'candidate': candidate,
+                    'original_review': approvals[0],
+                    'released_evidence': witness,
+                }
+            )
+    return found
+
+
 def complete(repo: str, source: str, verification: Path, audit_tag: str | None = None) -> dict:
-    """Close only the exact remediation after its publication audit is durable."""
+    """Plan proven remediation closures for archival before any issue can be changed."""
     repository(repo)
     sha(source)
     value = evidence.read(verification)
@@ -574,8 +653,9 @@ def complete(repo: str, source: str, verification: Path, audit_tag: str | None =
     issues = pages(
         'repos/' + repo + '/issues?state=open&creator=github-actions%5Bbot%5D&per_page=100'
     )
-    closed = []
-    for pull in record['pull_requests']:
+    closures = []
+    carried = _older_completions(repo, source, issues, value)
+    for pull in [*record['pull_requests'], *carried]:
         candidate = pull.get('candidate')
         if not candidate:
             continue
@@ -597,17 +677,106 @@ def complete(repo: str, source: str, verification: Path, audit_tag: str | None =
                 + '\n\n'
                 'Release update record SHA-256: `' + value['update_record_sha256'] + '`.\n'
             )
-            api(
-                'repos/' + repo + '/issues/' + str(issue['number']),
-                method='PATCH',
-                payload={'body': body, 'state': 'closed', 'state_reason': 'completed'},
+            closures.append(
+                {
+                    'issue': issue['number'],
+                    'before_sha256': digest(issue['body'].encode()),
+                    'body': body,
+                    'candidate_id': candidate['candidate_id'],
+                }
             )
-            closed.append(issue['number'])
+    return {
+        'schema': 1,
+        'kind': 'remediation-completion-plan',
+        'source_commit': source,
+        'publication': value,
+        'run_id': int(os.environ['GITHUB_RUN_ID']),
+        'run_attempt': int(os.environ['GITHUB_RUN_ATTEMPT']),
+        'closures': closures,
+        'repository': repo,
+        'release_url': release['html_url'],
+        'verification_url': audit['html_url'],
+        'carried_remediations': carried,
+    }
+
+
+def apply_completion(repo: str, source: str, plan_path: Path, tag: str) -> dict:
+    """Close issues only after their complete reason, review and publication proof is archived."""
+    raw = plan_path.read_bytes()
+    plan = document(raw)
+    require(
+        plan['kind'] == 'remediation-completion-plan'
+        and plan['repository'] == repo
+        and plan['source_commit'] == sha(source)
+        and plan['run_id'] == int(os.environ['GITHUB_RUN_ID'])
+        and plan['run_attempt'] <= int(os.environ['GITHUB_RUN_ATTEMPT']),
+        'Completion plan belongs to another run.',
+    )
+    require(
+        tag == f'audit-completion-{plan["run_id"]}-{plan["run_attempt"]}',
+        'Completion archive differs.',
+    )
+    archived = api(f'repos/{repo}/releases/tags/{tag}')
+    require(
+        archived.get('immutable') is True
+        and not archived['draft']
+        and any(
+            a['name'] == 'completion.json' and a['digest'] == 'sha256:' + digest(raw)
+            for a in archived['assets']
+        ),
+        'Completion intent is not durably archived.',
+    )
+    require(
+        audit_archive.verified(
+            repo,
+            plan['run_id'],
+            {'head_sha': source, 'run_attempt': plan['run_attempt']},
+            audit_archive.ArchiveSelection('completion', plan['run_attempt']),
+            get=api,
+        )
+        == tag,
+        'Completion archive lacks authenticated original-source provenance.',
+    )
+    published = api(f'repos/{repo}/releases/tags/{plan["publication"]["tag"]}')
+    require(
+        published.get('immutable') is True
+        and not published['draft']
+        and not published['prerelease']
+        and published['id'] == plan['publication']['release_id']
+        and {a['name']: a['digest'] for a in published['assets']} == plan['publication']['assets'],
+        'Completion publication changed.',
+    )
+    closed = []
+    marker = (
+        '\n\nCompletion proof: ' + archived['html_url'] + '\nPlan SHA-256: `' + digest(raw) + '`.\n'
+    )
+    for closure in plan['closures']:
+        number = closure['issue']
+        require(type(number) is int and number > 0, 'Invalid completion issue.')
+        issue = api(f'repos/{repo}/issues/{number}')
+        if issue['state'] == 'closed' and (issue.get('body') or '').endswith(marker):
+            closed.append(number)
+            continue
+        require(
+            issue['state'] == 'open'
+            and 'pull_request' not in issue
+            and digest((issue.get('body') or '').encode()) == closure['before_sha256'],
+            'Remediation issue changed after completion planning.',
+        )
+        api(
+            f'repos/{repo}/issues/{number}',
+            method='PATCH',
+            payload={
+                'body': closure['body'] + marker,
+                'state': 'closed',
+                'state_reason': 'completed',
+            },
+        )
+        closed.append(number)
     return {
         'schema': 1,
         'kind': 'remediation-completion',
-        'repository': repo,
         'closed_issues': closed,
-        'release_url': release['html_url'],
-        'verification_url': audit['html_url'],
+        'proof': archived['html_url'],
+        'plan_sha256': digest(raw),
     }

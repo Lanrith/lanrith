@@ -9,6 +9,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from lanrith.build.https import HTTPSRequest
+from lanrith.build.packages import remediation
 from lanrith.contracts.release.release import ReleaseError, require, unique
 
 MAX_ADVISORIES_PER_REQUEST = 100
@@ -85,6 +86,8 @@ def source_coverage(feed: list, fixes: dict) -> bool:
     )
     seen = set()
     for advisory in feed:
+        if remediation.source_unfixed(advisory):
+            continue
         identity = advisory.get('ghsa_id')
         require(
             isinstance(identity, str) and identity not in seen and identity in fixes,
@@ -218,6 +221,7 @@ def _advisory_details(identities: Sequence[str]) -> tuple:
                     'summary': summary,
                     'aliases': aliases,
                     'affected': normalized,
+                    'advisory': value,
                 }
             )
         else:
@@ -344,7 +348,16 @@ def report(
 
 
 def assess(queries: list, *, diagnostic: Path | None = None) -> str:
-    """Require a complete dependency advisory report with no unresolved findings."""
+    """Block available fixes and unknown evidence; retain confirmed upstream-unfixed risks."""
     value = report(queries, diagnostic=diagnostic)
-    require(not value['findings'], 'Dependencies have unresolved advisories.')
+    original = json.loads(diagnostic.read_bytes()) if diagnostic is not None else None
+    if original is not None and value['findings']:
+        require(original['advisory_details_complete'], 'Advisory patch availability is unknown.')
+        records = {item['id']: item['advisory'] for item in original['advisories']}
+        decision = remediation.classify(value, read=records.__getitem__)
+    else:
+        decision = remediation.classify(value)
+    if diagnostic is not None:
+        _write_diagnostic(diagnostic, {**original, 'admission': decision})
+    require(not decision['blocking_findings'], 'Dependencies have unresolved fixable advisories.')
     return value['feed_sha256']

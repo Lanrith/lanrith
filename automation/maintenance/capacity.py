@@ -35,12 +35,15 @@ if TYPE_CHECKING:
 MAX_CAPACITY_REPORT_BYTES = 16 * 1024
 
 
+GITHUB_ACTIONS_APP_ID = 15368
 REPO = 'Lanrith/lanrith'
 MINIMUM = 60 * 1024**3
 MAX_ATTEMPTS = 3
+MACOS_LABELS = frozenset({'macos-15', 'macos-15-intel'})
 WORKFLOWS = {
     '.github/workflows/release.yml': 'Release',
     '.github/workflows/package-check.yml': 'Package qualification',
+    '.github/workflows/check.yml': 'Check',
 }
 ROLES = {
     'build / packages': 'packages',
@@ -107,7 +110,7 @@ def _failed_run(repo: str, event: dict, get: Callable) -> dict:
         _ineligible('A newer run attempt or source superseded this event.')
     if (
         current['status'] != 'completed'
-        or current['conclusion'] != 'failure'
+        or current['conclusion'] not in ('failure', 'cancelled')
         or current.get('path') not in WORKFLOWS
         or current.get('name') != WORKFLOWS[current['path']]
         or current.get('head_repository', {}).get('full_name') != repo
@@ -176,6 +179,87 @@ def _failed_preparation(repo: str, current: dict, get: Callable) -> dict:
     if any(s['name'] in build_steps and s['conclusion'] != 'skipped' for s in job['steps']):
         _ineligible('Compilation or native qualification has already executed.')
     return job
+
+
+def _unacquired_runner(
+    repo: str, current: dict, source: str, sources: CapacitySources
+) -> dict | None:
+    """Recognize GitHub's own capacity annotation before any workstation code ran."""
+    jobs = sources.get(f'repos/{repo}/actions/runs/{current["id"]}/jobs?filter=latest&per_page=100')
+    require(
+        jobs['total_count'] <= GITHUB_PAGE_SIZE and len(jobs['jobs']) == jobs['total_count'],
+        'Incomplete hosted-runner job enumeration.',
+    )
+    prefix = 'preflight / ' if current['path'].endswith('/package-check.yml') else ''
+    names = {prefix + f'workstation ({label}, python3.12)': label for label in MACOS_LABELS}
+    selected = [
+        job
+        for job in jobs['jobs']
+        if job['name'] in names
+        and job['status'] == 'completed'
+        and job['conclusion'] == 'cancelled'
+        and job.get('steps') == []
+        and job.get('labels') == [names[job['name']]]
+        and job.get('runner_id') == 0
+        and job.get('runner_name') == ''
+    ]
+    if len(selected) != 1 or current['path'].endswith('/release.yml'):
+        return None
+    job = selected[0]
+    # The aggregate gate fails when its prerequisite is abandoned. Any other
+    # failed/cancelled job is a separate cause and cannot be retried by this rule.
+    if any(
+        other['status'] != 'completed'
+        or (
+            other['id'] != job['id']
+            and other['conclusion'] not in ('success', 'skipped')
+            and not (
+                other['name'] == prefix + 'Required checks' and other['conclusion'] == 'failure'
+            )
+        )
+        for other in jobs['jobs']
+    ):
+        return None
+    check = sources.get(f'repos/{repo}/check-runs/{job["id"]}')
+    if (
+        check.get('id') != job['id']
+        or check.get('head_sha') != current['head_sha']
+        or check.get('app', {}).get('id') != GITHUB_ACTIONS_APP_ID
+        or check.get('conclusion') != 'cancelled'
+        or not 0 < check.get('output', {}).get('annotations_count', 0) <= GITHUB_PAGE_SIZE
+    ):
+        return None
+    annotations = sources.get(f'repos/{repo}/check-runs/{job["id"]}/annotations?per_page=100')
+    require(
+        len(annotations) == check['output']['annotations_count'], 'Incomplete runner annotations.'
+    )
+    failures = [a for a in annotations if a.get('annotation_level') == 'failure']
+    if (
+        len(failures) != 1
+        or failures[0].get('message')
+        != ('The job was not acquired by Runner of type hosted even after multiple attempts')
+        or failures[0].get('path') != '.github'
+    ):
+        return None
+    reviewed = {}
+    for path in sorted({current['path'], '.github/workflows/check.yml'}):
+        raw = sources.read_source(repo, path, source)
+        if raw != sources.read_source(repo, path, current['head_sha']):
+            return None
+        reviewed[path] = digest(raw)
+    return {
+        'reason': 'GitHub confirmed that the hosted macOS runner was never acquired; '
+        'no job steps ran.',
+        'failed_job': {'id': job['id'], 'name': job['name']},
+        'runner_evidence': {
+            'check_run': job['id'],
+            'app_id': 15368,
+            'requested_label': names[job['name']],
+            'annotations_sha256': digest(canonical(annotations)),
+            'reviewed_workflows': reviewed,
+        },
+        'package_handoffs': [],
+    }
 
 
 def _disk_report(
@@ -265,6 +349,25 @@ def _assess_run(repo: str, event: dict, source: str, sources: CapacitySources) -
         _ineligible('The trusted controller source was superseded.')
     number = _pull_request(repo, current, main, get)
 
+    hosted = _unacquired_runner(repo, current, source, sources)
+    if hosted is not None:
+        return {
+            **hosted,
+            'archive': True,
+            'state': 'ready' if current['run_attempt'] < MAX_ATTEMPTS else 'budget-exhausted',
+            'eligible': current['run_attempt'] < MAX_ATTEMPTS,
+            'target': {
+                key: current[key] for key in ('id', 'head_sha', 'run_attempt', 'path', 'event')
+            },
+            'target_updated_at': current['updated_at'],
+            'base_sha': main,
+            'pull_request': number,
+            'scope': 'Only the unstarted job and its dependants may rerun, on unchanged source; '
+            'maximum three total attempts. All security and test gates remain required.',
+        }
+
+    if current['conclusion'] != 'failure':
+        _ineligible('Cancellation has no proven hosted-capacity cause.')
     job = _failed_preparation(repo, current, get)
     prepared = sources.read_source(
         repo, 'scripts/maintenance/prepare_runner.py', current['head_sha']
@@ -487,6 +590,7 @@ def execute(
             'report_artifact',
             'report_sha256',
             'package_handoffs',
+            'runner_evidence',
         )
         require(
             all(fresh.get(key) == plan.get(key) for key in keys),

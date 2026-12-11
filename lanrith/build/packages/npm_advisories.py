@@ -9,7 +9,7 @@ from collections import defaultdict
 from typing import TYPE_CHECKING, Protocol
 
 from lanrith.build.https import HTTPSRequest
-from lanrith.build.packages import advisories
+from lanrith.build.packages import advisories, remediation
 from lanrith.contracts.release.release import ReleaseError, canonical, require, unique
 
 if TYPE_CHECKING:
@@ -217,3 +217,55 @@ def fixed_versions(advisory: dict, package: str) -> list[str]:
         if isinstance(fixed, str) and re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', fixed):
             versions.append(fixed)
     return versions
+
+
+def admission_report(
+    modules: list[dict], *, diagnostic: Path | None = None, request: MetadataRequest | None = None
+) -> dict:
+    """Retain complete findings and permit only explicit upstream-unfixed package records."""
+    value = report(modules, diagnostic=diagnostic, request=request)
+    blocking, waiting = [], []
+    for finding in value['findings']:
+        if finding['source'] == 'osv':
+            reader = None
+            if request is not None:
+
+                def reader(identity: str) -> dict:
+                    raw = request(
+                        'https://api.osv.dev/v1/vulns/' + identity,
+                        maximum=remediation.MAX_ADVISORY_BYTES,
+                    )
+                    return json.loads(raw, object_pairs_hook=unique)
+
+            decision = remediation.classify({'findings': [finding]}, read=reader)
+            blocking.extend(decision['blocking_findings'])
+            waiting.extend(decision['awaiting_upstream_fixes'])
+            continue
+        for identity in finding['advisories']:
+            advisory = github_advisory(identity, request=request or fetch)
+            selected = [
+                item
+                for item in advisory['vulnerabilities']
+                if item.get('package') == finding['query']['package']
+            ]
+            require(
+                selected and all('first_patched_version' in item for item in selected),
+                'npm advisory lacks explicit patch availability.',
+            )
+            if all(item['first_patched_version'] is None for item in selected):
+                waiting.append(
+                    remediation.waiting_record(
+                        identity, finding['query'], advisory, GITHUB_URL + identity
+                    )
+                )
+            else:
+                blocking.append({**finding, 'advisories': [identity]})
+    value.update(
+        admission_policy=remediation.POLICY,
+        blocking_findings=blocking,
+        awaiting_upstream_fixes=waiting,
+        admission_result='fail' if blocking else 'pass',
+    )
+    if diagnostic is not None:
+        diagnostic.write_bytes(canonical(value))
+    return value

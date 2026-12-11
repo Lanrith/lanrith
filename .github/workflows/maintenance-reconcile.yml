@@ -86,3 +86,15 @@ jobs:
           path: ${{ runner.temp }}/reconciliation.json
           retention-days: 1
           if-no-files-found: error
+
+  health:
+    needs: [recover-archives, reconcile]
+    if: always() && github.repository == 'Lanrith/lanrith' && github.ref == 'refs/heads/main' && (contains(needs.*.result, 'success') || contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
+    permissions:
+      contents: read
+      actions: read
+      issues: write
+    uses: ./.github/workflows/watchdog.yml
+    with:
+      completed-workflow: maintenance-reconcile.yml
+      completed-result: ${{ contains(needs.*.result, 'failure') && 'failure' || contains(needs.*.result, 'cancelled') && 'cancelled' || contains(needs.*.result, 'success') && 'success' || 'skipped' }}
