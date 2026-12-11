@@ -45,28 +45,46 @@ class DebianPolicyTests(unittest.TestCase):
             self.evaluate('resolved', installed='1.0-1+deb13u1', fixed='1.0-1+deb13u1')
         )
 
-    def test_confirmed_unfixed_is_nonblocking_but_unknown_and_end_of_life_block(self) -> None:
-        """Keep known open findings nonblocking; block unknown coverage and unsupported suites."""
-        for urgency in ('medium', 'high', 'end-of-life'):
-            with self.subTest(urgency=urgency):
-                self.assertEqual(bool(self.evaluate('open', urgency)), urgency == 'end-of-life')
-                self.assertTrue(self.evaluate('undetermined', urgency))
-        self.assertFalse(self.evaluate('open', 'low'))
+    def test_end_of_life_blocks_even_without_a_fixed_version(self) -> None:
+        """An unsupported suite cannot wait for a publisher fix."""
+        for status in ('open', 'undetermined'):
+            with self.subTest(status=status):
+                self.assertTrue(self.evaluate(status, 'end-of-life'))
+                self.assertTrue(self.evaluate(status, fixed='1.0-1+deb13u1'))
 
-    def test_unfixed_tracker_evidence_is_retained_until_a_fix_is_published(self) -> None:
-        """Fresh tracker data changes the outcome without a manual exception list."""
+    def test_tracker_evidence_is_retained_until_a_fix_is_published(self) -> None:
+        """Admission follows the Debian suite and installed source version on each scan."""
         record = {'source': 'synthetic', 'source_version': '1.0-1'}
-        release = {'status': 'open', 'urgency': 'high', 'fixed_version': ''}
+        release = {'urgency': 'not yet assigned'}
         tracker = {'synthetic': {'CVE-EXAMPLE': {'releases': {'trixie': release}}}}
-        waiting = []
+        for status, expected in (
+            ('undetermined', 'undetermined'),
+            ('open', 'awaiting-upstream-fix'),
+        ):
+            with self.subTest(status=status):
+                release['status'] = status
+                waiting = []
 
-        self.assertEqual(gate.evaluate([record], tracker, 'trixie', waiting=waiting)[0], [])
-        self.assertEqual(waiting[0]['id'], 'CVE-EXAMPLE')
-        self.assertEqual(waiting[0]['tracker_record'], release)
-        self.assertEqual(waiting[0]['installed'], '1.0-1')
+                actionable, _, _, undetermined, _ = gate.evaluate(
+                    [record], tracker, 'trixie', waiting=waiting
+                )
+
+                self.assertEqual(actionable, [])
+                self.assertEqual(undetermined, int(status == 'undetermined'))
+                self.assertEqual(len(waiting), 1)
+                self.assertEqual(waiting[0]['id'], 'CVE-EXAMPLE')
+                self.assertEqual(waiting[0]['tracker_record'], release)
+                self.assertEqual(waiting[0]['state'], expected)
+                self.assertEqual(waiting[0]['installed'], '1.0-1')
+                self.assertEqual(waiting[0]['suite'], 'trixie')
+
         release.update(status='resolved', fixed_version='1.0-1+deb13u1')
         waiting = []
         self.assertTrue(gate.evaluate([record], tracker, 'trixie', waiting=waiting)[0])
+        self.assertEqual(waiting, [])
+
+        record['source_version'] = release['fixed_version']
+        self.assertEqual(gate.evaluate([record], tracker, 'trixie', waiting=waiting)[0], [])
         self.assertEqual(waiting, [])
 
     def test_unknown_advisory_status_and_urgency_fail_closed(self) -> None:

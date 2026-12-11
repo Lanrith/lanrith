@@ -73,7 +73,13 @@ OSV and npm checks retain full advisory records. An unavailable feed, malformed
 response, incomplete scan, unsupported Debian suite, or a fix requiring a migration
 still blocks. A textual `N/A` or missing patch field alone is insufficient.
 
-Remaining findings are recorded as `awaiting-upstream-fix`, alongside installed
+When Debian marks a finding `undetermined` for a supported suite and lists no
+fixed version, the scan records the CVE, suite, installed source version and
+tracker record with state `undetermined`. Each run checks Debian again. A
+published fix newer than the installed version blocks qualification. End-of-life
+entries and malformed tracker responses also block.
+
+Confirmed unfixed findings are recorded as `awaiting-upstream-fix`, alongside installed
 versions, upstream evidence and observation time. The signed retained assessment
 and its immutable diagnostics retain those findings even when admission passes.
 Scheduled scans reassess them without a suppression list. Once an upstream fix

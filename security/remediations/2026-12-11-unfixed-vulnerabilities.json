@@ -4,6 +4,7 @@
   "blocking": "Available fixes, incomplete or failed scans, unknown patch coverage, unsupported suites and reviewed migrations remain blocking. No severity waiver or CVE suppression list.",
   "component_policy_rollout": "Portable component entry points verify the policy manifest and source at the reviewed qualified controller commit. Old qualified controllers retain strict scanning until the new platform release is selected.",
   "date": "2026-12-11",
+  "debian_undetermined": "For supported Debian suites, retain an explicit undetermined tracker result with its installed source version and tracker evidence while no fix is listed. Recheck each scan. A published fix newer than the installed version blocks qualification. End-of-life and invalid tracker records still block.",
   "existing_module_pin_expansion": "Add go-jose/v4, x/net and three Collector dependency pins. Optional modules are applied only to graphs that already require them. This reviewed expansion allows subsequent compatible fixes to be proposed automatically.",
   "kind": "manual-security-remediation",
   "nonblocking": "Only complete authoritative package-specific evidence of no published patch. Retain raw findings, installed subject, upstream evidence and observation time.",

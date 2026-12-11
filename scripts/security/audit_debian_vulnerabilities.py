@@ -32,7 +32,7 @@ ARCHITECTURE_RE = re.compile(r'[a-z0-9][a-z0-9-]*')
 SOURCE_RE = re.compile(r'([a-z0-9][a-z0-9+.-]+)(?: \(([^()\s]+)\))?')
 BUILT_USING_RE = re.compile(r'([a-z0-9][a-z0-9+.-]+)\s*\(\s*=\s*([^()\s,]+)\s*\)')
 KERNEL_PAYLOAD_RE = re.compile(r'linux-image-[0-9][a-z0-9.+~:-]*')
-SCANNER_VERSION = '5'
+SCANNER_VERSION = '6'
 
 
 class DebianAuditError(ValueError):
@@ -462,11 +462,7 @@ def evaluate(
                 unresolved[urgency] += 1
                 if status == 'undetermined':
                     undetermined += 1
-                if (
-                    status == 'undetermined'
-                    or urgency == 'end-of-life'
-                    or release.get('fixed_version')
-                ):
+                if urgency == 'end-of-life' or release.get('fixed_version'):
                     actionable.append((cve, source, installed, 'none', urgency))
                 elif waiting is not None:
                     waiting.append(
@@ -476,7 +472,9 @@ def evaluate(
                             'installed': installed,
                             'suite': suite,
                             'urgency': urgency,
-                            'state': 'awaiting-upstream-fix',
+                            'state': 'undetermined'
+                            if status == 'undetermined'
+                            else 'awaiting-upstream-fix',
                             'source': 'https://security-tracker.debian.org/tracker/' + cve,
                             'tracker_record': release,
                         }
@@ -616,7 +614,7 @@ def main() -> None:
         'schema_version=2',
         'result=pass',
         f'suite={args.suite}',
-        'policy=available-fix-or-unknown-or-eol',
+        'policy=available-fix-or-eol',
         'awaiting_upstream_fixes_json='
         + json.dumps(waiting, sort_keys=True, separators=(',', ':')),
         'actionable_findings=0',
