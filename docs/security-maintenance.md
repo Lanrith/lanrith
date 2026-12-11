@@ -411,9 +411,15 @@ fixes can still be proposed. Authentication, malformed evidence and scanner
 errors remain blocking. Maintenance evaluates the waiting input again on its
 next run.
 
+Native macOS qualification selects the explicit standard `macos-15-intel` pool
+and Python 3.12, avoiding the ARM pool selected by `macos-15` during its repeated
+runner-allocation failures. The signed-download and real-terminal tests remain
+required; GitHub documents this standard pool as free for public repositories.
+
 Hosted-runner recovery accepts GitHub's exact capacity annotation only when the
-macOS job ran no steps, the workflow bytes match protected main and other jobs
-show no independent failure. It archives the decision before rerunning that job
+macOS job ran no steps, its requested Intel or ARM label matches, no runner was
+assigned, the workflow bytes match protected main and other jobs show no
+independent failure. It archives the decision before rerunning that job
 and its dependants, with at most three total attempts. A failed test or an
 unexplained cancellation does not qualify. Download retries retain fixed error
 categories, diagnostic length and digest without printing credential-bearing

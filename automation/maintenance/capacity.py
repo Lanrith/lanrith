@@ -39,6 +39,7 @@ GITHUB_ACTIONS_APP_ID = 15368
 REPO = 'Lanrith/lanrith'
 MINIMUM = 60 * 1024**3
 MAX_ATTEMPTS = 3
+MACOS_LABELS = frozenset({'macos-15', 'macos-15-intel'})
 WORKFLOWS = {
     '.github/workflows/release.yml': 'Release',
     '.github/workflows/package-check.yml': 'Package qualification',
@@ -189,13 +190,17 @@ def _unacquired_runner(
         'Incomplete hosted-runner job enumeration.',
     )
     prefix = 'preflight / ' if current['path'].endswith('/package-check.yml') else ''
+    names = {prefix + f'workstation ({label}, python3.12)': label for label in MACOS_LABELS}
     selected = [
         job
         for job in jobs['jobs']
-        if job['name'] == prefix + 'workstation (macos-15, python3.12)'
+        if job['name'] in names
         and job['status'] == 'completed'
         and job['conclusion'] == 'cancelled'
         and job.get('steps') == []
+        and job.get('labels') == [names[job['name']]]
+        and job.get('runner_id') == 0
+        and job.get('runner_name') == ''
     ]
     if len(selected) != 1 or current['path'].endswith('/release.yml'):
         return None
@@ -248,6 +253,7 @@ def _unacquired_runner(
         'runner_evidence': {
             'check_run': job['id'],
             'app_id': 15368,
+            'requested_label': names[job['name']],
             'annotations_sha256': digest(canonical(annotations)),
             'reviewed_workflows': reviewed,
         },
