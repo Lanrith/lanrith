@@ -140,19 +140,22 @@ def run(
             )
             if attempt == len(delays) or not transient:
                 if downloading:
-                    status = re.search(r'HTTP [0-9]{3}\b', str(error.stderr))
+                    raw = error.stderr or b''
+                    raw = raw.encode() if isinstance(raw, str) else raw
                     category = (
-                        status[0]
-                        if status
-                        else 'transport timeout'
-                        if transient
-                        else 'download error'
+                        'transport timeout'
+                        if isinstance(error, subprocess.TimeoutExpired)
+                        else api_error_category(raw)
                     )
                     error.add_note(
                         'Release evidence download failed after '
                         + str(attempt + 1)
                         + ' attempt(s): '
                         + category
+                        + '. Diagnostic bytes='
+                        + str(len(raw))
+                        + ', sha256='
+                        + digest(raw)
                         + '. Evidence verification remains required.'
                     )
                 raise
@@ -167,25 +170,56 @@ def run(
 
 def transient_api_error(error: bytes | str) -> bool:
     """Only transport failures and explicitly temporary HTTP responses are retriable."""
+    return api_error_category(error) in {
+        'HTTP 408',
+        'HTTP 429',
+        'HTTP 500',
+        'HTTP 502',
+        'HTTP 503',
+        'HTTP 504',
+        'transport timeout',
+        'connection interrupted',
+        'temporary DNS failure',
+        'truncated response',
+    }
+
+
+def api_error_category(error: bytes | str) -> str:
+    """Report a fixed diagnostic label without exposing URLs, headers or response bodies."""
     raw = error if isinstance(error, bytes) else str(error).encode()
-    if re.search(rb'HTTP (?:408|429|500|502|503|504)\b', raw):
-        return True
-    if re.search(rb'HTTP [0-9]{3}\b', raw):
-        return False
-    return any(
-        item in raw.lower()
-        for item in (
-            b'i/o timeout',
-            b'context deadline exceeded',
-            b'tls handshake timeout',
-            b'connection reset by peer',
-            b'temporary failure in name resolution',
-            b'unexpected eof',
-            b'unexpected end of json input',
-            b'connection timed out',
-            b'api operation timed out',
-        )
-    )
+    status = re.search(rb'HTTP ([0-9]{3})\b', raw)
+    if status:
+        return 'HTTP ' + status[1].decode('ascii')
+    lowered = raw.lower()
+    for category, signatures in (
+        (
+            'transport timeout',
+            (
+                b'i/o timeout',
+                b'context deadline exceeded',
+                b'tls handshake timeout',
+                b'connection timed out',
+                b'api operation timed out',
+            ),
+        ),
+        (
+            'connection interrupted',
+            (
+                b'connection reset by peer',
+                b'http2: client connection lost',
+                b'http2: server sent goaway',
+                b'connection refused',
+            ),
+        ),
+        ('temporary DNS failure', (b'temporary failure in name resolution', b'server misbehaving')),
+        ('truncated response', (b'unexpected eof', b'unexpected end of json input')),
+        ('TLS verification failure', (b'x509:', b'certificate verify failed')),
+    ):
+        if any(signature in lowered for signature in signatures):
+            return category
+    if re.search(rb'(?:^|[ :])EOF\s*$', raw):
+        return 'truncated response'
+    return 'unclassified download error'
 
 
 def _request(

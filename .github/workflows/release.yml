@@ -22,3 +22,15 @@ jobs:
       attestations: write
       id-token: write
     uses: ./.github/workflows/build-base.yml
+
+  health:
+    needs: [build]
+    if: always() && github.repository == 'Lanrith/lanrith' && github.ref == 'refs/heads/main' && (contains(needs.*.result, 'success') || contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
+    permissions:
+      contents: read
+      actions: read
+      issues: write
+    uses: ./.github/workflows/watchdog.yml
+    with:
+      completed-workflow: release.yml
+      completed-result: ${{ contains(needs.*.result, 'failure') && 'failure' || contains(needs.*.result, 'cancelled') && 'cancelled' || contains(needs.*.result, 'success') && 'success' || 'skipped' }}

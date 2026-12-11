@@ -1,0 +1,130 @@
+{
+  "approval": "These workflow control changes require independent approval of the current PR head after every required check passes. No review or merge bypass is used.",
+  "change": [
+    "Scope update and install to the hosted Ubuntu Deb822 source file, with other source parts disabled.",
+    "Keep normal APT signature/hash verification, reject a missing source file, fail any index refresh error and limit transport retries to three.",
+    "Apply the same policy to all 13 host installation steps in six workflows.",
+    "Enforce the policy in workflow preflight, including negative tests for unscoped sources, ignored errors and authentication bypasses."
+  ],
+  "failure": {
+    "error": "Failed to fetch https://packages.microsoft.com/ubuntu/24.04/prod/dists/noble/InRelease 403 Forbidden",
+    "head": "705d69456868d092a01cfe343dad11ccd9b36464",
+    "job_id": 150214981479,
+    "log_sha256": "e54fa7e7d9b6652254f629b704992d768d7730ae79025998c2ad6690463a0224",
+    "run": "https://github.com/Lanrith/lanrith/actions/runs/48850684799",
+    "step": "Install test tools"
+  },
+  "observed_at": "2026-12-11T18:54:45.546487+00:00",
+  "reason": "A preinstalled Microsoft APT repository returned HTTP 403 during installation of Ubuntu test tools. It is unrelated to every host package these workflows need.",
+  "reference": "https://github.com/actions/runner-images/blob/main/images/ubuntu/scripts/build/configure-apt-sources.sh",
+  "remaining_validation": "Fresh hosted checks and full package/native qualification remain required before merging or releasing.",
+  "schema": 1,
+  "validated_sources": {
+    ".github/workflows/check.yml": "d68a102f464bcacbedeed7686319f318f186d49ac617d8251c67cf2e6a8e254a",
+    ".github/workflows/consumer-qualification.yml": "138fc117570e0d86e3269204322434373795d1064c8f34a247d69b3d4ad95f6e",
+    ".github/workflows/consumer.yml": "a0b6ece55e173c67e2c1c9b29bee4b7c3e3e7372988c003d916d40a02bed7197",
+    ".github/workflows/security-audit.yml": "5b5b019d74dcdba79c7ecd3fc8222bf8ce0f227288acbb9e72ab7614e945e473",
+    ".github/workflows/security-proposal.yml": "9ebfa915a7bf31dd553c919302e56c8f9c15cdf4e8c60c5a38565a38cdb8dc50",
+    ".github/workflows/security-review.yml": "04ebc2d75cb18093439ed38e746a4b363709a94ea3950ccbebd933c5474ed99e",
+    "scripts/checks/check_workflows.py": "fe75528604545e43f860611b3c5928ff3818b49cc22b2ecfdf50a917b3482175",
+    "tests/unit/automation/test_workflow_assessment.py": "d8884658486668afaa453f2c2c589ac041e16ae10937e3d6ad0449266ae816fd"
+  },
+  "validation": {
+    "cases": {
+      "missing_ubuntu_source_file": "rejected as expected",
+      "scoped_update_and_all_required_packages": "passed",
+      "unscoped_third_party_http_403": "failed as expected",
+      "unsigned_ubuntu_metadata": "rejected as expected"
+    },
+    "real_apt": {
+      "image": "docker.io/library/ubuntu@sha256:b7521181b30c566b297c6b60a0a59124213353c05552c67c76285ffef2866486",
+      "packages": [
+        "binutils",
+        "chrony",
+        "dpkg",
+        "erofs-utils",
+        "fdisk",
+        "gnupg",
+        "kea-dhcp4-server",
+        "mtools",
+        "nftables",
+        "openssh-client",
+        "openssl",
+        "python3-venv",
+        "python3-yaml",
+        "python3-zstandard",
+        "unbound"
+      ],
+      "result": 0,
+      "third_party_fixture_requests": {
+        "/blocked/dists/noble/InRelease": 1
+      },
+      "workflow_installations": [
+        [
+          "security-review.yml",
+          "inspect"
+        ],
+        [
+          "security-review.yml",
+          "admission"
+        ],
+        [
+          "security-review.yml",
+          "approve"
+        ],
+        [
+          "security-review.yml",
+          "finalize"
+        ],
+        [
+          "security-proposal.yml",
+          "resolve"
+        ],
+        [
+          "security-proposal.yml",
+          "publish"
+        ],
+        [
+          "security-audit.yml",
+          "assess"
+        ],
+        [
+          "consumer.yml",
+          "preflight"
+        ],
+        [
+          "consumer.yml",
+          "sign"
+        ],
+        [
+          "consumer.yml",
+          "evidence"
+        ],
+        [
+          "consumer.yml",
+          "publish"
+        ],
+        [
+          "consumer-qualification.yml",
+          "image"
+        ],
+        [
+          "check.yml",
+          "source"
+        ]
+      ]
+    },
+    "repository": {
+      "command": "make check-python",
+      "log_sha256": "2e25d295a471b13efa8c2450b5ff1408ce5315e319fe7a5d776020dc3207f294",
+      "result": "passed",
+      "skipped": 50,
+      "tests": 1751
+    },
+    "workflow_regressions": {
+      "result": "passed",
+      "tests": 19
+    },
+    "workflow_source_actionlint_diff": "passed"
+  }
+}

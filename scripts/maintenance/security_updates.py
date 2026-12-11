@@ -28,6 +28,8 @@ def _propose(args: argparse.Namespace) -> None:
                 'kind': 'proposal-result',
                 'created_at': now(),
                 'state': 'proposed-with-blockers'
+                if blocked and record
+                else 'waiting-for-upstream'
                 if blocked
                 else 'proposed'
                 if record
@@ -44,6 +46,7 @@ def _propose(args: argparse.Namespace) -> None:
         if os.environ.get('GITHUB_OUTPUT'):
             with Path(os.environ['GITHUB_OUTPUT']).open('a') as stream:
                 stream.write('changed=' + ('true' if record else 'false') + '\n')
+                stream.write('waiting=' + str(bool(blocked)).lower() + '\n')
     except (
         MaintenanceError,
         ValueError,
@@ -271,7 +274,15 @@ def _track(args: argparse.Namespace) -> None:
 def _complete_release(args: argparse.Namespace) -> None:
     repo = args.repository
     evidence.write(
-        args.output, releases.complete(repo, args.source, args.candidate, args.audit_tag)
+        args.output,
+        releases.complete(repo, args.source, args.candidate, args.audit_tag),
+    )
+
+
+def _apply_completion(args: argparse.Namespace) -> None:
+    evidence.write(
+        args.output,
+        releases.apply_completion(args.repository, args.source, args.candidate, args.audit_tag),
     )
 
 
@@ -292,6 +303,7 @@ COMMANDS = {
     'track': _track,
     'admission': _admission,
     'complete-release': _complete_release,
+    'apply-completion': _apply_completion,
     'finalize': _finalize,
     'request-review': _request_review,
     'notify-human-event': _notify_human_event,

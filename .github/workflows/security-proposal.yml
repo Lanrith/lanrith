@@ -13,6 +13,7 @@ jobs:
       contents: read
     outputs:
       changed: ${{ steps.proposal.outputs.changed }}
+      waiting: ${{ steps.proposal.outputs.waiting }}
       artifact-id: ${{ steps.stage.outputs.artifact-id }}
       audit-id: ${{ steps.audit.outputs.artifact-id }}
       result-id: ${{ steps.result.outputs.artifact-id }}
@@ -42,7 +43,16 @@ jobs:
           go-version-file: tools/.go-version
           cache: false
       - name: Install source signature and Debian version verifiers
-        run: sudo apt-get update -qq && sudo apt-get install --yes dpkg gnupg
+        run: |
+          test -s /etc/apt/sources.list.d/ubuntu.sources
+          apt_options=(
+            -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources
+            -o Dir::Etc::sourceparts=/dev/null
+            -o Acquire::Retries=3
+            -o APT::Update::Error-Mode=any
+          )
+          sudo apt-get "${apt_options[@]}" update -qq
+          sudo apt-get "${apt_options[@]}" install --yes dpkg gnupg
       - name: Install the reviewed reachable-code scanner
         run: go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
       - id: proposal
@@ -121,7 +131,16 @@ jobs:
           path: ${{ runner.temp }}/proposal
           merge-multiple: true
       - name: Install source signature verifiers before accessing the publishing credential
-        run: sudo apt-get update -qq && sudo apt-get install --yes gnupg
+        run: |
+          test -s /etc/apt/sources.list.d/ubuntu.sources
+          apt_options=(
+            -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources
+            -o Dir::Etc::sourceparts=/dev/null
+            -o Acquire::Retries=3
+            -o APT::Update::Error-Mode=any
+          )
+          sudo apt-get "${apt_options[@]}" update -qq
+          sudo apt-get "${apt_options[@]}" install --yes gnupg
       - id: state
         name: Avoid rewriting an unchanged candidate PR
         run: |
@@ -175,7 +194,7 @@ jobs:
           gh pr merge "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --auto --squash --match-head-commit "$PR_HEAD"
   archive:
     needs: resolve
-    if: always() && needs.resolve.outputs.audit-id != '' && (needs.resolve.outputs.changed == 'true' || needs.resolve.result == 'failure')
+    if: always() && needs.resolve.outputs.audit-id != '' && (needs.resolve.outputs.changed == 'true' || needs.resolve.outputs.waiting == 'true' || needs.resolve.result == 'failure')
     permissions:
       contents: write
       id-token: write

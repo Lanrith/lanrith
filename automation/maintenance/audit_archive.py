@@ -34,6 +34,7 @@ TOPICS = frozenset(
         'publication',
         'capacity-plan',
         'capacity-result',
+        'completion',
     )
 )
 FILES = frozenset(
@@ -44,6 +45,7 @@ FILES = frozenset(
         'cleanup-record.json',
         'publication-verification.json',
         'capacity-record.json',
+        'completion.json',
     )
 )
 MANIFEST = 'archive-record.json'
@@ -266,6 +268,7 @@ def protected_topic(name: str) -> tuple[str, int | None] | None:
         (r'(?:publication-verification|attested-publication)', 'publication'),
         (r'runner-capacity-plan', 'capacity-plan'),
         (r'runner-capacity-result', 'capacity-result'),
+        (r'remediation-completion', 'completion'),
     ):
         if re.fullmatch(pattern + r'(?:-[0-9]+)?', name):
             return topic, None

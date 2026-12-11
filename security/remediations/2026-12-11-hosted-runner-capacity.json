@@ -1,0 +1,129 @@
+{
+  "approval": "Independent approval after complete current-head and protected-base qualification remains required.",
+  "change": "Run the unchanged native macOS terminal and signed-download tests on the explicitly selected standard macos-15-intel pool, with Python 3.12 selected by the pinned official setup action.",
+  "cost": "GitHub documents standard runners as free for public repositories; no larger or paid runner selected.",
+  "evidence": [
+    {
+      "annotation_app_id": 15368,
+      "annotations": [
+        {
+          "annotation_level": "failure",
+          "blob_href": "https://github.com/Lanrith/lanrith/blob/d9d04c2ed32f78867dc83712b818d3eba4a7fb80/.github",
+          "end_column": null,
+          "end_line": 1,
+          "message": "The job was not acquired by Runner of type hosted even after multiple attempts",
+          "path": ".github",
+          "raw_details": "",
+          "start_column": null,
+          "start_line": 1,
+          "title": ""
+        },
+        {
+          "annotation_level": "notice",
+          "blob_href": "https://github.com/Lanrith/lanrith/blob/d9d04c2ed32f78867dc83712b818d3eba4a7fb80/.github",
+          "end_column": null,
+          "end_line": 1,
+          "message": "Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.",
+          "path": ".github",
+          "raw_details": "",
+          "start_column": null,
+          "start_line": 1,
+          "title": ""
+        }
+      ],
+      "completed_at": "2026-12-11T16:55:34Z",
+      "conclusion": "cancelled",
+      "head_sha": "d9d04c2ed32f78867dc83712b818d3eba4a7fb80",
+      "job_id": 150133021659,
+      "job_name": "workstation (macos-15, python3.12)",
+      "labels": [
+        "macos-15"
+      ],
+      "run": "https://github.com/Lanrith/lanrith/actions/runs/48827612436",
+      "run_attempt": 1,
+      "run_id": 48827612436,
+      "runner_id": 0,
+      "runner_name": "",
+      "started_at": "2026-12-11T16:40:32Z",
+      "steps": []
+    },
+    {
+      "annotation_app_id": 15368,
+      "annotations": [
+        {
+          "annotation_level": "failure",
+          "blob_href": "https://github.com/Lanrith/lanrith/blob/d9d04c2ed32f78867dc83712b818d3eba4a7fb80/.github",
+          "end_column": null,
+          "end_line": 1,
+          "message": "The job was not acquired by Runner of type hosted even after multiple attempts",
+          "path": ".github",
+          "raw_details": "",
+          "start_column": null,
+          "start_line": 1,
+          "title": ""
+        },
+        {
+          "annotation_level": "notice",
+          "blob_href": "https://github.com/Lanrith/lanrith/blob/d9d04c2ed32f78867dc83712b818d3eba4a7fb80/.github",
+          "end_column": null,
+          "end_line": 1,
+          "message": "Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.",
+          "path": ".github",
+          "raw_details": "",
+          "start_column": null,
+          "start_line": 1,
+          "title": ""
+        }
+      ],
+      "completed_at": "2026-12-11T16:55:34Z",
+      "conclusion": "cancelled",
+      "head_sha": "d9d04c2ed32f78867dc83712b818d3eba4a7fb80",
+      "job_id": 150133023648,
+      "job_name": "preflight / workstation (macos-15, python3.12)",
+      "labels": [
+        "macos-15"
+      ],
+      "run": "https://github.com/Lanrith/lanrith/actions/runs/48827612928",
+      "run_attempt": 1,
+      "run_id": 48827612928,
+      "runner_id": 0,
+      "runner_name": "",
+      "started_at": "2026-12-11T16:40:32Z",
+      "steps": []
+    }
+  ],
+  "kind": "manual-automation-repair",
+  "observed_at": "2026-12-11T17:08:51.542477+00:00",
+  "python_setup": {
+    "check_latest": false,
+    "commit": "6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
+    "dependency_cache": "not enabled",
+    "github_commit_signature": "verified-valid",
+    "immutable": true,
+    "published_at": "2026-10-22T02:56:04Z",
+    "python_version": "3.12",
+    "release": "https://github.com/actions/setup-python/releases/tag/v7.1.0",
+    "repository": "actions/setup-python",
+    "tag": "v7.1.0"
+  },
+  "reason": "GitHub failed to allocate the requested ARM macOS runners before any step ran. The aggregate gates failed and package compilation was skipped.",
+  "recovery_boundary": "Accept only the reviewed ARM or Intel label, zero assigned runner ID, empty runner name and steps, authenticated GitHub capacity annotation, unchanged reviewed workflow/head/base, and no unrelated failure. Archive intent before retrying only that job and its dependants, at most three attempts.",
+  "repository_visibility": "public",
+  "rollout": "Automatic recovery uses protected-main controller code after merge. This PR does not weaken any required check or authorize its own approval.",
+  "runner_reference": "https://docs.github.com/en/actions/reference/runners/github-hosted-runners#standard-github-hosted-runners-for-public-repositories",
+  "schema": 1,
+  "validation": {
+    "clean_scheduled_canary": {
+      "result": "passed",
+      "tests": 172
+    },
+    "hosted_native_macos": "Required on the pushed head; pending.",
+    "negative_cases": "Wrong runner labels, assigned or unknown runners, executed tests, unrelated failures, changed source, unauthenticated annotations and exhausted retry budgets remain blocked.",
+    "python": {
+      "result": "passed",
+      "skipped": 50,
+      "tests": 1739
+    },
+    "static_checks": "Workflow security invariants, source boundary, actionlint using the existing repository configuration, and whitespace checks passed."
+  }
+}

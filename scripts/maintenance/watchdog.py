@@ -17,6 +17,85 @@ TITLE = 'Security maintenance requires attention'
 OLD_TITLE = 'Security assessment has not succeeded within 48 hours'
 
 
+def expected_skip(workflow: str, row: dict) -> bool:
+    """Only reviewed event predicates can skip an evaluation without an incident."""
+    return (
+        workflow in ('update-inputs.yml', 'security-audit.yml', 'maintenance-reconcile.yml')
+        and row.get('event') == 'workflow_run'
+        and row.get('conclusion') == 'skipped'
+    )
+
+
+def replaced_cancellation(
+    workflow: str, row: dict, rows: Sequence[dict], observed: dt.datetime
+) -> bool:
+    """Ignore cancellation only when a newer successful or bounded active evaluation replaces it."""
+    if (
+        workflow not in ('cleanup-artifacts.yml', 'maintenance-reconcile.yml')
+        or row.get('conclusion') != 'cancelled'
+    ):
+        return False
+    return any(
+        other['id'] > row['id']
+        and other.get('head_sha') == row.get('head_sha')
+        and other.get('head_sha')
+        and other.get('path') == row.get('path')
+        and other.get('path') == '.github/workflows/' + workflow
+        and other.get('head_branch') == row.get('head_branch') == 'main'
+        and (
+            (other['status'] == 'completed' and other['conclusion'] == 'success')
+            or (
+                other['status'] in ('queued', 'in_progress', 'waiting')
+                and dt.timedelta(0)
+                <= observed - timestamp(other['created_at'])
+                <= dt.timedelta(hours=1)
+            )
+        )
+        for other in rows
+    )
+
+
+def final_observation(repo: str) -> dict | None:
+    """Bind a reusable finalizer's result to its own protected-main workflow run."""
+    workflow = os.environ.get('LANRITH_COMPLETED_WORKFLOW', '')
+    if not workflow:
+        return None
+    result = os.environ.get('LANRITH_COMPLETED_RESULT', '')
+    require(
+        workflow
+        in (
+            'security-audit.yml',
+            'update-inputs.yml',
+            'release.yml',
+            'maintenance-reconcile.yml',
+            'prepare-workflow-updates.yml',
+            'cleanup-artifacts.yml',
+            'automation-canary.yml',
+        ),
+        'Unknown health-report workflow.',
+    )
+    require(
+        result in ('success', 'failure', 'cancelled', 'skipped'), 'Invalid health-report result.'
+    )
+    identity = os.environ['GITHUB_RUN_ID']
+    require(re.fullmatch(r'[1-9][0-9]*', identity), 'Invalid health-report run.')
+    row = api(f'repos/{repo}/actions/runs/{identity}')
+    require(
+        row['id'] == int(identity)
+        and row['head_branch'] == 'main'
+        and row['path'] == '.github/workflows/' + workflow
+        and row['event'] != 'pull_request'
+        and row['head_repository']['full_name'] == repo,
+        'Health report is not its own trusted main run.',
+    )
+    return {
+        **row,
+        'status': 'completed',
+        'conclusion': result,
+        'updated_at': dt.datetime.now(dt.UTC).isoformat(),
+    }
+
+
 def notification_state(
     findings: list[str],
     issues: list[dict],
@@ -55,14 +134,18 @@ def report_blocked(body: str, *, changed: bool) -> None:
     if os.environ.get('GITHUB_STEP_SUMMARY'):
         with Path(os.environ['GITHUB_STEP_SUMMARY']).open('a') as summary:
             summary.write(body)
-    if changed:
+    if changed and not os.environ.get('LANRITH_COMPLETED_WORKFLOW'):
         msg = 'Security maintenance requires attention: new condition or daily reminder.'
         raise SystemExit(msg)
     sys.stdout.write('Unchanged incident recorded; duplicate failure notification suppressed.\n')
 
 
 def assess(
-    repo: str, releases: Sequence[dict], *, clock: Callable[[], dt.datetime] | None = None
+    repo: str,
+    releases: Sequence[dict],
+    *,
+    clock: Callable[[], dt.datetime] | None = None,
+    final: dict | None = None,
 ) -> tuple:
     """Check the freshness and results of the repository's scheduled workflows."""
     clock = clock or (lambda: dt.datetime.now(dt.UTC))
@@ -86,6 +169,8 @@ def assess(
         rows = api(
             'repos/' + repo + '/actions/workflows/' + workflow + '/runs?branch=main&per_page=100'
         )['workflow_runs']
+        if final and final['path'] == '.github/workflows/' + workflow:
+            rows = [final, *(r for r in rows if r['id'] != final['id'])]
         # A run can finish while the API request is in flight. Compare its
         # completion with observation time, never with the start of this audit.
         observed_at = clock()
@@ -95,11 +180,8 @@ def assess(
             r
             for r in rows
             if r['status'] == 'completed'
-            and not (
-                workflow in ('update-inputs.yml', 'security-audit.yml')
-                and r.get('event') == 'workflow_run'
-                and r['conclusion'] == 'skipped'
-            )
+            and not expected_skip(workflow, r)
+            and not replaced_cancellation(workflow, r, rows, observed_at)
         ]
         latest = max(finished, key=lambda r: r['id']) if finished else None
         if latest and latest['conclusion'] != 'success':
@@ -209,7 +291,7 @@ def main() -> None:
     """Check maintenance run outcomes and the freshness of their security assessments."""
     repo = os.environ['GITHUB_REPOSITORY']
     releases = pages('repos/' + repo + '/releases?per_page=100')
-    findings, stable = assess(repo, releases)
+    findings, stable = assess(repo, releases, final=final_observation(repo))
     issues = [
         i
         for i in pages(
@@ -247,6 +329,15 @@ def main() -> None:
         ):
             if issue['title'] == TITLE and 'pull_request' not in issue:
                 notifications.assign_attention(repo, issue['number'])
+                if changed and issues:
+                    api(
+                        'repos/' + repo + '/issues/' + str(issue['number']) + '/comments',
+                        method='POST',
+                        payload={
+                            'body': 'Maintenance status changed or remains unresolved '
+                            'after 24 hours.\n\n' + '\n'.join('- ' + item for item in findings)
+                        },
+                    )
         report_blocked(body, changed=changed)
         return
     if issues:

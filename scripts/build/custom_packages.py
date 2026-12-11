@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import tomllib
 
 from automation.dependencies.published_go import findings
-from lanrith.build.packages import advisories, npm_advisories, published
+from lanrith.build.packages import advisories, go_security, npm_advisories, published, remediation
 from lanrith.build.packages.sbom import go_modules
 from lanrith.contracts.release.release import canonical, file_record, require
 
@@ -120,13 +120,15 @@ def _upstream_reviews(pins: dict, output: Path) -> dict:
     reports = {}
     for component, repository in (('vpp', 'FDio/vpp'), ('tayga-internal', 'apalrd/tayga')):
         records = _advisory_feed(repository)
+        waiting = [item for item in records if remediation.source_unfixed(item)]
         if component == 'vpp':
             advisories.check_vpp(records, pins['vpp_version'])
         else:
-            require(not records, 'TAYGA has an unreviewed advisory.')
+            require(len(waiting) == len(records), 'TAYGA has an unreviewed advisory.')
         reports[component] = {
             'advisory_feed_sha256': hashlib.sha256(canonical(records)).hexdigest(),
             'advisories': [item['ghsa_id'] for item in records],
+            'awaiting_upstream_fixes': waiting,
         }
     reports['vpp']['upstream_version'] = pins['vpp_version']
     for pin in pins['vpp'].values():
@@ -280,8 +282,24 @@ def _stage_alloy(work: Path, output: Path, pin: dict, scanner: str) -> dict:
     }
 
 
+def component_binary_scan(binary: Path, diagnostics: Path, scanner: str) -> dict:
+    """Admit an exact packaged binary and retain scanner output even on failure."""
+    path = diagnostics / (binary.name + '.scan')
+    with (
+        path.open('wb') as stdout,
+        (diagnostics / (binary.name + '.stderr.txt')).open('wb') as stderr,
+    ):
+        run(scanner, '-json', '-mode=binary', str(binary), stdout=stdout, stderr=stderr)
+    assessment = go_security.assess(path.read_bytes())
+    (diagnostics / (binary.name + '.admission.json')).write_bytes(canonical(assessment))
+    require(not assessment['blocking_findings'], 'Component binary has fixable vulnerabilities.')
+    return assessment
+
+
 def _scan_component_packages(work: Path, output: Path, scanner: str) -> dict:
     reports = {}
+    diagnostics = output / 'security-diagnostics'
+    diagnostics.mkdir(exist_ok=True)
     for package in output.glob('*.deb'):
         name = run(
             'dpkg-deb', '--field', str(package), 'Package', capture_output=True, text=True
@@ -304,12 +322,15 @@ def _scan_component_packages(work: Path, output: Path, scanner: str) -> dict:
                 )
         binaries = [path for path in files if not path.is_symlink() and path.is_file()]
         require(binaries, 'Component package contains no executable.')
-        scanned = {}
+        scanned, assessments = {}, {}
         for binary in binaries:
-            with (work / (binary.name + '.scan')).open('w') as stream:
-                run(scanner, '-mode=binary', str(binary), stdout=stream)
-            scanned[binary.name] = file_record(work / (binary.name + '.scan'))['sha256']
-        reports[name] = {'package_sha256': file_record(package)['sha256'], 'scans': scanned}
+            assessments[binary.name] = component_binary_scan(binary, diagnostics, scanner)
+            scanned[binary.name] = file_record(diagnostics / (binary.name + '.scan'))['sha256']
+        reports[name] = {
+            'package_sha256': file_record(package)['sha256'],
+            'scans': scanned,
+            'security_assessments': assessments,
+        }
         reports[name]['binary_sha256'] = {
             binary.name: file_record(binary)['sha256'] for binary in binaries
         }

@@ -31,8 +31,15 @@ jobs:
           cache: false
       - name: Install the reviewed scanner and Debian version tool
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install --yes dpkg
+          test -s /etc/apt/sources.list.d/ubuntu.sources
+          apt_options=(
+            -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources
+            -o Dir::Etc::sourceparts=/dev/null
+            -o Acquire::Retries=3
+            -o APT::Update::Error-Mode=any
+          )
+          sudo apt-get "${apt_options[@]}" update -qq
+          sudo apt-get "${apt_options[@]}" install --yes dpkg
           go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
       - id: scan
         name: Reassess retained inventories
@@ -152,3 +159,15 @@ jobs:
           active=[report for report in reports if report.get('supported',True)]
           assert active and all(report['result']=='pass' for report in active)
           PY
+
+  health:
+    needs: [assess, attest, publish]
+    if: always() && github.repository == 'Lanrith/lanrith' && github.ref == 'refs/heads/main' && (contains(needs.*.result, 'success') || contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
+    permissions:
+      contents: read
+      actions: read
+      issues: write
+    uses: ./.github/workflows/watchdog.yml
+    with:
+      completed-workflow: security-audit.yml
+      completed-result: ${{ contains(needs.*.result, 'failure') && 'failure' || contains(needs.*.result, 'cancelled') && 'cancelled' || contains(needs.*.result, 'success') && 'success' || 'skipped' }}

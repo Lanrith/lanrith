@@ -70,8 +70,15 @@ jobs:
           persist-credentials: false
       - name: Install the config parser
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install --yes python3-yaml
+          test -s /etc/apt/sources.list.d/ubuntu.sources
+          apt_options=(
+            -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources
+            -o Dir::Etc::sourceparts=/dev/null
+            -o Acquire::Retries=3
+            -o APT::Update::Error-Mode=any
+          )
+          sudo apt-get "${apt_options[@]}" update -qq
+          sudo apt-get "${apt_options[@]}" install --yes python3-yaml
       - name: Verify the platform and compile the request
         id: request
         run: |
@@ -121,8 +128,15 @@ jobs:
           echo "$RUNNER_TEMP/release-tools" >> "$GITHUB_PATH"
       - name: Install the config parser
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install --yes python3-yaml
+          test -s /etc/apt/sources.list.d/ubuntu.sources
+          apt_options=(
+            -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources
+            -o Dir::Etc::sourceparts=/dev/null
+            -o Acquire::Retries=3
+            -o APT::Update::Error-Mode=any
+          )
+          sudo apt-get "${apt_options[@]}" update -qq
+          sudo apt-get "${apt_options[@]}" install --yes python3-yaml
       - name: Check the selected private signing profile
         run: python3 tools/scripts/build/consumer.py check-setup --owner owner
       - id: admission
@@ -288,8 +302,15 @@ jobs:
           merge-multiple: true
       - name: Install the config parser
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install --yes python3-yaml
+          test -s /etc/apt/sources.list.d/ubuntu.sources
+          apt_options=(
+            -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources
+            -o Dir::Etc::sourceparts=/dev/null
+            -o Acquire::Retries=3
+            -o APT::Update::Error-Mode=any
+          )
+          sudo apt-get "${apt_options[@]}" update -qq
+          sudo apt-get "${apt_options[@]}" install --yes python3-yaml
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: tools/.go-version
@@ -340,6 +361,13 @@ jobs:
           persist-credentials: false
       - name: Publish the owner deployment release
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install --yes python3-yaml
+          test -s /etc/apt/sources.list.d/ubuntu.sources
+          apt_options=(
+            -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources
+            -o Dir::Etc::sourceparts=/dev/null
+            -o Acquire::Retries=3
+            -o APT::Update::Error-Mode=any
+          )
+          sudo apt-get "${apt_options[@]}" update -qq
+          sudo apt-get "${apt_options[@]}" install --yes python3-yaml
           PYTHONPATH=tools /usr/bin/python3 -m scripts.release.publish_owner

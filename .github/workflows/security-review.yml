@@ -58,7 +58,16 @@ jobs:
           go-version-file: tools/.go-version
           cache: false
       - name: Install source signature verifiers
-        run: sudo apt-get update -qq && sudo apt-get install --yes gnupg
+        run: |
+          test -s /etc/apt/sources.list.d/ubuntu.sources
+          apt_options=(
+            -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources
+            -o Dir::Etc::sourceparts=/dev/null
+            -o Acquire::Retries=3
+            -o APT::Update::Error-Mode=any
+          )
+          sudo apt-get "${apt_options[@]}" update -qq
+          sudo apt-get "${apt_options[@]}" install --yes gnupg
       - id: review
         name: Inspect actual source bytes, advisory evidence and exact validation runs
         run: |
@@ -112,7 +121,16 @@ jobs:
           path: decision
           merge-multiple: true
       - name: Install source verifiers before accessing the review credential
-        run: sudo apt-get update -qq && sudo apt-get install --yes gnupg
+        run: |
+          test -s /etc/apt/sources.list.d/ubuntu.sources
+          apt_options=(
+            -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources
+            -o Dir::Etc::sourceparts=/dev/null
+            -o Acquire::Retries=3
+            -o APT::Update::Error-Mode=any
+          )
+          sudo apt-get "${apt_options[@]}" update -qq
+          sudo apt-get "${apt_options[@]}" install --yes gnupg
       - id: app-token
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
@@ -177,7 +195,16 @@ jobs:
           path: decision
           merge-multiple: true
       - name: Install source verifiers before accessing the review credential
-        run: sudo apt-get update -qq && sudo apt-get install --yes gnupg
+        run: |
+          test -s /etc/apt/sources.list.d/ubuntu.sources
+          apt_options=(
+            -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources
+            -o Dir::Etc::sourceparts=/dev/null
+            -o Acquire::Retries=3
+            -o APT::Update::Error-Mode=any
+          )
+          sudo apt-get "${apt_options[@]}" update -qq
+          sudo apt-get "${apt_options[@]}" install --yes gnupg
       - id: app-token
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
@@ -251,7 +278,16 @@ jobs:
           path: decision
           merge-multiple: true
       - name: Install source verifiers before accessing the check credential
-        run: sudo apt-get update -qq && sudo apt-get install --yes gnupg
+        run: |
+          test -s /etc/apt/sources.list.d/ubuntu.sources
+          apt_options=(
+            -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources
+            -o Dir::Etc::sourceparts=/dev/null
+            -o Acquire::Retries=3
+            -o APT::Update::Error-Mode=any
+          )
+          sudo apt-get "${apt_options[@]}" update -qq
+          sudo apt-get "${apt_options[@]}" install --yes gnupg
       - id: app-token
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:

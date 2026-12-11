@@ -41,11 +41,11 @@ jobs:
           root=pathlib.Path('evidence')
           files=list(root.iterdir())
           assert 0 < len(files) <= 20
-          assert all(p.is_file() and not p.is_symlink() and p.name in ('update-record.json','proposed-inputs.tar.gz','input-evidence.tar.gz','cleanup-record.json','publication-verification.json','capacity-record.json') and 0 < p.stat().st_size <= 32*1024**2 for p in files)
+          assert all(p.is_file() and not p.is_symlink() and p.name in ('update-record.json','proposed-inputs.tar.gz','input-evidence.tar.gz','cleanup-record.json','publication-verification.json','capacity-record.json','completion.json') and 0 < p.stat().st_size <= 32*1024**2 for p in files)
           for p in files:
               if p.suffix=='.json': assert json.loads(p.read_text())['schema']==1
           topic=os.environ['ARCHIVE_TOPIC']
-          assert topic in ('proposal','decision','cleanup','cleanup-result','publication','capacity-plan','capacity-result')
+          assert topic in ('proposal','decision','cleanup','cleanup-result','publication','capacity-plan','capacity-result','completion')
           assert re.fullmatch('[0-9a-f]{40}',os.environ['GITHUB_SHA'])
           record={'schema':1,'kind':'maintenance-archive','repository':os.environ['GITHUB_REPOSITORY'],
               'run_id':int(os.environ['GITHUB_RUN_ID']),'run_attempt':int(os.environ['GITHUB_RUN_ATTEMPT']),

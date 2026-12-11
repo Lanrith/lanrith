@@ -18,8 +18,8 @@ TEMPORARY = re.compile(
     r'unsigned-build-cache|untrusted-build-cache|verified-build-cache|synthetic-inline-cache|'
     r'qualified-release|attested-release|qualified-(?:amd64|arm64)|'
     r'assessed-inventories|signed-assessments|security-proposal|security-decision|'
-    r'runner-capacity-(?:plan|result)|runner-disk-(?:packages|native)|publication-verification|attested-publication|security-proposal-audit|security-proposal-result|'
-    r'security-approved-decision|security-admission-decision|package-security-diagnostics|cleanup-plan|cleanup-result|attested-maintenance-(?:proposal|decision|cleanup|cleanup-result|publication|capacity-plan|capacity-result))(?:-[0-9]+)?$'
+    r'remediation-completion|runner-capacity-(?:plan|result)|runner-disk-(?:packages|native)|publication-verification|attested-publication|security-proposal-audit|security-proposal-result|'
+    r'security-approved-decision|security-admission-decision|package-security-diagnostics|cleanup-plan|cleanup-result|attested-maintenance-(?:proposal|decision|cleanup|cleanup-result|publication|capacity-plan|capacity-result|completion))(?:-[0-9]+)?$'
 )
 WORKFLOWS = {
     'Package qualification',
@@ -33,7 +33,9 @@ WORKFLOWS = {
 }
 
 
-def _artifact_runs(repo: str, get: Callable[..., dict | list]) -> list[tuple[dict, int, dict]]:
+def _artifact_runs(
+    repo: str, get: Callable[..., dict | list], storage: dict
+) -> list[tuple[dict, int, dict]]:
     endpoint = 'repos/' + repo + '/actions/artifacts?per_page=100'
     pages = get(endpoint, paginate=True)
     runs = {}
@@ -41,6 +43,14 @@ def _artifact_runs(repo: str, get: Callable[..., dict | list]) -> list[tuple[dic
     for page in pages:
         require(isinstance(page.get('artifacts'), list), 'Incomplete artifact enumeration.')
         for artifact in page['artifacts']:
+            if not artifact.get('expired'):
+                storage['artifact_count'] += 1
+                storage['artifact_bytes'] += artifact['size_in_bytes']
+                created = artifact.get('created_at')
+                if created and (
+                    not storage['oldest_created_at'] or created < storage['oldest_created_at']
+                ):
+                    storage['oldest_created_at'] = created
             if not TEMPORARY.fullmatch(artifact['name']) or artifact.get('expired'):
                 continue
             run_id = artifact.get('workflow_run', {}).get('id')
@@ -118,7 +128,11 @@ def plan(
     """Build a cleanup plan from the current temporary artifact inventory."""
     clock = clock or dt.datetime.now(dt.UTC)
     result = []
-    candidates = _artifact_runs(repo, get)
+    storage = {'artifact_count': 0, 'artifact_bytes': 0, 'oldest_created_at': None}
+    candidates = _artifact_runs(repo, get, storage)
+    storage['active_handoff_bytes'] = sum(
+        a['size_in_bytes'] for a, _run_id, run in candidates if run['status'] != 'completed'
+    )
     retained = _retained_artifacts(repo, candidates, clock, get)
     retained_ids = {a['id'] for a in retained}
     archives = _AuditArchives(repo, get)
@@ -162,6 +176,7 @@ def plan(
         'reason': 'Completed workflow handoffs and duplicate build outputs; durable release assets '
         'are excluded.',
         'bytes': sum(a['size_in_bytes'] for a in result),
+        'storage_observation': storage,
         'artifacts': result,
         'build_caches': cache_cleanup.plan(repo, get=get, clock=clock),
         'retained_audit_artifacts': retained_audits,

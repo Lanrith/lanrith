@@ -1,8 +1,10 @@
 """Resolve security-only proposals without executing dependency install hooks."""
 
 import datetime as dt
+import gzip
 import importlib.util
 import json
+import os
 import re
 import subprocess
 import sys
@@ -35,7 +37,7 @@ from automation.dependencies import (
 from automation.release import evidence
 from automation.release.release_authorization import validate_record
 from lanrith.build.executables import build_tool
-from lanrith.build.packages import npm_advisories
+from lanrith.build.packages import go_security, npm_advisories, remediation
 
 
 def component_selection(repo: str, tag: str) -> dict:
@@ -292,6 +294,23 @@ def _add_companion_reasons(after: tuple, lock: dict, targets: dict, reasons: lis
         )
 
 
+def _unfixed_npm(advisory: dict, name: str, source: str) -> bool:
+    if source != 'npm':
+        return remediation.osv_unfixed(advisory, {'ecosystem': 'npm', 'name': name})
+    affected = [
+        item
+        for item in advisory['vulnerabilities']
+        if item.get('package') == {'ecosystem': 'npm', 'name': name}
+    ]
+    return bool(
+        affected
+        and all(
+            'first_patched_version' in item and item['first_patched_version'] is None
+            for item in affected
+        )
+    )
+
+
 def npm_updates(pin: dict, patch: bytes, policy: dict) -> tuple:
     """Rebuild npm dependency updates from the pinned frontend source and policy."""
     before = inputs.ui_manifests(pin, patch)
@@ -315,6 +334,8 @@ def npm_updates(pin: dict, patch: bytes, policy: dict) -> tuple:
         else:
             advisory = fetch_json('https://api.osv.dev/v1/vulns/' + identity)
             choices = _fixed_versions(advisory, name, installed)
+        if not choices and _unfixed_npm(advisory, name, source):
+            continue
         require(
             choices,
             'UI advisory needs a major-version or source migration: ' + name + ' ' + identity,
@@ -388,10 +409,10 @@ def npm_updates(pin: dict, patch: bytes, policy: dict) -> tuple:
         _add_companion_reasons(after, lock, targets, reasons)
         inputs.validate_npm_manifests(before, after, reasons, policy)
         require(
-            not npm_advisories.report(
+            not npm_advisories.admission_report(
                 npm_advisories.lock_modules(document(after[1])), request=fetch
-            )['findings'],
-            'Resolved UI dependencies still have security findings.',
+            )['blocking_findings'],
+            'Resolved UI dependencies still have fixable security findings.',
         )
         result = run(
             'git',
@@ -547,6 +568,31 @@ def refresh_snapshot(root: Path) -> None:
     (root / 'build-inputs.json').write_bytes(canonical(selection))
 
 
+def _record_go_scan(
+    result: subprocess.CompletedProcess, compiler: str, assessment: dict | None = None
+) -> None:
+    destination = os.environ.get('LANRITH_EVIDENCE_DIR')
+    if not destination:
+        return
+    path = Path(destination)
+    path.mkdir(parents=True, exist_ok=True)
+    identity = digest(canonical({'scan': 'go-source', 'compiler': compiler}))
+    raw = result.stdout + result.stderr
+    record = {
+        'schema': 1,
+        'kind': 'go-source-security-scan',
+        'compiler': compiler,
+        'exit_status': result.returncode,
+        'response_sha256': digest(raw),
+        'stdout_sha256': digest(result.stdout),
+        'stderr_sha256': digest(result.stderr),
+        'retrieved_at': dt.datetime.now(dt.UTC).isoformat(),
+        'security_assessment': assessment,
+    }
+    (path / (identity + '.json')).write_bytes(canonical(record))
+    (path / (identity + '.response.gz')).write_bytes(gzip.compress(raw, mtime=0))
+
+
 def scan_go(root: Path, previous: str, reasons: list[dict], policy: dict) -> None:
     """Scan with the exact reviewed compiler, including an authenticated proposed fix."""
     selected = (root / '.go-version').read_text().strip()
@@ -587,19 +633,29 @@ def scan_go(root: Path, previous: str, reasons: list[dict], policy: dict) -> Non
     )
     sys.stdout.write('Source scan compiler: ' + compiler.stdout.decode().strip() + '\n')
     result = subprocess.run(
-        [build_tool('govulncheck'), './...'],
+        [build_tool('govulncheck'), '-json', './...'],
         check=False,
         cwd=root,
         env=env,
         capture_output=True,
         timeout=600,
     )
-    sys.stdout.write(str(result.stdout.decode(errors='replace')) + '\n')
+    _record_go_scan(result, selected)
     require(
         result.returncode == 0,
         'Reachable Go vulnerability or incomplete source scan: '
         + (result.stdout + result.stderr).decode(errors='replace')[-2000:],
     )
+    assessment = go_security.assess(result.stdout, mode='source', compiler=selected)
+    _record_go_scan(result, selected, assessment)
+    sys.stdout.write(
+        'Source security admission: '
+        + assessment['admission_result']
+        + '; awaiting upstream fixes: '
+        + str(len(assessment['awaiting_upstream_fixes']))
+        + '\n'
+    )
+    require(not assessment['blocking_findings'], 'Reachable Go vulnerability has a published fix.')
 
 
 def _update_project_toolchains(root: Path, policy: dict, reasons: list) -> None:
@@ -739,12 +795,14 @@ def propose(
 
         published_go.reconcile(root, tools, document(before['build-inputs.json']))
     if (root / 'go.mod').exists():
-        # A new advisory without an eligible fix still needs an actionable failure.
+        # Source reachability and authoritative patch availability determine admission.
         scan_go(root, before['.go-version'].decode().strip(), reasons, policy)
     after = {name: (root / name).read_bytes() for name in before}
     changed = {name for name in before if before[name] != after[name]}
     if not changed:
         if blocked:
+            if all(item.get('state') == 'waiting-for-upstream' for item in blocked):
+                return None
             message = 'No independent update candidate; scans remain blocked: ' + '; '.join(
                 item['scanner'] + ': ' + item['error'] for item in blocked
             )

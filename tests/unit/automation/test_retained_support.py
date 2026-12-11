@@ -4,7 +4,7 @@ import importlib.util
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import ANY, patch
 
 from lanrith.contracts.release.release import ReleaseError
 
@@ -32,6 +32,22 @@ class RetainedSupportTests(unittest.TestCase):
         current = audit.retained_binary_names(components)
 
         self.assertEqual(current, legacy | {'router-policy-profile'})
+
+    def test_vendor_wait_requires_current_release_and_a_successful_scan(self) -> None:
+        """A newer vendor release or a failed scan still requires review."""
+        components = {'alloy': {'distribution': 'upstream-release', 'vendor_tag': 'v1.20.1'}}
+        findings = ['alloy-ui-dependencies', 'go-binary-alloy', 'go-binary-discovery-bridge']
+        errors = ['go-binary-alloy']
+
+        with patch.object(
+            audit.published, 'current_release', return_value='awaiting-upstream'
+        ) as latest:
+            waiting = audit.waiting_for_vendor(components, findings, errors)
+
+        self.assertEqual(waiting, ['alloy-ui-dependencies'])
+        latest.assert_called_once_with('alloy', 'v1.20.1', ANY)
+        with patch.object(audit.published, 'current_release', return_value='review-newer-release'):
+            self.assertEqual(audit.waiting_for_vendor(components, findings, errors), [])
 
     def test_an_unsafe_latest_release_cannot_retire_itself_or_an_older_release(self) -> None:
         """An unsafe latest release cannot retire itself or an older release."""
@@ -92,23 +108,24 @@ class RetainedSupportTests(unittest.TestCase):
                 scanner = (
                     audit.npm_advisories if name == 'alloy-ui-dependencies' else audit.advisories
                 )
-                failures, errors = [], []
                 with patch.object(
                     scanner,
-                    'report',
-                    return_value={'findings': [{'advisories': ['CVE-test']}]},
+                    'admission_report' if name == 'alloy-ui-dependencies' else 'report',
+                    return_value={
+                        'findings': [{'query': {'commit': 'a' * 40}, 'advisories': ['CVE-test']}],
+                        'blocking_findings': [{'advisories': ['CVE-test']}],
+                    },
                 ):
-                    audit.dependency_scan([{}], name, destination, failures, errors)
+                    failures, errors = audit.dependency_scan([{}], name, destination)
 
                 self.assertEqual(failures, [name])
                 self.assertEqual(errors, [])
-                failures, errors = [], []
                 with patch.object(
                     scanner,
-                    'report',
+                    'admission_report' if name == 'alloy-ui-dependencies' else 'report',
                     side_effect=ReleaseError('Incomplete advisory coverage'),
                 ):
-                    audit.dependency_scan([{}], name, destination, failures, errors)
+                    failures, errors = audit.dependency_scan([{}], name, destination)
 
                 self.assertEqual(failures, [name])
                 self.assertEqual(errors, [name])

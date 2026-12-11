@@ -21,7 +21,14 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 sys.path.insert(0, str(ROOT := Path(__file__).resolve().parents[2]))
-from lanrith.build.packages import advisories, embedded, npm_advisories, published
+from lanrith.build.packages import (
+    advisories,
+    embedded,
+    go_security,
+    npm_advisories,
+    published,
+    remediation,
+)
 from lanrith.build.release import archive as handoff
 from lanrith.contracts.release.release import ReleaseError, canonical, file_record, require
 
@@ -34,8 +41,6 @@ if TYPE_CHECKING:
 
 
 MAX_DIAGNOSTIC_FILES = 64
-
-GOVULNCHECK_FINDINGS = 3
 
 
 def retained_binary_names(components: dict) -> set:
@@ -68,22 +73,32 @@ def dependency_scan(
     queries: list,
     name: str,
     destination: Path,
-    failures: list[str],
-    scanner_errors: list[str],
-) -> None:
+    *,
+    vendor: bool = False,
+) -> tuple[list[str], list[str]]:
     """Run the dependency advisory queries and retain diagnostics and scanner errors."""
     try:
         diagnostic = destination / (name + '-diagnostic.json')
-        scanner = npm_advisories.report if name == 'alloy-ui-dependencies' else advisories.report
-        value = scanner(queries, diagnostic=diagnostic)
+        if vendor:
+            scanner = (
+                npm_advisories.report if name == 'alloy-ui-dependencies' else advisories.report
+            )
+            value = scanner(queries, diagnostic=diagnostic)
+            findings = value['findings']
+        else:
+            if name == 'alloy-ui-dependencies':
+                value = npm_advisories.admission_report(queries, diagnostic=diagnostic)
+            else:
+                value = remediation.classify(advisories.report(queries, diagnostic=diagnostic))
+            findings = value['blocking_findings']
         (destination / (name + '-advisories.json')).write_bytes(canonical(value))
-        if value['findings']:
+        if findings:
             sys.stdout.write(json.dumps(value['findings'], sort_keys=True) + '\n')
             sys.stdout.flush()
-            failures.append(name)
+            return [name], []
     except (ReleaseError, ValueError, OSError, KeyError):
-        failures.append(name)
-        scanner_errors.append(name)
+        return [name], [name]
+    return [], []
 
 
 def archive_diagnostics(destination: Path) -> tuple:
@@ -295,6 +310,8 @@ def _scan_debian_packages(
         'https://security-tracker.debian.org/tracker/data/json',
         '--status',
         str(work / 'debian-security.txt'),
+        '--pending-findings',
+        str(destination / 'debian-unfixed.json'),
         capture_output=True,
         check=False,
     )
@@ -328,8 +345,31 @@ def _scan_go_binaries(
     )
     require(members == expected_binaries, 'Retained binary scan coverage is incomplete.')
     for binary in binaries.iterdir():
-        scan = _run('govulncheck', '-mode=binary', str(binary), capture_output=True, check=False)
+        scan = _run(
+            'govulncheck', '-json', '-mode=binary', str(binary), capture_output=True, check=False
+        )
         (destination / (binary.name + '.govulncheck.txt')).write_bytes(scan.stdout + scan.stderr)
+        if not scan.returncode:
+            try:
+                component = (
+                    'alloy'
+                    if binary.name == 'alloy-beyla'
+                    else binary.name.removeprefix('prometheus-')
+                )
+                if (
+                    old['custom']['components'].get(component, {}).get('distribution')
+                    == 'upstream-release'
+                ):
+                    if go_security.findings(scan.stdout):
+                        failures.append('go-binary-' + binary.name)
+                    continue
+                value = go_security.assess(scan.stdout)
+                (destination / (binary.name + '.admission.json')).write_bytes(canonical(value))
+                if value['blocking_findings']:
+                    failures.append('go-binary-' + binary.name)
+            except (ReleaseError, ValueError, OSError, KeyError):
+                failures.append('go-binary-' + binary.name)
+                scanner_errors.append('go-binary-' + binary.name)
         if scan.returncode:
             failures.append('go-binary-' + binary.name)
             sys.stdout.write(
@@ -343,12 +383,11 @@ def _scan_go_binaries(
                 + '\n'
             )
             sys.stdout.flush()
-            if scan.returncode != GOVULNCHECK_FINDINGS:
-                scanner_errors.append('go-binary-' + binary.name)
+            scanner_errors.append('go-binary-' + binary.name)
     return binaries
 
 
-def _native_advisories(components: dict, failures: list[str]) -> None:
+def _native_advisories(components: dict, failures: list[str], waiting: list) -> None:
     for repository, patched in (
         ('FDio/vpp', {'GHSA-rc9p-89wj-mx7h'}),
         ('apalrd/tayga', set()),
@@ -362,39 +401,37 @@ def _native_advisories(components: dict, failures: list[str]) -> None:
                 text=True,
             ).stdout
         )
+        waiting.extend(record for record in feed if remediation.source_unfixed(record))
         if repository == 'FDio/vpp' and 'upstream_version' in components['vpp']:
             advisories.check_vpp(feed, components['vpp']['upstream_version'])
-        elif not all(record.get('ghsa_id') in patched for record in feed):
+        elif not all(
+            record.get('ghsa_id') in patched or remediation.source_unfixed(record)
+            for record in feed
+        ):
             failures.append('native-upstream-advisory')
 
 
 def _dependency_advisories(
     old: dict, destination: Path, failures: list[str], scanner_errors: list[str]
 ) -> None:
-    dependency_scan(
-        old['custom']['components']['pam-rssh']['queries'],
-        'pam-dependencies',
-        destination,
-        failures,
-        scanner_errors,
-    )
-    dependency_scan(
-        old['custom']['components']['alloy']['java_agent']['queries'],
-        'alloy-embedded-java',
-        destination,
-        failures,
-        scanner_errors,
-    )
-    dependency_scan(
-        old['custom']['components']['alloy']['npm_modules'],
-        'alloy-ui-dependencies',
-        destination,
-        failures,
-        scanner_errors,
-    )
+    components = old['custom']['components']
+    pam, alloy = components['pam-rssh'], components['alloy']
+    for package, queries, name in (
+        (pam, pam['queries'], 'pam-dependencies'),
+        (alloy, alloy['java_agent']['queries'], 'alloy-embedded-java'),
+        (alloy, alloy['npm_modules'], 'alloy-ui-dependencies'),
+    ):
+        found, errors = dependency_scan(
+            queries,
+            name,
+            destination,
+            vendor=package.get('distribution') == 'upstream-release',
+        )
+        failures.extend(found)
+        scanner_errors.extend(errors)
 
 
-def _alloy_advisories(old: dict, failures: list[str], destination: Path) -> None:
+def _alloy_advisories(old: dict, failures: list[str], destination: Path, waiting: list) -> None:
     alloy = old['custom']['components']['alloy']
     for repository in (
         'grafana/alloy',
@@ -423,11 +460,38 @@ def _alloy_advisories(old: dict, failures: list[str], destination: Path) -> None
             if repository == 'grafana/alloy' and feed:
                 failures.append('alloy-product-advisory')
             continue
+        waiting.extend(record for record in feed if remediation.source_unfixed(record))
         covered = alloy['source_fix_ancestry'] if repository.startswith('open-telemetry/') else {}
         try:
             advisories.source_coverage(feed, covered)
         except (ReleaseError, ValueError, KeyError):
             failures.append('alloy-embedded-source-advisory')
+
+
+def waiting_for_vendor(components: dict, failures: list, scanner_errors: list) -> list:
+    """Find valid scan findings awaiting the vendor's next published package."""
+    vendor_waiting = []
+    for component, subjects in {
+        'alloy': (
+            'go-binary-alloy',
+            'go-binary-alloy-beyla',
+            'alloy-embedded-java',
+            'alloy-ui-dependencies',
+        ),
+        'node-exporter': ('go-binary-prometheus-node-exporter',),
+        'chrony-exporter': ('go-binary-prometheus-chrony-exporter',),
+        'pam-rssh': ('pam-dependencies',),
+    }.items():
+        evidence = components.get(component, {})
+        observed = [name for name in subjects if name in failures and name not in scanner_errors]
+        if (
+            evidence.get('distribution') == 'upstream-release'
+            and observed
+            and published.current_release(component, evidence['vendor_tag'], _run)
+            == 'awaiting-upstream'
+        ):
+            vendor_waiting.extend(observed)
+    return vendor_waiting
 
 
 def main() -> None:
@@ -454,7 +518,8 @@ def main() -> None:
             destination.mkdir()
             data, failures, scanner_errors = _scan_debian_packages(work, destination, item)
             binaries = _scan_go_binaries(work, destination, old, failures, scanner_errors)
-            _native_advisories(old['custom']['components'], failures)
+            source_waiting = []
+            _native_advisories(old['custom']['components'], failures, source_waiting)
             require(
                 embedded.verify(
                     binaries / 'alloy',
@@ -465,31 +530,19 @@ def main() -> None:
                 'Retained Beyla scan subject differs from the deployed embedded payload.',
             )
             _dependency_advisories(old, destination, failures, scanner_errors)
-            _alloy_advisories(old, failures, destination)
-            waiting = []
-            for component, subjects in {
-                'alloy': (
-                    'go-binary-alloy',
-                    'go-binary-alloy-beyla',
-                    'alloy-embedded-java',
-                    'alloy-ui-dependencies',
-                ),
-                'node-exporter': ('go-binary-prometheus-node-exporter',),
-                'chrony-exporter': ('go-binary-prometheus-chrony-exporter',),
-                'pam-rssh': ('pam-dependencies',),
-            }.items():
-                evidence = old['custom']['components'].get(component, {})
-                observed = [
-                    name for name in subjects if name in failures and name not in scanner_errors
-                ]
-                if (
-                    evidence.get('distribution') == 'upstream-release'
-                    and observed
-                    and published.current_release(component, evidence['vendor_tag'], _run)
-                    == 'awaiting-upstream'
-                ):
-                    waiting.extend(observed)
-            failures = [name for name in failures if name not in waiting]
+            _alloy_advisories(old, failures, destination, source_waiting)
+            vendor_waiting = waiting_for_vendor(
+                old['custom']['components'], failures, scanner_errors
+            )
+            failures = [name for name in failures if name not in vendor_waiting]
+            waiting = [
+                entry
+                for path in destination.glob('*.json')
+                if isinstance(report := json.loads(path.read_bytes()), dict)
+                for entry in report.get('awaiting_upstream_fixes', [])
+            ]
+            waiting.extend(source_waiting)
+            waiting = list({canonical(item): item for item in waiting}.values())
             diagnostics, diagnostic_archive = archive_diagnostics(destination)
             report = {
                 'schema': 1,
@@ -500,8 +553,10 @@ def main() -> None:
                 'assessed_at': dt.datetime.now(dt.UTC).isoformat(),
                 'debian_feed_sha256': hashlib.sha256(data).hexdigest(),
                 'failures': sorted(set(failures)),
-                'awaiting_upstream': sorted(waiting),
+                'awaiting_upstream': sorted(vendor_waiting),
                 'scanner_errors': sorted(set(scanner_errors)),
+                'admission_policy': remediation.POLICY,
+                'awaiting_upstream_fixes': waiting,
                 'supported': True,
                 'diagnostics': diagnostics,
                 'diagnostic_archive': diagnostic_archive,
@@ -517,6 +572,8 @@ def main() -> None:
                     + inventory[:12]
                     + ' assessment: '
                     + report['result']
+                    + '; awaiting upstream fixes: '
+                    + str(len(waiting))
                     + '.'
                 )
                 + '\n'

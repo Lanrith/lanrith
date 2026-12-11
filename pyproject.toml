@@ -42,6 +42,11 @@ ignore = [
 ]
 
 [tool.ruff.lint.per-file-ignores]
+# The portable component gate resolves Go from the CI toolchain PATH and invokes
+# one pinned scanner without a shell. Compiler and non-option target are validated;
+# arguments remain separate argv entries and no PR code runs with App credentials.
+"lanrith/build/packages/component_go_scan.py" = ["S603"]
+
 # The offline RADIUS peer computes the protocol-mandated MD5 Response Authenticator.
 "tests/support/radius/radius_proxy_fixture.py" = ["S324"]
 

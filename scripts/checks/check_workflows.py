@@ -14,9 +14,42 @@ ARCHIVE_RETENTION_DAYS = 30
 JOB_TIMEOUT_MINUTES = 5
 VERSION_STEP_COUNT = 2
 MAINTENANCE_STEP_COUNT = 4
+HOST_APT_COMMAND_COUNT = 2
+UBUNTU_APT_SETUP = """test -s /etc/apt/sources.list.d/ubuntu.sources
+apt_options=(
+  -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources
+  -o Dir::Etc::sourceparts=/dev/null
+  -o Acquire::Retries=3
+  -o APT::Update::Error-Mode=any
+)
+"""
 
 
 validate_platform(root)
+
+
+def check_host_packages(value: dict) -> None:
+    """Host tools use authenticated Ubuntu sources without unrelated runner repositories."""
+    for job in value['jobs'].values():
+        for step in job.get('steps', []):
+            run = step.get('run', '')
+            if not isinstance(run, str) or 'apt-get' not in run:
+                continue
+            commands = [line for line in run.splitlines() if 'apt-get' in line]
+            if not (
+                job['runs-on'] == 'ubuntu-24.04'
+                and len(commands) == HOST_APT_COMMAND_COUNT
+                and UBUNTU_APT_SETUP + '\n'.join(commands) in run
+                and commands[0] == 'sudo apt-get "${apt_options[@]}" update -qq'
+                and re.fullmatch(
+                    r'sudo apt-get "\$\{apt_options\[@\]\}" install --yes '
+                    r'[a-z0-9][a-z0-9-]*(?: [a-z0-9][a-z0-9-]*)*',
+                    commands[1],
+                )
+                and not step.get('continue-on-error')
+            ):
+                message = 'Host APT installs must require signed Ubuntu sources and bounded retries'
+                raise AssertionError(message)
 
 
 def check_archive_recovery(value: dict) -> None:
@@ -115,7 +148,7 @@ def check_automation_canary(value: dict, text: str) -> None:
     job = value['jobs']['exercise']
     if not (
         value['permissions'] == {'contents': 'read'}
-        and set(value['jobs']) == {'exercise'}
+        and set(value['jobs']) == {'exercise', 'health'}
         and set(job) == {'runs-on', 'timeout-minutes', 'steps'}
         and job['runs-on'] == 'ubuntu-24.04'
         and value[True]['push']['branches'] == ['main']
@@ -130,11 +163,79 @@ def check_automation_canary(value: dict, text: str) -> None:
         raise AssertionError(message)
 
 
+def check_health_finalizer(name: str, value: dict) -> None:
+    """Health reporting executes trusted source, never PR code or a caller's script."""
+    job = value['jobs']['health']
+    gate = (
+        "always() && github.repository == 'Lanrith/lanrith' && github.ref == 'refs/heads/main' "
+        "&& (contains(needs.*.result, 'success') || contains(needs.*.result, 'failure') "
+        "|| contains(needs.*.result, 'cancelled'))"
+    )
+    if not (
+        job['uses'] == './.github/workflows/watchdog.yml'
+        and job['permissions'] == {'contents': 'read', 'actions': 'read', 'issues': 'write'}
+        and job['if'] == gate
+        and job['with']['completed-workflow'] == name
+        and set(job) == {'needs', 'if', 'permissions', 'uses', 'with'}
+        and set(job['needs']) == set(value['jobs']) - {'health'}
+    ):
+        message = (
+            'Health reporting must retain main-only execution and exact prerequisite coverage.'
+        )
+        raise AssertionError(message)
+
+
+def check_reusable_permissions(name: str, allowed: dict, chain: tuple = ()) -> None:
+    """Reject permissions that existing component callers cannot delegate to a reusable workflow."""
+    if name in chain:
+        message = 'Recursive reusable workflow call.'
+        raise AssertionError(message)
+    value = yaml.safe_load((root / '.github/workflows' / name).read_text())
+    levels = {'none': 0, 'read': 1, 'write': 2}
+    for job in value['jobs'].values():
+        permissions = job.get('permissions', value.get('permissions', {}))
+        if any(
+            levels[level] > levels[allowed.get(scope, 'none')]
+            for scope, level in permissions.items()
+        ):
+            message = 'Reusable workflow exceeds component caller permissions: ' + name
+            raise AssertionError(message)
+        target = job.get('uses', '')
+        if target.startswith('./.github/workflows/'):
+            check_reusable_permissions(target.rsplit('/', 1)[-1], permissions, (*chain, name))
+
+
+for reusable, delegated in {
+    'cleanup-artifacts.yml': {
+        'contents': 'write',
+        'actions': 'write',
+        'id-token': 'write',
+        'attestations': 'write',
+    },
+    'prepare-workflow-updates.yml': {
+        'contents': 'read',
+        'actions': 'read',
+        'pull-requests': 'read',
+    },
+    'maintenance-reconcile.yml': {
+        'contents': 'read',
+        'actions': 'write',
+        'pull-requests': 'read',
+        'checks': 'read',
+        'issues': 'write',
+    },
+}.items():
+    check_reusable_permissions(reusable, delegated)
+
+
 for path in (root / '.github/workflows').glob('*.yml'):
     text = path.read_text()
     value = yaml.safe_load(text)
+    check_host_packages(value)
     if path.name == 'automation-canary.yml':
         check_automation_canary(value, text)
+    if 'health' in value.get('jobs', {}):
+        check_health_finalizer(path.name, value)
     if not (isinstance(value, dict) and 'permissions' in value):
         raise AssertionError(path.name)
     if 'pull_request_target' in text:
@@ -553,7 +654,7 @@ for path in (root / '.github/workflows').glob('*.yml'):
         if value[True] != (
             {
                 'workflow_run': {
-                    'workflows': ['Release', 'Package qualification'],
+                    'workflows': ['Release', 'Package qualification', 'Check'],
                     'types': ['completed'],
                 }
             }
@@ -571,7 +672,7 @@ for path in (root / '.github/workflows').glob('*.yml'):
             raise AssertionError(path.name)
         if jobs['plan']['if'] != (
             "github.repository == 'Lanrith/lanrith' && github.ref == 'refs/heads/main' && "
-            "github.event.workflow_run.conclusion == 'failure'"
+            'contains(fromJSON(\'["failure", "cancelled"]\'), github.event.workflow_run.conclusion)'
         ):
             msg = 'Capacity planning must use trusted Main failure events only'
             raise AssertionError(msg)
@@ -580,6 +681,7 @@ for path in (root / '.github/workflows').glob('*.yml'):
                 'contents': 'read',
                 'actions': 'read',
                 'pull-requests': 'read',
+                'checks': 'read',
             }
         ):
             raise AssertionError(path.name)
@@ -588,6 +690,7 @@ for path in (root / '.github/workflows').glob('*.yml'):
                 'contents': 'read',
                 'actions': 'write',
                 'pull-requests': 'read',
+                'checks': 'read',
             }
         ):
             raise AssertionError(path.name)
