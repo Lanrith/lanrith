@@ -38,7 +38,7 @@
     "builders/mkosi/age-adapter/go.mod": "bac15d3531d046f208a94a717a941759ee6dbe8a4a672ba10f1c1c11c6fe6bc2",
     "builders/mkosi/age-adapter/go.sum": "f5d56409700b12cc6f78dc9e552cf2813e5b8781216b28b25beeb959e72c8669",
     "builders/mkosi/age-adapter/main.go": "05886bce1ed47b254a82499a99eec856408ecf3d4d9391b992d3a23900c33a4a",
-    "builders/mkosi/go-toolchain.json": "b3caf70178c6b409910c10f219d31e8552dea5aeae621f10a5e7189c7cbc0a0d",
+    "builders/mkosi/go-toolchain.json": "1dd4794e8834b222ccca625463e2874aa7eff4d505e93e286839e6e7a4cb5b9b",
     "builders/mkosi/ids-package.json": "d748b768d1cbf2e6469bbdb0b0cacb7bcccb0611f9057cceb0c16fce120d36a1",
     "builders/node-exporter/source.json": "d04f13a6a8ccd901e952d20714763d4e2a1ce70360303d22cfb16bb289f4a1a7",
     "builders/published-packages.json": "fa39cd5ba6b1b894d4dfb4706662ffbbf123f934153df26c192892584ad5f9cf",
