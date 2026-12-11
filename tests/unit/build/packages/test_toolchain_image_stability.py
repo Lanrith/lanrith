@@ -15,6 +15,7 @@ from automation.common import MaintenanceError, canonical
 from automation.dependencies import go_dependencies, inputs
 from automation.review import proposal
 from lanrith.contracts.process import RunOptions
+from tests.support.go_scanner import output as scanner_output
 
 REPO = 'Lanrith/router-policy-agent'
 IMAGE = 'docker.io/library/golang@sha256:' + 'a' * 64
@@ -90,9 +91,14 @@ class ToolchainImageStabilityTests(unittest.TestCase):
                 return subprocess.CompletedProcess(
                     args, 0, (kwargs['env']['GOTOOLCHAIN'] + '\n').encode(), b''
                 )
-            if args == ['/fixture/govulncheck', './...']:
+            if args == ['/fixture/govulncheck', '-json', './...']:
                 scans.append(args)
-                return subprocess.CompletedProcess(args, 0, b'No vulnerabilities found.\n', b'')
+                return subprocess.CompletedProcess(
+                    args,
+                    0,
+                    scanner_output(compiler=kwargs['env']['GOTOOLCHAIN'].removeprefix('go')),
+                    b'',
+                )
             self.assertEqual(args[0], 'git')
             return actual_run(['/usr/bin/git', *args[1:]], **kwargs)
 
@@ -110,7 +116,7 @@ class ToolchainImageStabilityTests(unittest.TestCase):
             patch.object(proposal.subprocess, 'run', side_effect=command),
         ):
             result = proposal.propose(root, root, REPO, 'c' * 40)
-        self.assertEqual(scans, [['/fixture/govulncheck', './...']])
+        self.assertEqual(scans, [['/fixture/govulncheck', '-json', './...']])
         return result, image
 
     def test_current_resolution_preserves_every_input_despite_a_rebuilt_official_tag(self) -> None:

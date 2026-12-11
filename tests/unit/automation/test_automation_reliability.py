@@ -121,7 +121,9 @@ class PythonUpdateTests(unittest.TestCase):
             'affected': [
                 {
                     'package': {'name': 'PyYAML', 'ecosystem': 'PyPI'},
-                    'ranges': [{'events': [{'introduced': '0'}, {'fixed': '6.0.4'}]}],
+                    'ranges': [
+                        {'type': 'ECOSYSTEM', 'events': [{'introduced': '0'}, {'fixed': '6.0.4'}]}
+                    ],
                 }
             ],
         }
@@ -166,10 +168,17 @@ class PythonUpdateTests(unittest.TestCase):
             advisory = copy.deepcopy(self.advisory)
             advisory['affected'][0]['ranges'][0]['events'][1]['fixed'] = selected
 
-            with self.subTest(selected=selected), self.assertRaises(MaintenanceError):
+            with self.subTest(selected=selected), self.assertRaises(ValueError):
                 self.resolve(advisory)
         with self.assertRaises(MaintenanceError):
             self.resolve({**self.advisory, 'withdrawn': '2026-11-24'})
+
+    def test_confirmed_unfixed_advisory_leaves_inputs_for_independent_fixes(self) -> None:
+        """An open range with no patch does not manufacture an update or stop resolution."""
+        advisory = copy.deepcopy(self.advisory)
+        advisory['affected'][0]['ranges'][0]['events'] = [{'introduced': '0'}]
+
+        self.assertEqual(self.resolve(advisory), (self.before, []))
 
     def test_lock_options_and_dependency_additions_are_rejected(self) -> None:
         """Lock options and dependency additions are rejected."""

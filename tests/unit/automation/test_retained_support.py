@@ -95,8 +95,11 @@ class RetainedSupportTests(unittest.TestCase):
                 failures, errors = [], []
                 with patch.object(
                     scanner,
-                    'report',
-                    return_value={'findings': [{'advisories': ['CVE-test']}]},
+                    'admission_report' if name == 'alloy-ui-dependencies' else 'report',
+                    return_value={
+                        'findings': [{'query': {'commit': 'a' * 40}, 'advisories': ['CVE-test']}],
+                        'blocking_findings': [{'advisories': ['CVE-test']}],
+                    },
                 ):
                     audit.dependency_scan([{}], name, destination, failures, errors)
 
@@ -105,7 +108,7 @@ class RetainedSupportTests(unittest.TestCase):
                 failures, errors = [], []
                 with patch.object(
                     scanner,
-                    'report',
+                    'admission_report' if name == 'alloy-ui-dependencies' else 'report',
                     side_effect=ReleaseError('Incomplete advisory coverage'),
                 ):
                     audit.dependency_scan([{}], name, destination, failures, errors)

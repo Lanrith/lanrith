@@ -13,6 +13,8 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 
+from lanrith.build.packages import remediation
+
 MAX_RELEASE_WHEELS = 200
 
 
@@ -102,6 +104,8 @@ def resolve(before: tuple[bytes, bytes], *, allow_minor: bool = False) -> tuple:
                 and version(current)[0] == version(event['fixed'])[0]
                 and (allow_minor or version(current)[:2] == version(event['fixed'])[:2])
             ]
+            if not fixes and remediation.osv_unfixed(advisory, {'ecosystem': 'PyPI', 'name': name}):
+                continue
             require(
                 fixes, 'Python advisory requires a reviewed migration: ' + name + ' ' + entry['id']
             )

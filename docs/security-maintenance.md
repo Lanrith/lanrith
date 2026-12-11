@@ -58,6 +58,35 @@ another admission review, which finishes the waiting check. A failed,
 cancelled, skipped or stale validation still fails admission. Pending validation
 cannot grant an automated approval or permit a merge.
 
+## Findings awaiting an upstream fix
+
+Security admission blocks fixes that are available and coverage that cannot be
+verified. A confirmed vulnerability with no published patched version does not
+block merging independent fixes or publishing their qualified immutable release.
+This is a recorded admission decision, not a claim that the dependency is free
+of vulnerabilities.
+
+The build, retained-release assessment and dependency resolver use authoritative
+package-specific patch evidence. Go checks use the complete JSON symbol scan and
+its advisory records; Debian uses the exact installed source version and suite;
+OSV and npm checks retain full advisory records. An unavailable feed, malformed
+response, incomplete scan, unsupported Debian suite, or a fix requiring a migration
+still blocks. A textual `N/A` or missing patch field alone is insufficient.
+
+Remaining findings are recorded as `awaiting-upstream-fix`, alongside installed
+versions, upstream evidence and observation time. The signed retained assessment
+and its immutable diagnostics retain those findings even when admission passes.
+Scheduled scans reassess them without a suppression list. Once an upstream fix
+appears, the finding becomes blocking and the resolver proposes a verified update
+within the existing version policy. Existing checks and independent approval still
+apply; major or source migrations continue to need human review.
+
+A Go patch only claims to resolve advisories absent from the selected version.
+Another advisory remaining in the module inventory cannot cancel those fixes;
+mandatory source and binary scans establish its actual applicability and patch
+availability. The npm final-graph check applies the same admission rule as the
+package builder and retained assessment.
+
 ## WAN sensor package
 
 The Lanrith release maintainer tracks OISF patch releases and Debian backports

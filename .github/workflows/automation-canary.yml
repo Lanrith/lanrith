@@ -48,7 +48,10 @@ jobs:
             tests.unit.automation.test_maintenance_watchdog \
             tests.unit.automation.test_upstream_readiness \
             tests.unit.automation.test_later_completion \
-            tests.unit.automation.test_heartbeat
+            tests.unit.automation.test_heartbeat \
+            tests.unit.build.packages.test_unfixed_advisories \
+            tests.unit.build.packages.test_npm_advisories \
+            tests.unit.build.packages.test_component_security_admission
       - name: Record canary scope
         if: always()
         run: |

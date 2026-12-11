@@ -3,13 +3,13 @@
 import gzip
 import hashlib
 import importlib.util
-import json
 import os
 import re
 import tempfile
 from pathlib import Path
 
 from automation.common import (
+    MaintenanceError,
     canonical,
     digest,
     document,
@@ -19,62 +19,19 @@ from automation.common import (
     require,
     run,
     sha,
-    unique,
     version,
 )
+from lanrith.build.packages import go_security
 from lanrith.build.release import archive
+from lanrith.contracts.release.release import ReleaseError
 
 
 def findings(raw: bytes) -> list:
-    """Collect reachable vulnerabilities from the published Go binary scan."""
-    require(
-        0 < len(raw) <= 16 * 1024 * 1024, 'Published binary scanner output is empty or excessive.'
-    )
-    decoder, text, offset, records = json.JSONDecoder(object_pairs_hook=unique), raw.decode(), 0, []
-    while offset < len(text):
-        if text[offset].isspace():
-            offset += 1
-            continue
-        value, offset = decoder.raw_decode(text, offset)
-        require(isinstance(value, dict) and len(value) == 1, 'Invalid binary scanner message.')
-        records.append(value)
-    configs = [r['config'] for r in records if 'config' in r]
-    inventories = [r['SBOM'] for r in records if 'SBOM' in r]
-    require(
-        len(configs) == len(inventories) == 1
-        and configs[0].get('scanner_name') == 'govulncheck'
-        and configs[0].get('scan_mode') == 'binary'
-        and configs[0].get('scan_level') == 'symbol'
-        and configs[0].get('db') == 'https://vuln.go.dev',
-        'Binary scan coverage is not complete symbol analysis.',
-    )
-    modules = {m['path']: m['version'] for m in inventories[0]['modules']}
-    modules['stdlib'] = inventories[0]['go_version'].removeprefix('go')
-    result = set()
-    for message in records:
-        if 'finding' not in message:
-            continue
-        value = message['finding']
-        require(value.get('trace'), 'Binary finding lacks its affected subject.')
-        frame = value['trace'][0]
-        if not frame.get('function'):
-            continue  # Inventory/package overlap is not a reachable-symbol finding.
-        module = frame['module']
-        # Go nested modules can be attributed to their parent by the binary
-        # scanner. Resolve the most specific actual SBOM owner of the package.
-        owners = [
-            m
-            for m in modules
-            if frame.get('package') == m or frame.get('package', '').startswith(m + '/')
-        ]
-        if owners:
-            module = max(owners, key=len)
-        require(
-            module in modules and re.fullmatch(r'GO-[0-9]{4}-[0-9]+', value['osv']),
-            'Reachable finding is not bound to the binary inventory.',
-        )
-        result.add((value['osv'], module, modules[module]))
-    return sorted(result)
+    """Collect reachable vulnerabilities from the complete published binary scan."""
+    try:
+        return go_security.findings(raw)
+    except ReleaseError as error:
+        raise MaintenanceError(str(error)) from error
 
 
 def covered(binary: str, observed: list[tuple[str, str, str]], root: Path, previous: dict) -> list:
@@ -224,8 +181,13 @@ def reconcile(root: Path, tools: Path, previous: dict) -> None:
                 capture_output=True,
                 timeout=300,
             )
-            observed = findings(result.stdout)
-            blockers.extend(covered(name, observed, root, previous))
+            assessment = go_security.assess(result.stdout)
+            actionable = [
+                (identity, item['query']['package']['name'], item['query']['version'])
+                for item in assessment['blocking_findings']
+                for identity in item['advisories']
+            ]
+            blockers.extend(covered(name, actionable, root, previous))
             if os.environ.get('LANRITH_EVIDENCE_DIR'):
                 destination = Path(os.environ['LANRITH_EVIDENCE_DIR'])
                 destination.mkdir(parents=True, exist_ok=True)
@@ -239,6 +201,7 @@ def reconcile(root: Path, tools: Path, previous: dict) -> None:
                             'binary': name,
                             'response_sha256': digest(result.stdout),
                             'retrieved_at': now(),
+                            'security_assessment': assessment,
                         }
                     )
                 )

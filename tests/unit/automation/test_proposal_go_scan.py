@@ -8,9 +8,10 @@ from pathlib import Path
 from typing import ClassVar, NamedTuple
 from unittest.mock import patch
 
-from automation.common import MaintenanceError
+from automation.common import MaintenanceError, metadata_bundle
 from automation.dependencies import inputs
 from automation.review import proposal
+from tests.support.go_scanner import output as scanner_output
 
 
 class _ToolResult(NamedTuple):
@@ -59,7 +60,10 @@ class ProposalGoScanTests(unittest.TestCase):
                         [], tools.compiler_code, tools.reported, b'SDK diagnostic'
                     ),
                     subprocess.CompletedProcess(
-                        [], tools.scanner_code, b'Scanner result', b'Scanner diagnostic'
+                        [],
+                        tools.scanner_code,
+                        scanner_output(compiler=selected),
+                        b'Scanner diagnostic',
                     ),
                 ]
                 try:
@@ -70,6 +74,22 @@ class ProposalGoScanTests(unittest.TestCase):
                     self.calls = command.call_args_list
                     self.validations = validate.call_args_list
 
+    def test_successful_and_failed_scans_fit_the_immutable_metadata_archive(self) -> None:
+        """Exercise the actual archiver after scanning, including retained failure evidence."""
+        for exit_status in (0, 2):
+            with tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                source = root / 'public-inputs'
+                with patch.dict('os.environ', {'LANRITH_EVIDENCE_DIR': str(source)}):
+                    if exit_status:
+                        with self.assertRaises(MaintenanceError):
+                            self.scan(tools=_ToolResult(scanner_code=exit_status))
+                    else:
+                        self.scan()
+                    metadata_bundle(root / 'archived')
+                self.assertTrue((root / 'archived/input-evidence.tar.gz').is_file())
+                self.assertEqual(len(list(source.iterdir())), 2)
+
     def test_exact_security_patch_is_verified_before_execution_and_used_for_both_commands(
         self,
     ) -> None:
@@ -78,7 +98,7 @@ class ProposalGoScanTests(unittest.TestCase):
 
         self.assertEqual(
             [c.args[0] for c in self.calls],
-            [['/tool/go', 'env', 'GOVERSION'], ['/tool/govulncheck', './...']],
+            [['/tool/go', 'env', 'GOVERSION'], ['/tool/govulncheck', '-json', './...']],
         )
         self.assertEqual(self.validations[0].args[0], self.reason)
         for call in self.calls:

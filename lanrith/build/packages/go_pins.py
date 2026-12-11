@@ -17,10 +17,24 @@ MODULES = frozenset(
         'go.opentelemetry.io/otel/sdk',
         'go.opentelemetry.io/otel/sdk/log',
         'go.opentelemetry.io/otel/trace',
+        'golang.org/x/net',
+        'github.com/go-jose/go-jose/v4',
+        'go.opentelemetry.io/collector/config/configgrpc',
+        'go.opentelemetry.io/collector/config/confighttp',
+        'go.opentelemetry.io/collector/exporter/exporterhelper',
     )
 )
-# Beyla does not import the log SDK. Never add it to that graph merely to pin it.
-OPTIONAL_MODULES = frozenset(('go.opentelemetry.io/otel/sdk/log',))
+# Beyla does not import the log SDK or Collector modules. Update each only in
+# graphs that already contain it; never introduce a dependency merely to pin it.
+OPTIONAL_MODULES = frozenset(
+    (
+        'github.com/go-jose/go-jose/v4',
+        'go.opentelemetry.io/otel/sdk/log',
+        'go.opentelemetry.io/collector/config/configgrpc',
+        'go.opentelemetry.io/collector/config/confighttp',
+        'go.opentelemetry.io/collector/exporter/exporterhelper',
+    )
+)
 
 
 def validate(value: dict) -> dict:

@@ -165,8 +165,20 @@ def go_security_update(current: str, branches: Collection[str]) -> tuple:
     if not results.get('vulns'):
         return current, []
     selected = max(candidates, key=version)
+    if version(selected) <= version(current):
+        return current, []
     stable_patch(current, selected, branches)
-    reasons = [reason(v['id'], 'Go', 'stdlib', current, selected) for v in results['vulns']]
+    remaining = osv_queries(
+        [{'package': {'ecosystem': 'Go', 'name': 'stdlib'}, 'version': selected}]
+    )[0]
+    unresolved = {item['id'] for item in remaining.get('vulns', [])}
+    reasons = [
+        reason(v['id'], 'Go', 'stdlib', current, selected)
+        for v in results['vulns']
+        if v['id'] not in unresolved
+    ]
+    if not reasons:
+        return current, []
     return selected, reasons
 
 

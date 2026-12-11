@@ -55,7 +55,7 @@
   "local_package_sources": {
     "alloy": {
       "source": "alloy",
-      "version": "1.20.1-1+lanrith9"
+      "version": "1.20.1-1+lanrith10"
     },
     "discovery-bridge": {
       "source": "discovery-bridge",
@@ -115,7 +115,7 @@
     }
   },
   "required_exact_packages": {
-    "alloy": "1.20.1-1+lanrith9",
+    "alloy": "1.20.1-1+lanrith10",
     "discovery-bridge": "0.1.15",
     "lanrith-tayga-internal": "0.9.6-2",
     "libunbound8": "1.26.2-0+deb13u1",
