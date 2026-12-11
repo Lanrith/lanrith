@@ -112,7 +112,7 @@ class PartialProposalTests(unittest.TestCase):
                     ],
                 ),
                 patch.object(proposal, '_update_project_toolchains'),
-                patch.object(proposal, '_update_builder_go_versions'),
+                patch.object(proposal, 'update_builder_go_inputs'),
                 patch.object(proposal, 'update_alloy_dependencies', side_effect=alloy),
                 patch.object(
                     proposal,

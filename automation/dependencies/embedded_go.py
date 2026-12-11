@@ -8,9 +8,9 @@ from lanrith.build.packages import remediation
 from lanrith.build.packages.go_pins import validate as pins
 
 
-def manifests(value: dict) -> tuple:
+def manifests(value: dict, *, profile: str = 'alloy') -> tuple:
     """Extract the embedded Go module file and its checksums."""
-    pins(value)
+    pins(value, profile=profile)
     module = 'module example.invalid/lanrith/embedded\n\ngo 1.27.3\n\nrequire (\n'
     module += (
         ''.join('\t' + name + ' ' + item['version'] + '\n' for name, item in sorted(value.items()))
@@ -24,17 +24,29 @@ def manifests(value: dict) -> tuple:
     return module.encode(), sums.encode()
 
 
-def validate(before: dict, after: dict, reasons: list[dict], *, allow_minor: bool = False) -> None:
+def validate(
+    before: dict,
+    after: dict,
+    reasons: list[dict],
+    *,
+    allow_minor: bool = False,
+    profile: str = 'alloy',
+) -> None:
     """Check the embedded module and checksum changes against their update reasons."""
-    pins(before)
-    pins(after)
+    pins(before, profile=profile)
+    pins(after, profile=profile)
     require(before != after, 'Embedded dependency update has no changes.')
-    go_dependencies.validate(manifests(before), manifests(after), reasons, allow_minor=allow_minor)
+    go_dependencies.validate(
+        manifests(before, profile=profile),
+        manifests(after, profile=profile),
+        reasons,
+        allow_minor=allow_minor,
+    )
 
 
-def update(before: dict, *, allow_minor: bool = False) -> tuple:
+def update(before: dict, *, allow_minor: bool = False, profile: str = 'alloy') -> tuple:
     """Regenerate the embedded Go manifests and return the reasons for each update."""
-    pins(before)
+    pins(before, profile=profile)
     identities = sorted(before)
     results = osv_queries(
         [
@@ -89,5 +101,5 @@ def update(before: dict, *, allow_minor: bool = False) -> tuple:
             inputs.reason(identity, 'Go', name, installed, selected) for _, identity in fixes
         )
     if reasons:
-        validate(before, after, reasons, allow_minor=allow_minor)
+        validate(before, after, reasons, allow_minor=allow_minor, profile=profile)
     return after, reasons

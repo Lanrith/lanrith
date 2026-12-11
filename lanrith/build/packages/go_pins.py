@@ -36,12 +36,20 @@ OPTIONAL_MODULES = frozenset(
         'go.opentelemetry.io/collector/exporter/exporterhelper/xexporterhelper',
     )
 )
+EXPORTER_MODULES = frozenset(('golang.org/x/net',))
 
 
-def validate(value: dict) -> dict:
+def coverage(profile: str) -> frozenset[str]:
+    """Keep each builder's reviewed dependency set explicit and closed."""
+    require(profile in ('alloy', 'node-exporter', 'chrony-exporter'), 'Unknown Go pin profile.')
+    return MODULES if profile == 'alloy' else EXPORTER_MODULES
+
+
+def validate(value: dict, *, profile: str = 'alloy') -> dict:
     """Validate the pinned module set and the version and checksum of each dependency."""
     require(
-        isinstance(value, dict) and set(value) == MODULES, 'Embedded Go module coverage changed.'
+        isinstance(value, dict) and set(value) == coverage(profile),
+        'Embedded Go module coverage changed.',
     )
     for item in value.values():
         require(
@@ -58,13 +66,22 @@ def validate(value: dict) -> dict:
     return value
 
 
-def apply(root: Path, value: dict, run: Callable[..., CompletedProcess[str]]) -> None:
+def apply(
+    root: Path,
+    value: dict,
+    run: Callable[..., CompletedProcess[str]],
+    *,
+    profile: str = 'alloy',
+) -> None:
     """Apply the admitted Go pins and verify their resolved module identities."""
-    pins = validate(value)
+    pins = validate(value, profile=profile)
+    modules = coverage(profile)
+    optional = OPTIONAL_MODULES if profile == 'alloy' else frozenset()
     environment = {
         **os.environ,
         'GOTOOLCHAIN': 'local',
         'GOENV': 'off',
+        'GOFLAGS': '',
         'GOWORK': 'off',
         'GOPROXY': 'https://proxy.golang.org',
         'GOSUMDB': 'sum.golang.org',
@@ -81,8 +98,8 @@ def apply(root: Path, value: dict, run: Callable[..., CompletedProcess[str]]) ->
     manifest = json.loads(command('mod', 'edit', '-json'))
     existing = {r['Path']: r['Version'] for r in manifest['Require']}
     require(
-        set(existing) >= MODULES - OPTIONAL_MODULES
-        and not any(r['Old']['Path'] in MODULES for r in manifest.get('Replace') or []),
+        set(existing) >= modules - optional
+        and not any(r['Old']['Path'] in modules for r in manifest.get('Replace') or []),
         'Embedded pins must update existing unreplaced dependencies, not add or redirect modules.',
     )
     pins = {name: item for name, item in pins.items() if name in existing}

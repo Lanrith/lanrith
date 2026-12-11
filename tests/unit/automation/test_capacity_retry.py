@@ -697,6 +697,9 @@ class UnacquiredRunnerTests(CapacityFixture, unittest.TestCase):
                 {
                     'id': 20,
                     'name': 'preflight / workstation (macos-15, python3.12)',
+                    'labels': ['macos-15'],
+                    'runner_id': 0,
+                    'runner_name': '',
                     'status': 'completed',
                     'conclusion': 'cancelled',
                     'steps': [],
@@ -744,6 +747,45 @@ class UnacquiredRunnerTests(CapacityFixture, unittest.TestCase):
         self.assertTrue(result['retry_accepted'])
         self.assertEqual(self.mutations[0][0], 'repos/' + REPO + '/actions/jobs/20/rerun')
         self.assertFalse(self.inspect()['eligible'])
+
+    def test_both_reviewed_macos_pools_bind_the_exact_requested_label(self) -> None:
+        """The Intel default and historical ARM pool retain the same guarded retry policy."""
+        for path, prefix in (
+            ('.github/workflows/check.yml', ''),
+            ('.github/workflows/package-check.yml', 'preflight / '),
+        ):
+            for label in ('macos-15', 'macos-15-intel'):
+                with self.subTest(path=path, label=label):
+                    self.setUp()
+                    self.run['path'] = path
+                    self.run['name'] = capacity.WORKFLOWS[path]
+                    self.event['workflow_run'] = self.run.copy()
+                    self.jobs['jobs'][0]['name'] = prefix + f'workstation ({label}, python3.12)'
+                    self.jobs['jobs'][0]['labels'] = [label]
+                    self.jobs['jobs'][1]['name'] = prefix + 'Required checks'
+
+                    plan = self.inspect()
+
+                    self.assertTrue(plan['eligible'])
+                    self.assertEqual(plan['runner_evidence']['requested_label'], label)
+
+    def test_unknown_mismatched_or_assigned_runner_cannot_be_retried_as_unstarted(self) -> None:
+        """A matching job name is insufficient without the matching unassigned runner metadata."""
+        for mutation in (
+            {'labels': ['macos-15-intel']},
+            {'labels': ['self-hosted', 'macOS']},
+            {'labels': []},
+            {'runner_id': 42},
+            {'runner_id': None},
+            {'runner_name': 'assigned-runner'},
+            {'name': 'preflight / workstation (macos-latest, python3.12)'},
+        ):
+            with self.subTest(mutation=mutation):
+                self.setUp()
+                self.jobs['jobs'][0].update(mutation)
+
+                self.assertFalse(self.inspect()['eligible'])
+                self.assertEqual(self.mutations, [])
 
     def test_unproven_cancel_test_failure_changed_source_and_exhausted_budget_stay_blocked(
         self,

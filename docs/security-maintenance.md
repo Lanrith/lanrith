@@ -87,6 +87,15 @@ mandatory source and binary scans establish its actual applicability and patch
 availability. The npm final-graph check applies the same admission rule as the
 package builder and retained assessment.
 
+Node Exporter and Chrony Exporter each declare reviewed `security_modules` in
+their source record. The scheduled resolver queries those exact versions,
+authenticates stable fixes through the Go checksum database and advances the
+local package revision. Independent review verifies the advisory, checksums,
+allowed module set and derived package policy. The exporter build applies those
+same pins before upstream tests, compilation and fresh source/binary scans.
+Missing, replaced or downgraded modules fail admission; a new module or upstream
+source migration still requires a reviewed control change.
+
 Component CI uses the portable `component_go_scan.py` entry point, copied to
 `packaging/check-go-security.py` in each component repository. It retrieves the
 policy manifest and its complete source inventory from the exact qualified
@@ -411,9 +420,15 @@ fixes can still be proposed. Authentication, malformed evidence and scanner
 errors remain blocking. Maintenance evaluates the waiting input again on its
 next run.
 
+Native macOS qualification selects the explicit standard `macos-15-intel` pool
+and Python 3.12, avoiding the ARM pool selected by `macos-15` during its repeated
+runner-allocation failures. The signed-download and real-terminal tests remain
+required; GitHub documents this standard pool as free for public repositories.
+
 Hosted-runner recovery accepts GitHub's exact capacity annotation only when the
-macOS job ran no steps, the workflow bytes match protected main and other jobs
-show no independent failure. It archives the decision before rerunning that job
+macOS job ran no steps, its requested Intel or ARM label matches, no runner was
+assigned, the workflow bytes match protected main and other jobs show no
+independent failure. It archives the decision before rerunning that job
 and its dependants, with at most three total attempts. A failed test or an
 unexplained cancellation does not qualify. Download retries retain fixed error
 categories, diagnostic length and digest without printing credential-bearing

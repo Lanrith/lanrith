@@ -771,7 +771,7 @@ class _DependencyReview:
                 'security_modules',
             }
             if 'alloy' in path
-            else {'go_version', 'builder'}
+            else {'go_version', 'builder', 'security_modules', 'package_version'}
         )
         fields = changed_fields(old, new)
         require(fields <= allowed, 'Component update changed reviewed source or build recipes.')
@@ -781,6 +781,7 @@ class _DependencyReview:
                 new['security_modules'],
                 self.reasons,
                 allow_minor=self.policy.get('automatic_minor_security_updates', False),
+                profile=path.split('/')[1],
             )
             require(
                 'package_version' in fields,
@@ -805,7 +806,10 @@ class _DependencyReview:
                 separator
                 and new['package_version'] == prefix + '+lanrith' + str(int(number) + 1)
                 and (
-                    'builders/alloy/ui-dependencies.patch' in self.after.changes
+                    (
+                        'alloy' in path
+                        and 'builders/alloy/ui-dependencies.patch' in self.after.changes
+                    )
                     or 'security_modules' in fields
                 ),
                 'Unexpected local package revision.',
@@ -922,6 +926,9 @@ class _DependencyReview:
         expected = {
             'alloy': document(self.after.read('builders/alloy/source.json'))['package_version']
         }
+        for component in ('node-exporter', 'chrony-exporter'):
+            exporter = document(self.after.read('builders/' + component + '/source.json'))
+            expected['prometheus-' + component] = exporter['package_version']
         unbound_version = lock_values(self.after.read('builders/unbound-source.lock'))[
             'UNBOUND_VERSION'
         ]

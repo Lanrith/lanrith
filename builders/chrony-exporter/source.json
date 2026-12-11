@@ -4,6 +4,13 @@
   "go_version": "go1.27.5",
   "package_version": "0.16.0-1+lanrith2",
   "repository": "https://github.com/SuperQ/chrony_exporter.git",
+  "security_modules": {
+    "golang.org/x/net": {
+      "go_mod_sum": "h1:gOcQcV4PHo2QhD63hJ2d6hB5KrznRWNqYXmFsfIVSWc=",
+      "sum": "h1:53ifrhEzp+ONK30skBCpjs0ucZyn/eIpWUhqQQjrFNM=",
+      "version": "v0.64.0"
+    }
+  },
   "tag": "v0.16.0",
   "version": "0.16.0"
 }

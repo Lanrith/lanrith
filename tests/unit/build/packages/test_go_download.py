@@ -26,6 +26,27 @@ class GoDownloadTests(unittest.TestCase):
         """Construct a Go module download result with the supplied exit status and output."""
         return subprocess.CompletedProcess(('go', 'mod', 'download', 'all'), code, stdout, stderr)
 
+    def test_metadata_queries_cannot_execute_builds_or_mutate_pins(self) -> None:
+        """Only the two reviewed manifest/graph inspection commands reach the Go runner."""
+        with patch.object(go_download.subprocess, 'run', return_value=self.result(0)) as run:
+            for command in (
+                ('mod', 'edit', '-json'),
+                ('list', '-mod=mod', '-m', '-json', 'golang.org/x/net'),
+            ):
+                go_download.metadata(*command, cwd='/fixture')
+                self.assertEqual(run.call_args.args[0], ('go', *command))
+            run.reset_mock()
+            for command in (
+                (),
+                ('test', './...'),
+                ('build', '.'),
+                ('mod', 'edit', '-replace=golang.org/x/net=/untrusted'),
+                ('list', '-mod=mod', '-m', '-json', '-exec=untrusted'),
+            ):
+                with self.subTest(command=command), self.assertRaises(ValueError):
+                    go_download.metadata(*command)
+            run.assert_not_called()
+
     def test_proxy_interruption_retries_identical_download_then_succeeds(self) -> None:
         """Proxy interruption retries identical download then succeeds."""
         success = self.result(0, stderr='')

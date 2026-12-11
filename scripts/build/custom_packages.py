@@ -157,11 +157,14 @@ def _build_exporter(work: Path, output: Path, scanner: str, component: str) -> d
             str(work) + ':/work',
             '-v',
             str(scanner) + ':/scanner:ro',
+            '-v',
+            str(ROOT) + ':/lanrith:ro',
             '-w',
             '/work/' + component,
             pin['builder'],
             'sh',
             '-ec',
+            f'python3 /lanrith/scripts/build/exporter_dependencies.py {component} .; '
             'sh /work/build-exporter.sh; /scanner -json ./... > /work/exporter-source.txt; '
             f'/scanner -json -mode=binary /work/{binary} > /work/exporter-binary.txt',
         )

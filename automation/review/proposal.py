@@ -694,7 +694,8 @@ def _update_project_toolchains(root: Path, policy: dict, reasons: list) -> None:
         toolchains.write_bytes(canonical(value))
 
 
-def _update_builder_go_versions(root: Path, policy: dict, reasons: list) -> None:
+def update_builder_go_inputs(root: Path, policy: dict, reasons: list) -> None:
+    """Resolve builder compilers and exporter dependencies with the same verified pin policy."""
     for name in (
         'builders/alloy/source.json',
         'builders/node-exporter/source.json',
@@ -710,6 +711,18 @@ def _update_builder_go_versions(root: Path, policy: dict, reasons: list) -> None
             pin['builder' if 'builder' in pin else 'go_image'] = inputs.image(
                 'golang', selected + '-bookworm'
             )
+        if 'builder' in pin:
+            previous = pin['security_modules']
+            pin['security_modules'], found = embedded_go.update(
+                previous,
+                allow_minor=policy.get('automatic_minor_security_updates', False),
+                profile=path.parent.name,
+            )
+            reasons.extend(found)
+            if pin['security_modules'] != previous:
+                prefix, separator, number = pin['package_version'].rpartition('+lanrith')
+                require(separator and number.isdigit(), 'Exporter has no local package revision.')
+                pin['package_version'] = prefix + '+lanrith' + str(int(number) + 1)
         path.write_bytes(canonical(pin))
 
 
@@ -812,6 +825,9 @@ def _write_package_policy(root: Path, pin: dict, selection: dict) -> None:
     security_path = root / 'security/policy.json'
     security = document(security_path.read_bytes())
     versions = {'alloy': pin['package_version']}
+    for component in ('node-exporter', 'chrony-exporter'):
+        exporter = document((root / 'builders' / component / 'source.json').read_bytes())
+        versions['prometheus-' + component] = exporter['package_version']
     unbound_version = inputs.lock_values((root / 'builders/unbound-source.lock').read_bytes())[
         'UNBOUND_VERSION'
     ]
@@ -855,7 +871,7 @@ def propose(
     reasons = []
     _update_project_toolchains(root, policy, reasons)
     if repo == 'Lanrith/lanrith':
-        _update_builder_go_versions(root, policy, reasons)
+        update_builder_go_inputs(root, policy, reasons)
         pin = update_alloy_dependencies(root, policy, reasons, blocked=blocked)
         _update_debian_snapshot(root, tools, reasons, blocked)
         selection = _update_component_releases(root, reasons)

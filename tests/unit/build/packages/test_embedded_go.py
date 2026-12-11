@@ -290,7 +290,7 @@ class EmbeddedProposalTests(unittest.TestCase):
                 policy,
             )
         validate.assert_called_once_with(
-            old['security_modules'], new['security_modules'], [], allow_minor=True
+            old['security_modules'], new['security_modules'], [], allow_minor=True, profile='alloy'
         )
         new['package_version'] = old['package_version']
 

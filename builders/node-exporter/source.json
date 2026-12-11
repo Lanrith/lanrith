@@ -5,6 +5,13 @@
   "package_version": "1.12.1-1+lanrith4",
   "repository": "https://github.com/prometheus/node_exporter.git",
   "scanner": "golang.org/x/vuln/cmd/govulncheck@v1.9.0",
+  "security_modules": {
+    "golang.org/x/net": {
+      "go_mod_sum": "h1:gOcQcV4PHo2QhD63hJ2d6hB5KrznRWNqYXmFsfIVSWc=",
+      "sum": "h1:53ifrhEzp+ONK30skBCpjs0ucZyn/eIpWUhqQQjrFNM=",
+      "version": "v0.64.0"
+    }
+  },
   "tag": "v1.12.1",
   "version": "1.12.1"
 }

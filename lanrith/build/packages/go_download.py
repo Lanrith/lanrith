@@ -132,6 +132,26 @@ def resolve(
     )
 
 
+def metadata(
+    *arguments: str,
+    cwd: str | Path | None = None,
+    env: Mapping[str, str] | None = None,
+    capture_output: bool = True,
+    text: bool = True,
+) -> CompletedProcess[str]:
+    """Read the existing manifest or selected module through the same bounded Go transport."""
+    if not (
+        arguments == ('mod', 'edit', '-json')
+        or (
+            arguments[:-1] == ('list', '-mod=mod', '-m', '-json')
+            and not arguments[-1].startswith('-')
+        )
+    ):
+        message = 'Unsupported Go metadata command.'
+        raise ValueError(message)
+    return _execute(('go', *arguments), cwd=cwd, env=env, capture_output=capture_output, text=text)
+
+
 if __name__ == '__main__':
     result = download(*sys.argv[1:])
     sys.stdout.write(result.stdout)
