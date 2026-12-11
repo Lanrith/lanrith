@@ -87,6 +87,21 @@ mandatory source and binary scans establish its actual applicability and patch
 availability. The npm final-graph check applies the same admission rule as the
 package builder and retained assessment.
 
+Component CI uses the portable `component_go_scan.py` entry point, copied to
+`packaging/check-go-security.py` in each component repository. It retrieves the
+policy manifest and its complete source inventory from the exact qualified
+controller commit in `security/maintenance-source.json`, verifies every digest,
+and runs the same Go admission code. Source and binary scan output, the decision,
+compiler version and policy receipt are retained as small CI artifacts for one
+day; release assessments retain their own immutable security evidence.
+
+An older qualified controller without this manifest keeps the existing strict
+scanner gate. Only a missing manifest permits that compatibility path; unavailable
+feeds, missing policy files and digest mismatches block. The new component policy
+becomes active after the platform release is qualified and each component's
+reviewed controller pin selects that release. No unqualified controller pin is
+needed to bootstrap the rollout.
+
 ## WAN sensor package
 
 The Lanrith release maintainer tracks OISF patch releases and Debian backports

@@ -70,7 +70,7 @@
   "result": "design-assessed",
   "reviewed_workflows": {
     ".github/workflows/archive-evidence.yml": "405e963fd3671c1a669c2ed50de2c4bd2ed07acbcdcde30aedd5abbd23075d25",
-    ".github/workflows/automation-canary.yml": "30e290c40024576bfb190d8245f6ddeb359ab75bddabbd39f480cca8c2a73b08",
+    ".github/workflows/automation-canary.yml": "ab60184d83cf87ce64a53be1a71740f75202d01913b5713fa129b9625afa8b2c",
     ".github/workflows/build-base.yml": "9e2f8cfd75079aad561afee5a3dc038da33de3b8111fbc40bc906c355d8a1e13",
     ".github/workflows/check.yml": "06363fd5a3f85aed45636d5259fcdc9287b805cdd544d5212a4b72bbc5879840",
     ".github/workflows/consumer-qualification.yml": "97106dcd516a8baeaaf00b2428f60f173b9f3e2d798b4e756be0b6ab0f49744b",

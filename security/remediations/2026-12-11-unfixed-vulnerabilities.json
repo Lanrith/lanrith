@@ -2,11 +2,22 @@
   "admission_policy": "block-available-fixes-and-unknown-coverage",
   "approval": "Independent approval after current-head hosted qualification is required. This record grants no approval.",
   "blocking": "Available fixes, incomplete or failed scans, unknown patch coverage, unsupported suites and reviewed migrations remain blocking. No severity waiver or CVE suppression list.",
+  "component_policy_rollout": "Portable component entry points verify the policy manifest and source at the reviewed qualified controller commit. Old qualified controllers retain strict scanning until the new platform release is selected.",
   "date": "2026-12-11",
   "existing_module_pin_expansion": "Add go-jose/v4, x/net and three Collector dependency pins. Optional modules are applied only to graphs that already require them. This reviewed expansion allows subsequent compatible fixes to be proposed automatically.",
   "kind": "manual-security-remediation",
   "nonblocking": "Only complete authoritative package-specific evidence of no published patch. Retain raw findings, installed subject, upstream evidence and observation time.",
   "policy_reason": "User requested that vulnerabilities without a published fix must not block independent fixes.",
+  "qualified_component_update": {
+    "ecosystem": "Lanrith",
+    "evidence_sha256": "9ded551d1d3543242d122c79b1bbde3f97e524436cea00987039ba636ab31134",
+    "fixed": "v0.1.16",
+    "id": "Lanrith/discovery-bridge@v0.1.16",
+    "installed": "v0.1.15",
+    "package": "discovery-bridge",
+    "source": "https://github.com/Lanrith/discovery-bridge/releases/tag/v0.1.16",
+    "type": "qualified-component-update"
+  },
   "reason": "Apply published verified fixes while confirmed upstream-unfixed findings remain visible and nonblocking.",
   "reasons": [
     {
@@ -1424,15 +1435,16 @@
   "validation": {
     "clean_scheduled_canary": {
       "result": "passed",
-      "tests": 163
+      "tests": 170
     },
     "hosted_qualification": "Required on the pushed head; pending.",
     "npm_resolver": "Real offline resolver passed with the pinned Node 24.24.0/npm 11.21.3; unrelated lock metadata preserved and outage rejected.",
+    "portable_component_gate": "Seven regression tests exercise isolated policy imports, unfixed-to-fixed transitions, strict legacy compatibility, complete-scan requirements, missing source, digest substitution, redirect and identity rejection.",
     "published_alloy_fix_coverage": "All 11 normalized reachable findings in the released Alloy binary are covered by the selected source/toolchain versions, using fresh before/after applicability queries. Full rebuilt Alloy qualification remains required.",
     "python": {
       "result": "passed",
       "skipped": 50,
-      "tests": 1730
+      "tests": 1737
     },
     "real_go_scanner": "The HTTP fixture fails on Go 1.26.11 for GO-2026-7052 and passes on published Go 1.26.12 with the same scanner.",
     "released_alloy": "Replay of the digest-verified v0.1.52 Alloy binary finds actual available fixes. N/A parent attribution is bound to full advisory module identities and installed SBOM versions.",
