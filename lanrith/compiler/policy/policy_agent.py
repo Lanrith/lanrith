@@ -672,8 +672,10 @@ def render(value: dict, *, observer: dict | None = None, access_backend: str = '
         'TasksMax=64\nLimitNOFILE=4096\n'
     )
     mounts = []
-    for name in ('config', 'generation'):
-        unit = r'run-lanrith\x2dpolicy-' + name + '.mount'
+    # The helper and recovery process share generation/.lock. Bind only the
+    # immutable input there so both can open the same lock on the private tmpfs.
+    for name in ('config', 'generation/generation.json'):
+        unit = r'run-lanrith\x2dpolicy-' + name.replace('/', '-') + '.mount'
         device_units['usr/lib/systemd/system/' + unit] = (
             '[Unit]\nDescription=Expose signed policy ' + name + '\n'
             '[Mount]\nWhat=/etc/router-policy-agent/' + name + '\n'

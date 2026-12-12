@@ -3,6 +3,9 @@
 import uuid
 from pathlib import Path
 
+from lanrith.build.runtime_files import TRIAL_MODULES, install_modules
+from lanrith.contracts.release import image_contract
+
 LOADER_GUID = '4a67b082-0a4c-41cf-b6c7-440b29bb8c4f'
 
 
@@ -91,6 +94,9 @@ def _fallback(root: Path, units: Path, installed: dict) -> None:
         'StandardInput=null\n'
     )
     binding = installed.get('image_contract', {}).get('recovery')
+    if image_contract.local_recovery(installed.get('image_contract', {})):
+        _install_trial_verifier(root, units, installed)
+        return
     if not binding:
         (units / 'lanrith-trial-fallback.service').symlink_to('/dev/null')
         return
@@ -134,6 +140,29 @@ def _fallback(root: Path, units: Path, installed: dict) -> None:
         + 'ExecStart=/usr/bin/sha256sum --check --status '
         '/usr/share/lanrith/loader/predecessor.sha256\n'
     )
+    _reboot_on_success(units, verify)
+
+
+def _install_trial_verifier(root: Path, units: Path, installed: dict) -> None:
+    install_modules(root / 'usr/lib/lanrith/lanrith', TRIAL_MODULES)
+    entry = root / 'usr/bin/lanrith-verify-default'
+    entry.parent.mkdir(parents=True, exist_ok=True)
+    entry.write_text(
+        '#!/usr/bin/python3 -I\nimport sys\nsys.path.insert(0, "/usr/lib/lanrith")\n'
+        'from lanrith.runtime.boot.trial import main\nsys.exit(main())\n'
+    )
+    entry.chmod(0o755)
+    verify = 'lanrith-bound-predecessor.service'
+    (units / verify).write_text(
+        '[Unit]\nDefaultDependencies=no\nIgnoreOnIsolate=yes\nAssertSecurity=uefi-secureboot\n'
+        '[Service]\nType=oneshot\nUMask=0077\nPrivateMounts=yes\nEnvironment=TMPDIR=/run\n'
+        f'TimeoutStartSec={installed["boot"].get("fallback_timeout_seconds", 900)}s\n'
+        'ExecStart=/usr/bin/lanrith-verify-default\n'
+    )
+    _reboot_on_success(units, verify)
+
+
+def _reboot_on_success(units: Path, verify: str) -> None:
     (units / 'lanrith-trial-fallback.service').write_text(
         '[Unit]\nDefaultDependencies=no\nIgnoreOnIsolate=yes\n'
         f'Requires={verify}\nAfter={verify}\n'

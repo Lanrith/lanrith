@@ -66,7 +66,13 @@ export the local data you need before changing firmware.
 
 ## An update with a usable fallback
 
-Build each update against the accepted prior release:
+Build one signed update per deployment. A router running deployment 7 or 9
+can take the same deployment 10 archive if both the installed updater and
+the candidate support `local-v1` and the two slots can read each other's
+retained state. The base version can stay the same. The sequence must increase.
+Use the same owner signing and PCR authorities, image ID and machine ID.
+
+The following example uses synthetic paths.
 
 ```sh
 lanrith build owner.yaml \
@@ -78,31 +84,43 @@ lanrith build owner.yaml \
   --version 0.1.0 --sequence 12 \
   --certificate /private/owner.crt --key /private/owner.key \
   --pcr-certificate /private/pcr.crt --pcr-key /private/pcr.key \
-  --recovery-passphrase-hash /private/recovery.hash \
-  --fallback-release /private/verified-update-11 \
-  --fallback-disk-by-id /dev/disk/by-id/EXAMPLE-router-disk \
-  --fallback-esp-uuid 11111111-2222-3333-4444-555555555555
+  --recovery-passphrase-hash /private/recovery.hash
 ```
 
-All paths and identifiers above are synthetic. The fallback inputs bind the
-prior signed UKI and partition bytes, physical disk identity and EFI partition
-UUID into the candidate. Staging checks those bytes against the accepted
-running slot before modifying the inactive slot.
+The hosted build needs no previous release download, disk serial or ESP UUID.
+Keep the PCR certificate in the owner's public trust inputs. Preserve all
+signing authorities across runs. The manual `--fallback-release`,
+`--fallback-disk-by-id` and `--fallback-esp-uuid` options still select the
+legacy binding together. They are unnecessary for normal builds.
 
-The local preflight/signing workflow accepts `--boot-inputs /private/boot-inputs.json`
-on both `scripts/build/build_local.py preflight` and `assemble`. This file contains
-canonical paths named `pcr_key`, `pcr_certificate`, `recovery_hash` and
-`fallback_release`, plus `fallback_disk_by_id` and `fallback_esp_uuid`. Optional
-inputs can be omitted; each key/certificate or fallback group must be complete.
-Preflight records the public authority, credential and signed fallback digests.
-Signing rechecks them, copies keys into private tmpfs, and passes the admitted
-inputs to the network-disabled builder.
+```mermaid
+flowchart TD
+    Build[Sign deployment 10 once] --> A[Accepted deployment 7]
+    Build --> B[Accepted deployment 9]
+    A --> Check[Check both signatures, target, state and storage]
+    B --> Check
+    Check -->|Valid| Stage[Record fallback and write inactive slot]
+    Check -->|Rejected| Hold[Keep accepted default]
+    Stage --> Trial[Boot candidate once]
+    Trial -->|Health passes| Commit[Commit deployment 10]
+    Trial -->|Failure| Verify[Verify local default and prior slot]
+    Verify -->|Valid| Hold
+    Verify -->|Missing or corrupt| Recovery[Stop in recovery]
+```
 
-The hosted factory workflow accepts protected secrets `LANRITH_PCR_KEY`,
-`LANRITH_PCR_CERTIFICATE` and `LANRITH_RECOVERY_PASSPHRASE_HASH`. Pin the public
-PCR certificate as `trust/pcr.crt` in the owner repository. Use the local
-workflow or direct build command for updates that require a bound prior-release
-directory; the hosted workflow does not fetch that directory automatically.
+The installer carries the signed update manifest and signature on the EFI
+system partition. The root partition number selects two short names under
+`EFI/`, for example `lr002.jsn` and `lr002.sig`. Treat these files as
+untrusted. The signed boot image supplies the owner certificate. Never copy
+a signing key or the decrypted update archive to the ESP.
+
+Under the update lock, the router refreshes health and checks that the
+running accepted slot is still the persistent default. It authenticates its
+manifest, hashes its UKI and three partition payloads, and checks the GPT,
+ESP and encrypted state identities. It records both manifest digests and the
+local disk identities in `/var/lib/lanrith/slot-fallback.json`. Only the
+inactive slot's proof is replaced. Partition and UKI readback and signature
+verification must succeed before setting the one-shot selector.
 
 Both images must have compatible state formats and unchanged trust authorities.
 New platform builds carry reviewed reader/writer declarations from
@@ -121,13 +139,33 @@ For a deliberate manual rollback, systemd-boot's `d` key sets the selected entry
 as the persistent default. An automatic fallback preserves the existing accepted
 default and needs no manual change.
 
-On a candidate failure the initrd checks the loader’s counted entry, selected
-UKI, persistent default and ESP partition UUID. It mounts the bound ESP
-read-only and checks the predecessor UKI against its signed SHA-256 digest.
-A valid result permits a reboot to the existing default. A missing predecessor,
-an outstanding one-shot or a failed accepted slot leaves the router in recovery.
+Before state unlock the signed initrd checks Secure Boot, the counted trial,
+the selected entry, the persistent default and the boot ESP. It verifies the
+two owner signatures and the prior UKI and partition bytes. It can reboot
+only to the earlier persistent default on this disk. Missing evidence, an
+outstanding one-shot or an unrelated selector stops automatic recovery.
+After unlock the operator transaction also checks its private receipt, the
+retained state and the durable promotion record. An interrupted promotion
+can restore the recorded prior default after those checks succeed.
 The default timeout for the predecessor checks is 900 seconds. Set
 `hardware.boot.fallback_timeout_seconds` for the target storage.
+
+## Existing installations
+
+An unchanged 0.1.55 updater requires a bound predecessor. A download cannot
+replace the updater that decides whether to accept it. Keep an unaccepted
+installation available for diagnosis. Start a fresh lab on separate media
+when testing this change. Never edit acceptance records or force a selector
+to bypass a failed health check.
+
+A state-preserving transition for healthy legacy installations still needs
+qualification. The maintenance image must boot under the enrolled authority,
+verify the original signed update against the accepted UKI, GPT and verity
+payloads, and confirm the retained encrypted volume and its recovery key.
+It must install a verified reader on the inactive slot, preserve the existing
+default, and prove TPM unlock and recovery on a copy before committing.
+The ordinary factory installer erases its selected disk. It cannot perform
+this transition.
 
 ## Serial recovery
 
@@ -136,7 +174,7 @@ its recovery passphrase. Three incorrect attempts close the session. After
 authentication, the menu shows the commands available for the current boot.
 
 - `status` shows fallback eligibility or the one-shot selected this session.
-- `fallback` verifies the bound previous slot while it is still the persistent
+- `fallback` verifies the prior slot while it is still the persistent
   default. Enter its exact deployment number to confirm a return to that default.
 - `reboot` boots the fallback confirmed in this session.
 - `exit` closes the session.

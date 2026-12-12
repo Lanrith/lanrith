@@ -154,8 +154,9 @@ def render(value: dict) -> dict:
             {'library': '/usr/lib/x86_64-linux-gnu/kea/hooks/libdhcp_lease_cmds.so'}
         ]
         dhcp['control-socket'] = {'socket-type': 'unix', 'socket-name': '/run/kea/kea4-ctrl-socket'}
+        # Debian Kea checks the exact parent mode at startup. Keep the socket private.
         files[unit + '60-lanrith-control.conf'] = (
-            '[Service]\nRuntimeDirectory=kea\nRuntimeDirectoryMode=0700\nUMask=0077\n'
+            '[Service]\nRuntimeDirectory=kea\nRuntimeDirectoryMode=0750\nUMask=0077\n'
         )
     if directory:
         admission = value['networks'][value['identity']['radius']['admission']['network']]

@@ -37,6 +37,8 @@ CHECKS = {
     'tpm2-ab': {
         'factory-install-readback',
         'native-seed-refresh-and-private-write-window',
+        'shared-update-from-two-baselines',
+        'accepted-boot-readiness',
         'secure-boot',
         'dm-verity',
         'tpm2-state-encryption',
@@ -60,6 +62,7 @@ CHECKS = {
     'tpm2-provisioning-failure': {'initrd-provisioning-failure-boundary'},
     'manual-encryption': {
         'protected-installer-unlock',
+        'accepted-boot-readiness',
         'secure-boot',
         'dm-verity',
         'manual-state-encryption',
@@ -318,6 +321,7 @@ def combine_vm_profiles(directory: Path, project: Path) -> None:
         'filesystem_sha256': file_record(directory / 'lanrith-base.tar.gz')['sha256'],
         'initrd_sha256': file_record(directory / 'lanrith-initrd-base.tar.gz')['sha256'],
         'source_sha256': file_record(project / 'tests/vm/platform/vm.py')['sha256'],
+        'readiness_sha256': file_record(project / 'tests/vm/platform/readiness.py')['sha256'],
     }
     profiles = []
     combined = dict(expected)
@@ -370,7 +374,9 @@ def _check_native(directory: Path, project: Path, now: dt.datetime) -> None:
             'Native qualification describes a different filesystem.',
         )
     require(
-        native.get('source_sha256') == file_record(project / 'tests/vm/platform/vm.py')['sha256'],
+        native.get('source_sha256') == file_record(project / 'tests/vm/platform/vm.py')['sha256']
+        and native.get('readiness_sha256')
+        == file_record(project / 'tests/vm/platform/readiness.py')['sha256'],
         'Native qualification used a different test implementation.',
     )
     consoles = native.get('factory_consoles')
@@ -410,6 +416,10 @@ def _check_native(directory: Path, project: Path, now: dt.datetime) -> None:
             item.get('result') == 'pass'
             and isinstance(item.get('checks'), list)
             and set(item['checks']) == CHECKS[item['profile']]
+            and (
+                item['profile'] != 'tpm2-ab'
+                or re.fullmatch(r'[a-f0-9]{64}', item.get('shared_update_sha256', ''))
+            )
             for item in profiles
         ),
         'Native qualification has incomplete profile or failure-path coverage.',

@@ -325,7 +325,7 @@ class RadiusContractTests(unittest.TestCase):
             [{'library': '/usr/lib/x86_64-linux-gnu/kea/hooks/libdhcp_lease_cmds.so'}],
         )
         self.assertIn(
-            'RuntimeDirectoryMode=0700\n',
+            'RuntimeDirectoryMode=0750\n',
             files['etc/systemd/system/kea-dhcp4-server.service.d/60-lanrith-control.conf'],
         )
 

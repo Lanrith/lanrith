@@ -1,6 +1,6 @@
 # Reducing the remaining router Python
 
-**The default first installation ships nine runtime implementations, down from ten.** They total 130,292 bytes of source. A build with a per-device SSH key ships eight and 113,877 bytes. The source tree contains 63 implementations. [Profile and directory counts](runtime-python.md) · [Current recommendations and trial evidence](runtime-file-review.md)
+The measurements in this review predate [local fallback](runtime-python.md#what-ships). The default first installation at the time shipped nine runtime implementations, down from ten. They total 130,292 bytes of source. A build with a per-device SSH key ships eight and 113,877 bytes. The source tree contains 63 implementations. [Profile and directory counts](runtime-python.md) · [Current recommendations and trial evidence](runtime-file-review.md)
 
 Six of the nine files belong to the updater. They total 98,715 bytes and now include the boot observation previously shipped as a separate module.
 
@@ -32,7 +32,7 @@ On a disposable GPT image, Debian systemd-sysupdate 257.13 wrote the three succe
 | File | Image selection |
 | --- | --- |
 | `build/runtime_files.py`, `build/assembly.py` | An image with a signed predecessor installs the rollback implementation and a launcher that selects it. An unbound image launches the update command directly. The installed-router package check still checks all selected imports. |
-| `runtime/update/image_operation.py`, `runtime/update/steady_recovery.py` | The first image can stage a successor. A request to roll back from an unbound image fails before changing its receipt or selector. The bound entry supplies the handler that authenticates the predecessor and surviving state. |
+| `runtime/update/image_operation.py`, `runtime/update/steady_recovery.py` | Signed installations authenticate the previous slot from local evidence and check its compatibility with retained state. Explicit legacy bindings remain supported. |
 | `build/recovery/recovery_build.py`, `runtime/recovery/recovery_console.py` | Basic recovery installs slot inspection. A state UUID adds the encrypted-state reader. A separate release source adds the removable-input reader. Repair, backup and firmware profiles select their transitive dependencies. The basic console drops from seven implementations to five. |
 | `host_access/ensure_ssh_host_key.py` | An image-supplied Ed25519 key already removes this helper. The default key policy still supports a device-generated identity and an unfinished rotation across slot changes. |
 
@@ -85,7 +85,7 @@ This section records the proposals at the end of the updater reduction. The subs
 
 | Files | Responsibility and decision |
 | --- | --- |
-| `update/steady_recovery.py` | Packaged only with a signed predecessor. Rechecks the actual predecessor and surviving state on a failed candidate. |
+| `update/steady_recovery.py` | Checks the accepted slot's signed evidence, operation receipt and surviving state on a failed candidate. |
 | `hardware/hardware.py`, `hardware/hardware_diagnostics.py` | The compiler supplies the verified ownership manifest. Keep binding against the actual device. Diagnostics also enumerate live holders and IOMMU peers. Offer those through a diagnostic profile if the operator command may be withdrawn from standard VPP images. The diagnostics module accounts for 10,501 bytes in that profile. |
 | `network/service_namespace.py` | The explicit acceleration topology configures a second veth pair for VPP. Retire its 20,118-byte controller once that topology is represented by the current namespace implementation and both VPP attachments, discovery and teardown pass. The measured VPP **ownership** fixture already omits this file. |
 | `translation/translation_runtime.py` | Image finalization checks the selected files. Trial a networkd TUN with the declared user and generated addresses/routes. Keep the selective connection cleanup until native teardown demonstrates the same behavior on restart and rollback. |
