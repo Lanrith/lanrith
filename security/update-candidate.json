@@ -1,87 +1,137 @@
 {
-  "base_sha": "bc41a8266e214009346fab7d6dbb45bd7a8de398",
-  "candidate_id": "dcf39f2767ede584cafb50a71cbadd4530bebd508daddd062ff5c32591acda68",
+  "base_sha": "8117bd90455c25945ee3fb0ea0e32f1475ca3613",
+  "candidate_id": "89df28c97ccf516dcf77e07f6e5f02d5a7a5b91275849418b0ad7bd20e19c588",
   "changes": {
-    ".go-version": {
-      "after_sha256": "eb1d369c6cecb6ae3217b13669346d9dd0d76293741e613bd6cac689733fe4c0",
-      "before_sha256": "8aaa0ceebbb8c07a5ee02836f7c2a290165924c9ada2b5c7b9b92f361a28a553"
-    },
     "build-inputs.json": {
-      "after_sha256": "e7b73c2a018f956f5d6a064e230548446bcda4f8b35694dcd0b2530e36cf238c",
-      "before_sha256": "4a0d18089bd2f9d2bcade972503f5f5562b2e8349e88d058c64589a8d5e71d44"
+      "after_sha256": "2c23deaf95a31486dc52e3f61344fb6cadfe0403c0cabcb7aedd0618059a7fa0",
+      "before_sha256": "e7b73c2a018f956f5d6a064e230548446bcda4f8b35694dcd0b2530e36cf238c"
     },
-    "builders/mkosi/go-toolchain.json": {
-      "after_sha256": "1dd4794e8834b222ccca625463e2874aa7eff4d505e93e286839e6e7a4cb5b9b",
-      "before_sha256": "b3caf70178c6b409910c10f219d31e8552dea5aeae621f10a5e7189c7cbc0a0d"
+    "builders/build-inputs.lock": {
+      "after_sha256": "e3e0d74d0928600b74b93f8434b678234035b729a08bc58df629f932c31c367d",
+      "before_sha256": "1343a2321c9d22eda84d67448c36efbe5e24185bb13dfad17f12fe783c63c023"
+    },
+    "security/policy.json": {
+      "after_sha256": "fcff3ea31dc8be9e436951465b4fcbe0ecf3f4207bd7d3da66bc647ec47245ca",
+      "before_sha256": "688b92b757c8294070e2aea3e0e5a9e4b914e6db607a8504da47a5525e5dfa6c"
     }
   },
-  "created_at": "2026-12-11T21:11:33.888017+00:00",
+  "created_at": "2026-12-12T11:51:40.431050+00:00",
   "kind": "security-update-candidate",
   "policy_sha256": "f5004eb2aeec6de5878de328b99307c1f04444290cfbee9a29edab95cd75ea13",
-  "producer_sha": "bc41a8266e214009346fab7d6dbb45bd7a8de398",
+  "producer_sha": "8117bd90455c25945ee3fb0ea0e32f1475ca3613",
   "reasons": [
     {
-      "ecosystem": "Go",
-      "evidence_sha256": "6fee09a2fe910ba0d8ecaa588b37f1f15b8f42c9ee034b9e84f42c4d1d6c6c52",
-      "fixed": "1.27.5",
-      "id": "GO-2026-7037",
-      "installed": "1.27.4",
-      "package": "stdlib",
-      "source": "https://api.osv.dev/v1/vulns/GO-2026-7037",
-      "type": "security-fix"
+      "ecosystem": "Debian",
+      "evidence_sha256": "dc2477efc0b8c6601a6c6fe53292ad4f1bb6adb32840263f4937b37c5dd009c6",
+      "fixed": "1.26.3-0+deb13u1",
+      "id": "CVE-2026-129515",
+      "installed": "1.26.2-0+deb13u1",
+      "package": "unbound",
+      "source": "https://security-tracker.debian.org/tracker/data/json",
+      "type": "debian-security-fix"
     },
     {
-      "ecosystem": "Go",
-      "evidence_sha256": "48d9f17a9b96b08a816f5f69cd168e452134a8e2fb08f343e025dec28b97fb5b",
-      "fixed": "1.27.5",
-      "id": "GO-2026-7038",
-      "installed": "1.27.4",
-      "package": "stdlib",
-      "source": "https://api.osv.dev/v1/vulns/GO-2026-7038",
-      "type": "security-fix"
+      "ecosystem": "Debian",
+      "evidence_sha256": "812e06ac08927411c6c3373785ea70084d8b09aef9200da84036a6d27b3040bb",
+      "fixed": "1.26.3-0+deb13u1",
+      "id": "CVE-2026-129554",
+      "installed": "1.26.2-0+deb13u1",
+      "package": "unbound",
+      "source": "https://security-tracker.debian.org/tracker/data/json",
+      "type": "debian-security-fix"
     },
     {
-      "ecosystem": "Go",
-      "evidence_sha256": "53e70101b5b53cd31dabc2906f16abe4305e4291123f96891c50ab6d70598d8e",
-      "fixed": "1.27.5",
-      "id": "GO-2026-7039",
-      "installed": "1.27.4",
-      "package": "stdlib",
-      "source": "https://api.osv.dev/v1/vulns/GO-2026-7039",
-      "type": "security-fix"
+      "ecosystem": "Debian",
+      "evidence_sha256": "7f75a24b9eaa220b18c74d1b3edf30bdf86762ca9cf3a698e2c3fe0c06928700",
+      "fixed": "1.26.3-0+deb13u1",
+      "id": "CVE-2026-131913",
+      "installed": "1.26.2-0+deb13u1",
+      "package": "unbound",
+      "source": "https://security-tracker.debian.org/tracker/data/json",
+      "type": "debian-security-fix"
     },
     {
-      "ecosystem": "Go",
-      "evidence_sha256": "e96e7146f9a52fe46d7788dc537281d35d0d7dad94dd0aba5f4cd8c6e69a9cdd",
-      "fixed": "1.27.5",
-      "id": "GO-2026-7049",
-      "installed": "1.27.4",
-      "package": "stdlib",
-      "source": "https://api.osv.dev/v1/vulns/GO-2026-7049",
-      "type": "security-fix"
+      "ecosystem": "Debian",
+      "evidence_sha256": "8b243b487dca51eba81dfdba11e35b802ad78fef6e2562e7d258ffe02f12e850",
+      "fixed": "1.26.3-0+deb13u1",
+      "id": "CVE-2026-133557",
+      "installed": "1.26.2-0+deb13u1",
+      "package": "unbound",
+      "source": "https://security-tracker.debian.org/tracker/data/json",
+      "type": "debian-security-fix"
     },
     {
-      "ecosystem": "Go",
-      "evidence_sha256": "770866cf5b89addcd8f11259fe3c51b474c1be21bf6e3e28087c776ccaf5637b",
-      "fixed": "1.27.5",
-      "id": "GO-2026-7051",
-      "installed": "1.27.4",
-      "package": "stdlib",
-      "source": "https://api.osv.dev/v1/vulns/GO-2026-7051",
-      "type": "security-fix"
+      "ecosystem": "Debian",
+      "evidence_sha256": "88cb2eb8ea0acc87143df3e662b490f66385c0f9064bece4c207bab4ea525472",
+      "fixed": "1.26.3-0+deb13u1",
+      "id": "CVE-2026-133569",
+      "installed": "1.26.2-0+deb13u1",
+      "package": "unbound",
+      "source": "https://security-tracker.debian.org/tracker/data/json",
+      "type": "debian-security-fix"
     },
     {
-      "ecosystem": "Go",
-      "evidence_sha256": "fbdc01782bdcfa8ef85330e8713cfd4b0cf3a7a33d9c82b15f151790b65fcd46",
-      "fixed": "1.27.5",
-      "id": "GO-2026-7052",
-      "installed": "1.27.4",
-      "package": "stdlib",
-      "source": "https://api.osv.dev/v1/vulns/GO-2026-7052",
-      "type": "security-fix"
+      "ecosystem": "Debian",
+      "evidence_sha256": "579df242f123b45c02d71e3146e9aeb71eda5db6b3ad9b37245a2530a51101ca",
+      "fixed": "1.26.3-0+deb13u1",
+      "id": "CVE-2026-133572",
+      "installed": "1.26.2-0+deb13u1",
+      "package": "unbound",
+      "source": "https://security-tracker.debian.org/tracker/data/json",
+      "type": "debian-security-fix"
+    },
+    {
+      "ecosystem": "Debian",
+      "evidence_sha256": "13751718bf6295515a8f731f2982292ac98c11057762c9eb5bc9f4ce4c787acb",
+      "fixed": "1.26.3-0+deb13u1",
+      "id": "CVE-2026-134904",
+      "installed": "1.26.2-0+deb13u1",
+      "package": "unbound",
+      "source": "https://security-tracker.debian.org/tracker/data/json",
+      "type": "debian-security-fix"
+    },
+    {
+      "ecosystem": "Debian",
+      "evidence_sha256": "39647e6d127362f2e79ff590753e3df33505c86b3fc169618bea6f2c0f5412d8",
+      "fixed": "1.26.3-0+deb13u1",
+      "id": "CVE-2026-134909",
+      "installed": "1.26.2-0+deb13u1",
+      "package": "unbound",
+      "source": "https://security-tracker.debian.org/tracker/data/json",
+      "type": "debian-security-fix"
+    },
+    {
+      "ecosystem": "Debian",
+      "evidence_sha256": "4591c658bf6e2299561304380f2d0cd6757814d0b256b28922dea759b1409469",
+      "fixed": "1.26.3-0+deb13u1",
+      "id": "CVE-2026-134912",
+      "installed": "1.26.2-0+deb13u1",
+      "package": "unbound",
+      "source": "https://security-tracker.debian.org/tracker/data/json",
+      "type": "debian-security-fix"
+    },
+    {
+      "ecosystem": "Debian",
+      "evidence_sha256": "732800e51d75ecca59652b99cf7e8d4b8303244c31ef0f6d388fd30844b2b1a3",
+      "fixed": "1.26.3-0+deb13u1",
+      "id": "CVE-2026-134918",
+      "installed": "1.26.2-0+deb13u1",
+      "package": "unbound",
+      "source": "https://security-tracker.debian.org/tracker/data/json",
+      "type": "debian-security-fix"
+    },
+    {
+      "ecosystem": "Debian",
+      "evidence_sha256": "a508c7110c4e189cf49bf238e0e6ba540765cce0985bff482515b92d4b8db3be",
+      "fixed": "1.26.3-0+deb13u1",
+      "id": "CVE-2026-137154",
+      "installed": "1.26.2-0+deb13u1",
+      "package": "unbound",
+      "source": "https://security-tracker.debian.org/tracker/data/json",
+      "type": "debian-security-fix"
     }
   ],
-  "remediation_id": "security-c0ef2f5cae20f6ff0fcf",
+  "remediation_id": "security-141a3ae7dc3a3d783343",
   "repository": "Lanrith/lanrith",
   "requires_human": false,
   "schema": 1
