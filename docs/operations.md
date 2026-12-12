@@ -6,6 +6,12 @@ repository, recreating a workflow or rebuilding with different configuration.
 A rollback is a new deployment of reviewed inputs with a higher sequence; the
 accepted boot entry remains a fallback until the candidate is accepted.
 
+The installed boot menu shows the owner image ID and deployment tag first.
+For example, `edge-router deployment-10 (Lanrith 0.1.0)` and
+`edge-router deployment-9 (Lanrith 0.1.0)` identify two builds of the same
+platform. In `os-release`, `IMAGE_VERSION` holds the deployment sequence and
+`VERSION_ID` holds the platform version.
+
 Each device also needs a permanent `hardware.machine_id`, generated once in its
 private configuration. Preserve the installed ID when migrating an existing
 router. The signed root and initrd use the same ID, and repartitioning uses it
