@@ -4,6 +4,8 @@ import json
 import shutil
 from pathlib import Path
 
+from lanrith.contracts.release import image_contract
+
 PACKAGE = Path(__file__).resolve().parents[1]
 
 BASE_COMMAND_MODULES: tuple[str, ...] = ()
@@ -50,10 +52,22 @@ STEADY_MODULES = (
     'runtime/translation/translation_runtime.py',
     'runtime/update/image_operation.py',
     'runtime/update/operations.py',
+    'runtime/update/slot_evidence.py',
     'runtime/update/slot_state.py',
     'runtime/update/staging.py',
     'runtime/update/state_contract.py',
     'runtime/update/steady_recovery.py',
+    'runtime/update/update.py',
+)
+
+TRIAL_MODULES = (
+    'contracts/release/release.py',
+    'contracts/release/fallback.py',
+    'contracts/release/partitions.py',
+    'contracts/release/image_contract.py',
+    'runtime/boot/device.py',
+    'runtime/boot/trial.py',
+    'runtime/update/slot_evidence.py',
     'runtime/update/update.py',
 )
 
@@ -232,7 +246,10 @@ def steady_modules(root: Path) -> tuple[str, ...]:
         for name in modules
     }
     installed = root / 'usr/share/lanrith/installed.json'
-    if not installed.is_file() or 'recovery_state' not in json.loads(installed.read_bytes()):
+    policy = json.loads(installed.read_bytes()) if installed.is_file() else {}
+    if 'recovery_state' not in policy and not image_contract.local_recovery(
+        policy.get('image_contract', {})
+    ):
         optional.add('runtime/update/steady_recovery.py')
 
     hardware = root / 'usr/share/lanrith/hardware.json'

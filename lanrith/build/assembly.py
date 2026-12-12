@@ -488,7 +488,7 @@ class _Workspace:
                     'binding': self.fallback_binding,
                 }
                 if self.fallback_binding
-                else None
+                else {'mode': 'local-v1'}
             )
 
         if self.pcr_public_key is not None:
@@ -788,6 +788,11 @@ class _Workspace:
             failure_identity['fallback_binding'] = self.fallback_binding
             failure_identity['steady_state'] = installed['recovery_state']
 
+        if image_contract.local_recovery(installed.get('image_contract', {})):
+            failure_identity['image_contract'] = installed['image_contract']
+            failure_identity['state_partuuid'] = installed['state_partuuid']
+            failure_identity['configuration_sha256'] = installed['configuration_sha256']
+
         if 'fallback_timeout_seconds' in boot:
             failure_identity['fallback_timeout_seconds'] = boot['fallback_timeout_seconds']
         failure_path.write_bytes(release.canonical(failure_identity))
@@ -967,7 +972,10 @@ def _install_runtime_commands(overlay: Path, value: dict) -> None:
         _write_runtime_command(library / 'logs-runtime', 'logs.logs_runtime', isolated=False)
 
     installed = json.loads((overlay / 'usr/share/lanrith/installed.json').read_bytes())
-    image_command = 'steady_recovery' if 'recovery_state' in installed else 'image_operation'
+    recovery = 'recovery_state' in installed or image_contract.local_recovery(
+        installed.get('image_contract', {})
+    )
+    image_command = 'steady_recovery' if recovery else 'image_operation'
     _write_runtime_command(bin_dir / 'lanrith-image', 'update.' + image_command, isolated=True)
 
 
@@ -1394,13 +1402,8 @@ def run(destination: Path) -> None:
     normalize_factory_entry(destination)
 
 
-def normalize_factory_entry(destination: Path) -> None:
-    """Use the same stable UKI identity on factory media and installed updates."""
-    installed = json.loads(
-        (destination / 'mkosi.extra/usr/share/lanrith/installed.json').read_text()
-    )
-    output = destination / 'output'
-    disk = output / f'{installed["image_id"]}_{installed["deployment_sequence"]}.raw'
+def _factory_esp(disk: Path) -> tuple[str, list]:
+    """Locate the one EFI partition in a staged raw image."""
     table = json.loads(
         subprocess.run(
             [build_tool('sfdisk'), '--json', str(disk)],
@@ -1420,6 +1423,63 @@ def normalize_factory_entry(destination: Path) -> None:
     ]
     require(len(parts) == 1, 'Factory image must have exactly one EFI partition.')
     image = str(disk) + '@@' + str(parts[0]['start'] * FACTORY_SECTOR_BYTES)
+    return image, table['partitions']
+
+
+def install_slot_evidence(destination: Path, disk: Path, update: Path, manifest: dict) -> None:
+    """Include the signed update receipt in the disk before sealing the factory payload."""
+    certificate = destination / 'mkosi.extra/usr/share/lanrith/owner.crt'
+    installed = json.loads((certificate.parent / 'installed.json').read_bytes())
+    authenticated = release.authenticated_manifest(
+        release.read(update / 'release.json', release.MAX_MANIFEST_BYTES),
+        release.read(update / 'release.json.sig', release.MAX_SIGNATURE_BYTES),
+        certificate,
+        policy=release.ReleasePolicy(
+            purpose='update',
+            image_id=installed['image_id'],
+            expected_configuration=installed['configuration_sha256'],
+            expected_version=installed['platform_version'],
+        ),
+    )
+    require(
+        authenticated == manifest
+        and authenticated['deployment_sequence'] == installed['deployment_sequence']
+        and authenticated['image_contract'] == installed['image_contract'],
+        'Factory update manifest changed.',
+    )
+    image, partitions = _factory_esp(disk)
+    expected = fallback.slot_identity(manifest)['partitions']['root']
+    roots = [
+        row
+        for row in partitions
+        if row['type'].lower() == GUIDS['root']
+        and row['uuid'].lower() == expected['uuid']
+        and row.get('name') == expected['label']
+    ]
+    require(len(roots) == 1, 'Factory root slot is ambiguous.')
+    number = roots[0]['node'].removeprefix(str(disk))
+    require(number.isdecimal(), 'Factory root partition number is invalid.')
+
+    with tempfile.TemporaryDirectory(dir=destination) as temporary:
+        for name, filename in fallback.slot_files(int(number)).items():
+            entry = '::/EFI/' + filename
+            copied = Path(temporary) / filename
+            distribution.command('mcopy', '-o', '-i', image, update / name, entry)
+            distribution.command('mcopy', '-i', image, entry, copied)
+            require(
+                copied.read_bytes() == (update / name).read_bytes(),
+                'Factory slot evidence differs.',
+            )
+
+
+def normalize_factory_entry(destination: Path) -> None:
+    """Use the same stable UKI identity on factory media and installed updates."""
+    installed = json.loads(
+        (destination / 'mkosi.extra/usr/share/lanrith/installed.json').read_text()
+    )
+    output = destination / 'output'
+    disk = output / f'{installed["image_id"]}_{installed["deployment_sequence"]}.raw'
+    image, _ = _factory_esp(disk)
     entries = subprocess.run(
         [build_tool('mdir'), '-b', '-i', image, '::/EFI/Linux/*.efi'],
         check=True,
@@ -1766,6 +1826,8 @@ def factory_payload(
     value = release.document(release.read(update / 'release.json', 65536))
     files = {item['role']: item['name'] for item in value['artifacts']}
     disk_name = f'{identity["image_id"]}_{identity["deployment_sequence"]}.raw'
+    if image_contract.local_recovery(value.get('image_contract', {})):
+        install_slot_evidence(destination, destination / 'output' / disk_name, update, value)
     installer_name = 'provisioning.raw'
     _provisioning_disk(destination, disk_name, output / installer_name, export.password)
     for role, name in files.items():

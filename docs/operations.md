@@ -17,7 +17,10 @@ matching partition as `var`.
 The v3 layout requires a fresh installation from the owner’s signed USB medium.
 Before erasing a v1 or v2 disk, export the service data you intend to keep and
 verify that you can read the export. Prepare new media when changing the image.
-Subsequent compatible v3 releases use the offline A/B updater.
+For a router and candidate that support [local fallback](recovery.md#an-update-with-a-usable-fallback),
+any higher compatible owner deployment can be staged directly. Check the
+[legacy installation limits](recovery.md#existing-installations) before
+trying this on an earlier updater.
 
 The USB installer enrolls direct SHA-256 PCRs 7 and 15, plus signed PCR 11 for
 the installed UKI’s `enter-initrd` phase. On installed boot, systemd-cryptsetup
@@ -55,9 +58,10 @@ automatic update and reboot timers are masked; the approved staging and
 deployment workflow owns those actions.
 
 The ESP is mounted `ro,nodev,nosuid,noexec` during ordinary operation. The
-authenticated staging helper opens a writable mount only while
-`systemd-sysupdate` copies the admitted boot entry; boot blessing does the same
-only while committing a successful counted boot. Each helper flushes the ESP
+authenticated staging helper opens a writable mount while
+`systemd-sysupdate` copies the admitted boot entry and the helper stores the
+inactive slot's signed manifest and signature. Boot blessing opens its own
+window when committing a successful counted boot. Each helper flushes the ESP
 and restores the read-only mount before reporting success. Update verification
 and EFI one-shot/default selection occur with the ESP read-only. A failure to
 restore it is a failed operation and a health fault. This protects against

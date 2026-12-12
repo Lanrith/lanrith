@@ -41,6 +41,12 @@ def predecessor() -> dict:
             Path('/usr/share/lanrith/initrd-failure.json'), 65536, private=False
         )
     )
+    if identity.get('image_contract', {}).get('recovery') == {'mode': 'local-v1'}:
+        return json.loads(
+            console_auth.protected_file(
+                Path('/run/lanrith-verified-default.json'), 4096, private=True
+            )
+        )
     return identity['fallback_binding']['release']
 
 

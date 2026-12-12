@@ -41,6 +41,11 @@ def installed_identity(value: dict) -> dict:
     return {key: value[key] for key in IMAGE_IDENTITY_FIELDS}
 
 
+def local_recovery(contract: dict) -> bool:
+    """Identify images which discover their verified fallback at staging time."""
+    return contract.get('recovery') == {'mode': 'local-v1'}
+
+
 def validate(value: dict) -> dict:
     """Check the image target, state consumers, authorities and optional fallback binding."""
     fields = {'schema', 'machine_id', 'state', 'trust'}
@@ -119,7 +124,7 @@ def validate(value: dict) -> dict:
     )
 
     recovery = value.get('recovery')
-    if recovery is not None:
+    if recovery is not None and not local_recovery(value):
         require(
             isinstance(recovery, dict)
             and set(recovery) == {'image_id', 'sequence', 'binding'}

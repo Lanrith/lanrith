@@ -66,7 +66,7 @@ class BootPolicyTests(unittest.TestCase):
 
             self.assertEqual(installed['tpm_policy']['direct_pcrs'], [7, 15])
             self.assertEqual(installed['tpm_policy']['signed_pcrs'], [11])
-            self.assertEqual(installed['image_contract']['recovery'], None)
+            self.assertEqual(installed['image_contract']['recovery'], {'mode': 'local-v1'})
             self.assertIn('SignExpectedPcr=yes\n', (output / 'mkosi.conf').read_text())
             self.assertIn(
                 'Bootloader=systemd-boot\nShimBootloader=none\n',
@@ -74,6 +74,9 @@ class BootPolicyTests(unittest.TestCase):
             )
 
             native = output / 'mkosi.images/initrd/mkosi.extra'
+            self.assertTrue((native / 'usr/bin/lanrith-verify-default').is_file())
+            self.assertTrue((native / 'usr/lib/lanrith/lanrith/runtime/boot/trial.py').is_file())
+            self.assertFalse((native / 'usr/share/lanrith/loader/predecessor.sha256').exists())
             self.assertIn('headless=yes', (native / 'etc/crypttab').read_text())
             close = (native / 'etc/systemd/system/lanrith-close-unlock.service').read_text()
             self.assertIn('AssertSecurity=measured-uki', close)

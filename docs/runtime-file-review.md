@@ -2,7 +2,7 @@
 
 ## Implementation after review
 
-The current tree contains **74 authored Python files**, down from 81. Five installed implementations and three empty package initializers were removed. The external installer gained one module for first-time policy enrollment. The default router still selects nine implementations and its installed initrd selects zero. [Current profile inventory](runtime-python.md)
+At the time of this review the tree contained **74 authored Python files**, down from 81. See the [current measurements](runtime-python.md#what-ships) for local fallback. Five installed implementations and three empty package initializers were removed. The external installer gained one module for first-time policy enrollment. The default router still selects nine implementations and its installed initrd selects zero. [Current profile inventory](runtime-python.md)
 
 | Area | What the image now uses |
 | --- | --- |
@@ -99,9 +99,11 @@ Shared file reader used by boot status and several observers. It opens a bounded
 
 ### [update/steady_recovery.py](../lanrith/runtime/update/steady_recovery.py)
 
-Only an image with a signed predecessor selects this handler. On a requested userspace fallback, it checks the predecessor against the surviving state, verifies the actual EFI image and inactive partitions, restores the accepted selector when required and requests a reboot.
+On a failed operator update, the recovery handler verifies the local slot's signed manifest, actual EFI image and partition bytes, retained state and the staging receipt. A separate path handles legacy images with an embedded predecessor.
 
-**Keep with predecessor-bound images.** The first installation already omits it. Moving this path to the initrd would require the initrd to reconcile the same persistent promotion and state records after a failed candidate.
+### [update/slot_evidence.py](../lanrith/runtime/update/slot_evidence.py) and [boot/trial.py](../lanrith/runtime/boot/trial.py)
+
+The updater and signed initrd share the manifest and partition checks. Before state unlock the initrd can return only to the verified persistent default of a counted trial. Once state is available, the updater additionally binds fallback to the durable operation record.
 
 ### [translation/translation_runtime.py](../lanrith/runtime/translation/translation_runtime.py)
 

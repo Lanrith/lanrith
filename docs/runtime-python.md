@@ -1,10 +1,14 @@
 # Reduce the Python deployed on Lanrith routers
 
-The runtime tree contains **61 implementations and 15 package initializers** in 14 service directories plus the package root. The installed-router builder can select 33 implementations. External media and the optional console account for the other 28. The minimal first-install router uses nine. [File-by-file review](runtime-file-review.md) · [Replacement trials](runtime-trial-results.md) · [Image selection](../lanrith/build/runtime_files.py)
+The runtime tree contains **64 implementations and 15 package initializers**. The portable update path adds a shared slot verifier to the router and a failure handler to the installed initrd. [File-by-file review](runtime-file-review.md) · [Replacement trials](runtime-trial-results.md) · [Image selection](../lanrith/build/runtime_files.py)
 
 ## What ships
 
 Changing a configured service credential now means deploying a new private image. Its slot contains the final FRR, FreeRADIUS, BIND, directory reader, Alloy and SNMP inputs. The daemons can restart with the signed filesystem mounted read-only. User-supplied SSH host keys follow the same rule. Leases, dynamic DNS updates, generated device identities, SNMP engine history and update transactions have their own persistence rules.
+
+The signed minimal overlay with local fallback contains 11 runtime implementations (147,061 bytes). The installed initrd contains four (42,486 bytes). The initrd invokes the Python verifier only on a failure path. Both counts exclude package initializers and shared contracts.
+
+### Measurements before local fallback
 
 | Assembled environment | Runtime modules | Source bytes | Python entry points |
 | --- | ---: | ---: | ---: |
@@ -17,7 +21,7 @@ Changing a configured service credential now means deploying a new private image
 | Default installed initrd | 0 | 0 | 0 |
 | Default external USB provisioner | 9 | 103,374 | 1 |
 
-These counts come from freshly generated overlays. The minimal router still has nine implementations. Sharing the namespace controller across the two network topologies increased its total by 3,351 bytes. The VPP fixture drops one implementation and 7,150 bytes against the reviewed overlay. Selecting a per-device image-supplied SSH host key removes the retained-key helper. Selecting directory policy adds the offline policy-store writer to the USB provisioner.
+These earlier counts came from the generated overlays at the time of the review. Sharing the namespace controller across the two network topologies increased its total by 3,351 bytes. The VPP fixture drops one implementation and 7,150 bytes against the reviewed overlay. Selecting a per-device image-supplied SSH host key removes the retained-key helper. Selecting directory policy adds the offline policy-store writer to the USB provisioner.
 
 The byte column counts uncompressed implementation source in the assembled overlay. The minimal overlay also contains four shared release contracts, seven package initializers and four Python launchers, bringing its total to **24 authored Python files**. Entry points include shebang-based Python commands under `/usr/bin`, `/usr/lib/lanrith` and its package root. Package-provided Python and shell launchers are outside the table.
 
@@ -34,7 +38,7 @@ The VPP handoff runs for declared hardware. The installed initrd invokes package
 systemd programs for normal boot. Provisioning calls `lanrith-factory provision`
 on USB. [Image selection](../lanrith/build/runtime_files.py)
 
-## Where the 61 source files go
+## Original inventory of 61 implementations
 
 The columns give each implementation one primary home. Code shared by the router and a recovery medium appears in the router column. The final column includes the optional initrd console, external provisioning and independent recovery. [Router and provisioner](../lanrith/build/runtime_files.py) · [Recovery media](../lanrith/build/recovery/recovery_build.py)
 
@@ -109,13 +113,13 @@ The file-by-file review describes every runtime implementation, its image select
 | Files | Retained responsibility and packaging |
 | --- | --- |
 | `records.py` | Bounds reads from mutable state, including the current boot receipt. |
-| Installed initrd | Uses native verity, crypttab, mount, PCR extension and EFI predecessor checks. Optional authenticated serial failure access adds only its console and authentication modules. |
+| Installed initrd | Uses native verity, crypttab, mount and PCR extension. On a failed counted trial, `boot/trial.py` verifies the local default and both signed slot manifests before allowing reboot. Serial failure access uses the same checks. |
 | `factory/installer.py`, `wizard.py`, `payload.py`, `factory_console.py`, `deadline.py` | Only the external provisioner selects, confirms, copies and partitions a physical target. Newt handles private input on the selected console. The payload reader decrypts and decompresses each signed artifact. The deadline helper bounds operator input and communicates with PID 1. |
 | `boot/device.py`, `boot/measured_boot.py`, `recovery/recovery_key.py` | External environments identify the verified boot disk and validate the release and selected recovery keyslot before an authorized operation. |
 | `update/image_operation.py`, `operations.py`, `slot_state.py` | Authenticate selection, serialize changes, bless counted boots and reconcile interrupted promotion. The same atomic writer publishes private promotion records with mode 0600 and public boot receipts with mode 0644. Status reads PID 1’s latest readiness result. |
 | `update/update.py`, `staging.py` | Verify incoming bytes, select the actual inactive partitions and apply the signed sysupdate definitions on the installed router. |
 | `update/repair.py` | External recovery media use this module to inspect the selected disk and slot. The builder derives the signed predecessor identity in `build/release/fallback.py`. |
-| `update/state_contract.py`, `steady_recovery.py` | Check retained formats against a candidate and its signed predecessor before writes or rollback. |
+| `update/state_contract.py`, `steady_recovery.py` | Check retained formats against the candidate and the accepted local slot before writes or rollback. |
 | `recovery/console_auth.py`, `token_inspection.py` | Authenticate physical recovery sessions. TPM token inspection is selected only on media authorized for repair or firmware re-enrollment. |
 | `recovery/recovery_authority.py`, `firmware_recovery.py`, `recovery_console.py`, `recovery_failure_console.py` | Recovery media bind operations to an authenticated session and a signed purpose. Firmware-transition and failure-console media select their own capabilities. |
 | `recovery/recovery_inputs.py`, `recovery_state.py`, `recovery_slot.py` | Recovery media recheck removable-media identity, inspect encrypted state read-only and, on repair-enabled media, repair a bound slot. |
