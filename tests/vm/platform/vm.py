@@ -2655,11 +2655,11 @@ def _check_installed_network(
         '192.168.10.254',
         'fd42:1000:1000:10::fe',
     )
+    sys.stdout.write('Native VM: foreign routes and nexthops survived networkd restarts.\n')
+    sys.stdout.flush()
 
 
 def _populate_installed_state(guest: Guest) -> bytes:
-    sys.stdout.write('Native VM: foreign routes and nexthops survived networkd restarts.\n')
-    sys.stdout.flush()
     root(
         guest,
         """set -eu
@@ -2826,7 +2826,8 @@ def _check_interrupted_staging(disk: Path, guest: Guest, third_path: str, state:
     return fault
 
 
-def _check_candidate_fallback(guest: Guest, third_path: str, state: bytes) -> None:
+def check_candidate_fallback(guest: Guest, third_path: str, state: bytes) -> None:
+    """Boot the failed candidate and verify its accepted fallback before shutdown."""
     guest.ssh('rm -rf -- ' + shlex.quote(third_path))
     guest.ssh('sudo lanrith-runtime stage /var/lib/lanrith/update-inbox/11', timeout=900)
     guest.close()
@@ -2847,7 +2848,8 @@ def _check_candidate_fallback(guest: Guest, third_path: str, state: bytes) -> No
         'Failed candidate did not fall back to the accepted deployment.',
     )
     check_state(guest, state, 'Failed candidate fallback changed populated state.')
-    guest.close()
+    verify_accepted(guest, UPDATED_SEQUENCE)
+    guest.poweroff()
 
 
 def qualify(inputs: ImageBuild, *, manual: bool = False) -> dict:
@@ -2911,9 +2913,7 @@ def qualify(inputs: ImageBuild, *, manual: bool = False) -> dict:
         # after its authenticated inbox copy exists and inactive-slot writes begin.
         fault = _check_interrupted_staging(disk, guest, third_path, state)
         # Resume from the authenticated inbox with the original upload removed.
-        _check_candidate_fallback(guest, third_path, state)
-        verify_accepted(guest, UPDATED_SEQUENCE)
-        guest.poweroff()
+        check_candidate_fallback(guest, third_path, state)
         _check_skipped_upgrade(inputs, inputs.workspace / 'update-10', digest)
         return {
             'profile': 'tpm2-ab',
