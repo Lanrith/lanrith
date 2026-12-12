@@ -106,6 +106,23 @@ def component_witness(candidate: dict, published_inputs: dict, inventory: dict) 
     return {'kind': 'exact-qualified-components-in-released-inventory', 'components': witness}
 
 
+def source_files(repo: str, source: str, *, get: Callable) -> set[str]:
+    """Distinguish retired inputs from read failures using the complete published tree."""
+    listing = get(f'repos/{repo}/git/trees/{sha(source)}?recursive=1')
+    require(
+        isinstance(listing, dict)
+        and listing.get('truncated') is False
+        and isinstance(listing.get('tree'), list)
+        and listing['tree'],
+        'Published source tree is unavailable or incomplete.',
+    )
+    return {
+        entry['path']
+        for entry in listing['tree']
+        if entry['type'] == 'blob' and entry['mode'] in ('100644', '100755')
+    }
+
+
 def unchanged_witness(repo: str, source: str, candidate: dict, *, read: Callable) -> dict | None:
     """Close other old candidates only while every intended changed byte remains in source."""
     hashes = {name: digest(read(repo, name, source)) for name in candidate['changes']}

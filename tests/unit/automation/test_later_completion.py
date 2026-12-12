@@ -65,6 +65,28 @@ class LaterCompletionTests(unittest.TestCase):
                     changed['reasons'][0]['type'] = 'security-fix'
                 self.assertIsNone(completion.component_witness(changed, released, installed))
 
+    def test_only_a_complete_tree_can_prove_that_an_input_is_missing(self) -> None:
+        """Do not infer deletion from a partial response or from a failed file read."""
+        source = 'a' * 40
+        path = 'builders/alloy/source.json'
+        entry = {'path': path, 'type': 'blob', 'mode': '100644'}
+        listing = {'tree': [entry], 'truncated': True}
+        repo = 'Lanrith/lanrith'
+
+        with self.assertRaisesRegex(MaintenanceError, 'incomplete'):
+            completion.source_files(repo, source, get=lambda _: listing)
+
+        listing['truncated'] = False
+        files = completion.source_files(repo, source, get=lambda _: listing)
+        self.assertEqual(files, {path})
+
+        def unavailable(*_args: str) -> bytes:
+            message = 'Unavailable input'
+            raise MaintenanceError(message)
+
+        with self.assertRaisesRegex(MaintenanceError, 'Unavailable input'):
+            completion.unchanged_witness(repo, source, {'changes': {path: {}}}, read=unavailable)
+
     def test_unchanged_input_witness_does_not_accept_a_reverted_fix(self) -> None:
         """An ancestor merge alone cannot excuse changed or reverted input bytes."""
         candidate = {'changes': {'.go-version': {'after_sha256': digest(b'1.27.4\n')}}}
@@ -94,6 +116,33 @@ class LaterCompletionTests(unittest.TestCase):
 
 class ArchivedCompletionTests(PublicationCompletionTests):
     """Archive the full closure intent before the first issue mutation."""
+
+    def test_retired_input_leaves_only_its_own_issue_unproven(self) -> None:
+        """An older deleted input must not block independent publication evidence."""
+        older = ({'number': 157}, {'changes': {'builders/alloy/source.json': {}}})
+        tree = {
+            'truncated': False,
+            'tree': [{'path': 'build-inputs.json', 'type': 'blob', 'mode': '100644'}],
+        }
+        original = self.api
+        endpoint = (
+            'repos/Lanrith/lanrith/git/trees/' + self.verification['source_commit'] + '?recursive=1'
+        )
+
+        def query(path: str) -> dict:
+            return tree if path == endpoint else original(path)
+
+        with (
+            patch.object(self, 'api', side_effect=query),
+            patch.object(completion, 'carried_candidate', side_effect=[older, None]),
+            patch.object(releases, 'contents', side_effect=MaintenanceError('HTTP 404')) as read,
+        ):
+            plan = self.complete()
+
+        read.assert_not_called()
+        self.assertEqual(plan['carried_remediations'], [])
+        self.assertEqual([item['issue'] for item in plan['closures']], [10])
+        self.assertEqual(self.mutations, [])
 
     def test_plan_only_does_not_close_the_issue(self) -> None:
         """A prepared completion is evidence for review, not permission to mutate early."""

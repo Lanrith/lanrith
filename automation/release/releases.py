@@ -519,11 +519,19 @@ def resolver_recovered(repo: str, report: Path) -> None:
 def _older_completions(repo: str, source: str, issues: list, publication: dict) -> list:
     """Recheck older reviewed candidates against the exact later publication."""
     found = []
+    files = None
     for issue in issues:
         carried = completion.carried_candidate(repo, source, issue, get=api, read=contents)
         if carried is None:
             continue
         pr, candidate = carried
+
+        if files is None:
+            files = completion.source_files(repo, source, get=api)
+        if not files.issuperset(candidate['changes']):
+            # A removed input proves nothing about remediation. Leave its issue open.
+            continue
+
         witness = completion.unchanged_witness(repo, source, candidate, read=contents)
         with tempfile.TemporaryDirectory(prefix='lanrith-carried-remediation.') as temporary:
             root = Path(temporary)
