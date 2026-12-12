@@ -13,7 +13,7 @@ from typing import Self
 
 from lanrith.compiler import intent
 from lanrith.compiler.firewall import access
-from lanrith.compiler.network import selectors
+from lanrith.compiler.network import selectors, service_plane
 from lanrith.compiler.routing import routing
 from lanrith.compiler.translation import translation
 from lanrith.contracts.release.release import canonical, require
@@ -750,6 +750,49 @@ def identity_definitions(value: dict) -> list:
     return [*lines, ' }']
 
 
+def _service_replies(value: dict, plane: dict) -> list[tuple[str, str]]:
+    """Pair each wire predicate with its pre-NAT service-side reply tuple."""
+    replies = []
+    for flow in service_plane.client_flows(value, plane):
+        if flow.feature not in ('dns', 'ntp', 'authoritative', 'discovery'):
+            continue
+
+        # Reverse DNAT restores the address that an intercepted NTP client
+        # originally queried. Conntrack still records the real time service.
+        source = '' if flow.intercepted else f'{flow.family} saddr {flow.listeners} '
+        wire = (
+            f'oifname {quote(flow.interface)} {flow.family} daddr {flow.clients} '
+            f'{source}{flow.protocol} sport {flow.ports}'
+        )
+        responder = f'ct reply {flow.family} saddr {flow.listeners} ct reply proto-src {flow.ports}'
+        replies.append((wire, responder))
+    return replies
+
+
+def service_reply_guard(value: dict, plane: dict) -> list[str]:
+    """Validate the reply before the netdev hook, where conntrack is unavailable."""
+    if not identity_enabled(value):
+        return []
+    replies = _service_replies(value, plane)
+    if not replies:
+        return []
+
+    # Match the final wire addresses after source NAT. Only established
+    # responses from the service link may use the corresponding egress return.
+    lines = [
+        ' chain tp_service_replies { type filter hook postrouting priority 101; policy accept;',
+        '  meta l4proto != { tcp, udp } return',
+        '  th sport != { 53, 123 } return',
+    ]
+    for wire, responder in replies:
+        lines.append(
+            f'  {wire} iifname {quote(plane["host_link"])} ct direction reply '
+            f'ct state established {responder} return'
+        )
+        lines.append(f'  {wire} drop')
+    return [*lines, ' }']
+
+
 def _egress_identity_rules(value: dict) -> list[str]:
     lines = []
     for network in value['networks'].values():
@@ -760,6 +803,12 @@ def _egress_identity_rules(value: dict) -> list[str]:
                     f'  oifname {quote(network["name"])} ip saddr '
                     f'{gateway.ip} udp sport 67 udp dport 68 return'
                 )
+
+    # Like DHCP, these local services must be usable before a lease or an
+    # identity exists. All other replies retain the MAC and address checks.
+    for wire, _ in _service_replies(value, service_plane.topology(value)):
+        lines.append(f'  {wire} return')
+
     for family, spelling in ((4, 'ip'), (6, 'ip6')):
         lines += [
             f'  ether type {spelling} ether daddr @tp_history_mac jump tp_target{family}',

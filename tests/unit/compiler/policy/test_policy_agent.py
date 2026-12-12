@@ -6,7 +6,7 @@ import unittest
 from lanrith.compiler import render as config
 from lanrith.compiler.firewall import firewall
 from lanrith.compiler.policy import policy_agent
-from lanrith.compiler.translation import nat64
+from lanrith.compiler.translation import nat64, tun_policy
 from lanrith.contracts.release.release import ReleaseError
 from tests.support.dns.authoritative import declaration as authority_declaration
 from tests.support.network.intent import minimal
@@ -101,6 +101,97 @@ class PolicyAgentContractTests(unittest.TestCase):
         for directive in ('After=', 'Requires='):
             dependencies = [s for s in bootstrap.splitlines() if s.startswith(directive)]
             self.assertTrue(any(name in line for line in dependencies))
+
+    def test_mounts_require_private_parents_before_local_filesystems(self) -> None:
+        """A file bind mount alone leaves a 0755 parent on a fresh boot."""
+        raw = declaration()
+        raw['networks']['home']['vlan'] = 1
+
+        files = config.render(raw)
+        units = 'usr/lib/systemd/system/'
+        prepare = 'lanrith-policy-directories.service'
+        unit = files[units + prepare]
+
+        self.assertIn('DefaultDependencies=no\n', unit)
+        self.assertIn('RemainAfterExit=yes\n', unit)
+        self.assertIn('RuntimeDirectory=lanrith-policy lanrith-policy/generation\n', unit)
+        self.assertIn('RuntimeDirectoryMode=0700\n', unit)
+        for suffix in ('config.mount', 'generation-generation.json.mount'):
+            mount = files[units + r'run-lanrith\x2dpolicy-' + suffix]
+            self.assertIn(f'Requires={prepare}\n', mount)
+            self.assertIn(f'After={prepare}\n', mount)
+            self.assertIn('Options=bind,ro\n', mount)
+        self.assertNotIn(units + prepare, config.render(minimal()))
+
+    def test_local_services_answer_before_identity_and_maintain_reply_provenance(self) -> None:
+        """DHCP, DNS and time must also work for new and formerly managed clients."""
+        raw = declaration()
+        raw['networks']['devices']['dhcp4'] = {'pools': ['192.168.22.5-192.168.22.19']}
+        value = config.normalize(raw)
+
+        guards = tun_policy.identity_egress(value)
+        rules = firewall.render(value)
+        exceptions, history = guards.split('ether daddr @tp_history_mac', 1)
+
+        self.assertIn('ip saddr 192.168.22.1 udp sport 67 udp dport 68 return', exceptions)
+        self.assertIn('oifname "lan.22" ip daddr 192.168.22.0/24 jump tp_target4', history)
+        self.assertIn('type filter hook postrouting priority 101;', rules)
+        for family, subnet, base in (
+            ('ip', '192.168.22.0/24', '10.255.254.'),
+            ('ip6', 'fd42:1234:5678:16::/64', 'fd42:1234:5678:fe02::'),
+        ):
+            for protocol, port, offset in (
+                ('udp', 53, '10'),
+                ('tcp', 53, '10'),
+                ('udp', 123, '40'),
+            ):
+                listener = f'{{ {base}{offset} }}'
+                reply = (
+                    f'oifname "lan.22" {family} daddr {{ {subnet} }} '
+                    f'{family} saddr {listener} {protocol} sport {port}'
+                )
+                self.assertIn(f'{reply} return\n', exceptions)
+                self.assertIn(
+                    f'{reply} iifname "lr-services" ct direction reply ct state established '
+                    f'ct reply {family} saddr {listener} ct reply proto-src {port} return\n'
+                    f'  {reply} drop\n',
+                    rules,
+                )
+        self.assertNotIn('tcp sport 123', exceptions)
+        self.assertNotIn('sport 1812', exceptions)
+
+    def test_service_switches_do_not_open_other_networks_or_protocols(self) -> None:
+        """A disabled service has neither a request grant nor an identity exception."""
+        raw = declaration()
+        raw['networks']['devices'].update(dns=False, ntp=False)
+        value = config.normalize(raw)
+
+        guards = tun_policy.identity_egress(value)
+        rules = firewall.render(value)
+
+        self.assertNotIn('oifname "lan.22" ip daddr { 192.168.22.0/24 }', guards)
+        self.assertNotIn('oifname "lan.22" ip6 daddr { fd42:1234:5678:16::/64 }', guards)
+        self.assertNotIn('iifname "lan.22" oifname "lr-services"', rules)
+        self.assertIn('ip saddr { 10.255.254.10 } udp sport 53 return', guards)
+        self.assertNotIn('tp_service_replies', firewall.render(config.normalize(minimal())))
+
+    def test_intercepted_time_checks_the_pre_nat_responder(self) -> None:
+        """The client sees its original destination but only Chrony may answer."""
+        raw = declaration()
+        raw['networks']['devices']['ntp_intercept'] = True
+        value = config.normalize(raw)
+
+        rules = firewall.render(value)
+        guards = tun_policy.identity_egress(value)
+
+        wire = 'oifname "lan.22" ip daddr { 192.168.22.0/24 } udp sport 123'
+        self.assertIn(wire + ' return', guards)
+        self.assertIn(
+            f'{wire} iifname "lr-services" ct direction reply ct state established '
+            'ct reply ip saddr { 10.255.254.40 } ct reply proto-src 123 return\n'
+            f'  {wire} drop',
+            rules,
+        )
 
     def test_base_firewall_enforces_identity_without_permission_carrier_marks(self) -> None:
         """Base firewall enforces identity without permission carrier marks."""

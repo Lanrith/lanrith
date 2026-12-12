@@ -412,7 +412,7 @@ def observer_socket(kind: str, identity: str, dependency: str, *, namespace: boo
             '[Service]\nUser=' + identity + '\nGroup=' + identity + '\n'
             'ExecStart=/usr/lib/lanrith/router-metrics --' + kind + '\n'
             'StandardInput=null\nStandardOutput=socket\nStandardError=journal\n'
-            'RuntimeMaxSec=4s\nTimeoutStopSec=1s\n'
+            'RuntimeMaxSec=7s\nTimeoutStopSec=1s\n'
             + (
                 'DynamicUser=yes\nNetworkNamespacePath=/run/netns/lanrith-services\n'
                 'AmbientCapabilities=CAP_NET_ADMIN\nCapabilityBoundingSet=CAP_NET_ADMIN\n'

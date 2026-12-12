@@ -9,6 +9,7 @@ import socket
 import struct
 import sys
 import time
+from contextlib import suppress
 from pathlib import Path
 
 RESULT_EMPTY = 3
@@ -293,9 +294,16 @@ def main(argv: list[str]) -> int:
         scopes = json.loads(CONFIG.read_bytes())['Dhcp4']['subnet4']
         deadline = time.monotonic() + 2
         response = backend({'command': 'statistic-get-all'}, deadline, 8 * 1024 * 1024)
-        sys.stdout.write(
-            json.dumps(capacity(scopes, response, deadline), separators=(',', ':')) + '\n'
-        )
+        totals = capacity(scopes, response, deadline)
+
+        # Finish the write before interpreter shutdown. A reader that timed
+        # out already recorded the missed observation and closed its socket.
+        payload = json.dumps(totals, separators=(',', ':')) + '\n'
+        with (
+            suppress(BrokenPipeError, ConnectionResetError),
+            open(sys.stdout.fileno(), 'wb', closefd=False) as stream,
+        ):
+            stream.write(payload.encode())
         return 0
     match argv:
         case ['leases', subnet_id, prefix]:

@@ -162,7 +162,9 @@ def socket_observation(name: str, end: float, limit: int) -> object:
         or stat.S_IMODE(info.st_mode) != ROOT_SOCKET_MODE
     ):
         raise QueryError
-    deadline = min(end, time.monotonic() + 4)
+    # Include socket activation and cold interpreter startup. The worker
+    # has a seven-second runtime limit and the whole scrape still has 20s.
+    deadline = min(end, time.monotonic() + 8)
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         raise QueryError
@@ -689,7 +691,15 @@ def main(arguments: list[str] | None = None) -> int:
                         64 * 1024,
                     )
                 )
-            sys.stdout.write(json.dumps(result, separators=(',', ':')) + '\n')
+
+            # The collector records a missed observation if its deadline expires.
+            # Flush here so a cancelled request cannot fail interpreter shutdown.
+            payload = json.dumps(result, separators=(',', ':')) + '\n'
+            with (
+                suppress(BrokenPipeError, ConnectionResetError),
+                open(sys.stdout.fileno(), 'wb', closefd=False) as stream,
+            ):
+                stream.write(payload.encode())
         except (OSError, ValueError, KeyError, TypeError):
             return 1
 

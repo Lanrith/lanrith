@@ -228,6 +228,41 @@ class RouterHealthTests(unittest.TestCase):
         with mock.patch.object(runtime, 'command', side_effect=ValueError):
             self.assertNotIn('collector="dhcp4"', runtime.collect(policy))
 
+    def test_cold_activation_can_exceed_four_seconds_but_never_the_scrape_budget(self) -> None:
+        """Account for service dispatch before receiving the worker's first bytes."""
+        info = SimpleNamespace(st_mode=stat.S_IFSOCK | 0o600, st_uid=0, st_gid=0)
+        with (
+            mock.patch.object(Path, 'lstat', return_value=info),
+            mock.patch.object(runtime.socket, 'socket') as create,
+            mock.patch.object(runtime.time, 'monotonic', side_effect=[0, 0, 5, 5, 0, 0, 5]),
+        ):
+            peer = create.return_value.__enter__.return_value
+            peer.getsockopt.return_value = struct.pack('3i', 1, 0, 0)
+            peer.recv.side_effect = [b'[true]', b'']
+
+            response = runtime.socket_observation('lanrith-router-service-hooks', 20, 128)
+
+            self.assertEqual(response, [True])
+            self.assertEqual(peer.settimeout.call_args_list[0], mock.call(8))
+            with self.assertRaises(runtime.QueryError):
+                runtime.socket_observation('lanrith-kea-statistics', 4, 128)
+
+    def test_closed_hook_reader_does_not_leave_buffered_output_at_exit(self) -> None:
+        """A cancelled scrape has no remaining reader for the observer's reply."""
+        reader, writer = os.pipe()
+        os.close(reader)
+        with (
+            os.fdopen(writer, 'w') as output,
+            mock.patch.object(sys, 'stdout', output),
+            mock.patch.object(runtime, 'load', return_value={'hooks': {'services': []}}),
+            mock.patch.object(runtime, 'table_states', return_value={}),
+            mock.patch.object(runtime, 'hook_states', return_value=[True]),
+        ):
+            result = runtime.main(['--service-hooks'])
+
+            self.assertEqual(result, 0)
+            output.flush()
+
     def test_root_only_observer_stream_is_bounded_and_never_accepts_partial_json(self) -> None:
         """Root only observer stream is bounded and never accepts partial JSON."""
         info = SimpleNamespace(st_mode=stat.S_IFSOCK | 0o600, st_uid=0, st_gid=0)

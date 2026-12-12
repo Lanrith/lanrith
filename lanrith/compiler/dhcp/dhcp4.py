@@ -187,7 +187,7 @@ def render(value: dict) -> dict:
             '[Unit]\nDescription=Read DHCP capacity statistics\n'
             + service
             + 'StandardInput=socket\nStandardOutput=socket\nStandardError=journal\n'
-            f'ExecStart={executable} statistics\nRuntimeMaxSec=4s\n'
+            f'ExecStart={executable} statistics\nRuntimeMaxSec=7s\nTimeoutStopSec=1s\n'
         )
         files[unit + '65-lanrith-statistics.conf'] = '[Unit]\nWants=lanrith-kea-statistics.socket\n'
     files['etc/kea/kea-dhcp4.conf'] = json.dumps({'Dhcp4': dhcp}, indent=2) + '\n'
