@@ -27,7 +27,7 @@ from tests.support.radius.declarations import declaration
 
 UNSPECIFIED_IPV4 = str(IPv4Address(INADDR_ANY))
 
-PRIVATE_DIRECTORY_MODE = 0o700
+PRIVATE_DIRECTORY_MODE = 0o750
 KEA_CAPABILITIES = 0x2400
 FIXTURE_SUBNET_ID = 79
 
@@ -121,7 +121,8 @@ def _prepare_kea_runtime(output: Path | None) -> pwd.struct_passwd:
     check_fixture(not (output is not None and output.exists()))
     command('mount', '-t', 'tmpfs', '-o', 'mode=0755', 'tmpfs', '/run')
     account = pwd.getpwnam('_kea')
-    Path('/run/kea').mkdir(mode=0o700)
+    Path('/run/kea').mkdir(mode=PRIVATE_DIRECTORY_MODE)
+    Path('/run/kea').chmod(PRIVATE_DIRECTORY_MODE)
     os.chown('/run/kea', account.pw_uid, account.pw_gid)
     Path('/run/lock/kea').mkdir(mode=0o750, parents=True)
     os.chown('/run/lock/kea', account.pw_uid, account.pw_gid)
@@ -316,7 +317,7 @@ def _render_control_profile() -> tuple[dict, bytes]:
     files = config.render(value)
     raw = files['etc/kea/kea-dhcp4.conf'].encode()
     post = files['etc/systemd/system/kea-dhcp4-server.service.d/60-lanrith-control.conf']
-    check_fixture('RuntimeDirectoryMode=0700\n' in post and 'ExecStartPost=' not in post)
+    check_fixture('RuntimeDirectoryMode=0750\n' in post and 'ExecStartPost=' not in post)
     return value, raw
 
 

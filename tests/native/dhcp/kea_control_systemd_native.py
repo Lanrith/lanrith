@@ -10,6 +10,7 @@ import pwd
 import shutil
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import time
@@ -106,6 +107,16 @@ def _exercise_client_scopes(lease: dict) -> None:
     command('ip', 'address', 'add', '192.168.22.1/24', 'dev', 'lan.22')
     wait_active(UNIT)
     check_fixture(kea_listeners.main(['sockets', '--wait']) == 0)
+    account = pwd.getpwnam('_kea')
+    directory = Path('/run/kea').stat()
+    check_fixture(
+        (directory.st_uid, directory.st_gid, stat.S_IMODE(directory.st_mode))
+        == (account.pw_uid, account.pw_gid, 0o750)
+    )
+    control = Path('/run/kea/kea4-ctrl-socket').lstat()
+    check_fixture(stat.S_ISSOCK(control.st_mode) and control.st_uid == account.pw_uid)
+    check_fixture(not control.st_mode & 0o007)
+
     for ns, _, base in scopes:
         expected = [base + '.100'] + ([base + '.190'] if ns == 'two' else [])
         _client(ns, 'python3', '-c', DHCP_CLIENT, 'acquire', base + '.1', *expected)

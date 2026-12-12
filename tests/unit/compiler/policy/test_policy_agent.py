@@ -83,6 +83,25 @@ class PolicyAgentContractTests(unittest.TestCase):
         )
         self.assertNotIn(units + 'lanrith-policy-guard-retry.timer', config.render(minimal()))
 
+    def test_generation_file_is_read_only_but_the_lock_directory_is_local(self) -> None:
+        """The pinned agent creates its exclusive lock beside the signed generation."""
+        value = declaration()
+        value['networks']['home']['vlan'] = 1
+
+        files = config.render(value)
+        units = 'usr/lib/systemd/system/'
+        name = r'run-lanrith\x2dpolicy-generation-generation.json.mount'
+        mount = files[units + name]
+        bootstrap = files[units + 'lanrith-policy-bootstrap.service']
+
+        self.assertIn('What=/etc/router-policy-agent/generation/generation.json\n', mount)
+        self.assertIn('Where=/run/lanrith-policy/generation/generation.json\n', mount)
+        self.assertIn('Options=bind,ro\nDirectoryMode=0700\n', mount)
+        self.assertNotIn(units + r'run-lanrith\x2dpolicy-generation.mount', files)
+        for directive in ('After=', 'Requires='):
+            dependencies = [s for s in bootstrap.splitlines() if s.startswith(directive)]
+            self.assertTrue(any(name in line for line in dependencies))
+
     def test_base_firewall_enforces_identity_without_permission_carrier_marks(self) -> None:
         """Base firewall enforces identity without permission carrier marks."""
         value = config.normalize(declaration())
