@@ -1,14 +1,47 @@
 """Check the distinction between guest login, native health and boot acceptance."""
 
+import subprocess
 import unittest
 from unittest.mock import ANY, Mock, call, patch
 
-from tests.vm.platform import vm
-from tests.vm.platform.readiness import accepted
+from tests.vm.platform import readiness, vm
+
+
+def accepted(status: dict, image: dict, default: str, boot_id: str, sequence: int) -> bool:
+    """Require every observation in the guest's acceptance check to pass."""
+    return all(readiness.acceptance_checks(status, image, default, boot_id, sequence).values())
 
 
 class ReadinessTests(unittest.TestCase):
     """Treat stale or mismatched observations as a failed boot rehearsal."""
+
+    def test_probe_allows_agent_authentication_without_stdin(self) -> None:
+        """Use the same sudo authentication path as the SSH boot check."""
+        with patch.object(subprocess, 'run') as run:
+            readiness.refresh_health()
+            readiness.read_selector()
+
+        self.assertEqual(
+            [invocation.args[0][:2] for invocation in run.call_args_list],
+            [['/usr/bin/sudo', '/usr/bin/systemctl'], ['/usr/bin/sudo', '/usr/bin/cat']],
+        )
+        for invocation in run.call_args_list:
+            self.assertEqual(invocation.kwargs['stdin'], subprocess.DEVNULL)
+            self.assertNotIn('env', invocation.kwargs)
+
+    def test_probe_diagnostics_only_include_known_observations(self) -> None:
+        """Keep arbitrary guest text out of CI diagnostics."""
+        result = subprocess.CompletedProcess(
+            [],
+            1,
+            stdout=b'{"step":"selector","selector":false,"refresh":"private","extra":true}',
+            stderr=b'private',
+        )
+
+        self.assertEqual(
+            vm.readiness_summary(result),
+            {'returncode': 1, 'step': 'selector', 'selector': False},
+        )
 
     def test_fallback_readiness_precedes_shutdown(self) -> None:
         """Observe the accepted slot over SSH while the fallback guest is still running."""

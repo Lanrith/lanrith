@@ -2588,19 +2588,48 @@ finally:
     guest.ready()
 
 
+def readiness_summary(result: subprocess.CompletedProcess) -> dict:
+    """Restrict CI diagnostics to known check names, booleans and counts."""
+    summary = {'returncode': result.returncode}
+    if len(result.stdout) > MAX_DIAGNOSTIC_BYTES:
+        return summary
+    try:
+        report = json.loads(result.stdout)
+    except ValueError:
+        return summary
+    if not isinstance(report, dict):
+        return summary
+
+    fields = ('refresh', 'units', 'image', 'selector', 'default', 'boot', 'health')
+    if report.get('step') in (*fields, 'plan', 'status', 'acceptance'):
+        summary['step'] = report['step']
+    for key in (*fields, 'accepted', 'query_failed'):
+        if type(report.get(key)) is bool:
+            summary[key] = report[key]
+    for key in ('sequence', 'active', 'required'):
+        if type(report.get(key)) is int:
+            summary[key] = report[key]
+    return summary
+
+
 def verify_accepted(guest: Guest, sequence: int) -> None:
     """Require an accepted running deployment before testing the next update."""
     program = Path(__file__).with_name('readiness.py').read_text()
     command = f'python3 -I -c {shlex.quote(program)} {sequence}'
     deadline = time.monotonic() + 120
+    report = {}
     while time.monotonic() < deadline:
         result = guest.ssh(command, success=False)
-        if result.returncode == 0:
-            report = json.loads(result.stdout)
+        report = readiness_summary(result)
+        if (
+            result.returncode == 0
+            and report.get('accepted') is True
+            and report.get('sequence') == sequence
+        ):
             sys.stdout.write('Native VM readiness ' + json.dumps(report) + '\n')
             return
         time.sleep(2)
-    message = 'Installed boot did not reach committed readiness.'
+    message = 'Installed boot did not reach committed readiness. ' + json.dumps(report)
     raise release.ReleaseError(message)
 
 
