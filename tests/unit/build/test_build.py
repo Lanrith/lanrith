@@ -3,6 +3,7 @@
 import ast
 import json
 import os
+import runpy
 import shutil
 import subprocess
 import tempfile
@@ -492,6 +493,37 @@ class AssemblyTests(unittest.TestCase):
 
             self.assertEqual(result.returncode, 0, result.stderr.decode())
             self.assertEqual(result.stderr, b'')
+
+    def test_boot_menu_distinguishes_deployments_of_the_same_platform(self) -> None:
+        """Use the owner release tag in the boot title and the sequence for image ordering."""
+        value = config.load(Path(__file__).resolve().parents[3] / 'examples/minimal.yaml')
+        value['release'] = {'image_id': 'edge-router', 'sequence_floor': 0}
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            base = root / 'base.tar'
+            base.write_bytes(b'synthetic-test-input')
+
+            for sequence in (9, 10):
+                with self.subTest(sequence=sequence):
+                    workspace = root / str(sequence)
+                    build.assembly(value, base, workspace, version='0.1.0', sequence=sequence)
+                    tree = workspace / 'mkosi.extra'
+                    installed = json.loads((tree / 'usr/share/lanrith/installed.json').read_bytes())
+                    release = tree / 'usr/lib/os-release'
+                    release.write_text('PRETTY_NAME="Lanrith 0.1.0"\nIMAGE_VERSION="0.1.0"\n')
+
+                    finalizer = runpy.run_path(str(workspace / 'mkosi.finalize'))
+                    finalizer['_brand_os_release'](tree, installed)
+
+                    lines = release.read_text().splitlines()
+                    self.assertIn(
+                        f'PRETTY_NAME="edge-router deployment-{sequence} (Lanrith 0.1.0)"', lines
+                    )
+                    self.assertIn('IMAGE_ID="edge-router"', lines)
+                    self.assertIn(f'IMAGE_VERSION="{sequence}"', lines)
+                    self.assertIn('VERSION_ID="0.1.0"', lines)
+                    self.assertNotIn('PRETTY_NAME="Lanrith 0.1.0"', lines)
+                    self.assertNotIn('IMAGE_VERSION="0.1.0"', lines)
 
     def test_successive_deployments_have_distinct_signature_partition_identities(self) -> None:
         """Successive deployments have distinct signature partition identities."""
