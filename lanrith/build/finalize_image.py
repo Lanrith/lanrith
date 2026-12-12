@@ -813,16 +813,21 @@ def _verify_service_configuration(root: Path) -> None:
 def _brand_os_release(root: Path, installed: dict) -> None:
     os_release = root / 'usr/lib/os-release'
     lines = os_release.read_text().splitlines()
+    image_id = installed['image_id']
+    sequence = str(installed['deployment_sequence'])
+    platform_version = installed['platform_version']
+
+    # systemd-boot reads the title and image version from the UKI's .osrel section.
     branding = {
         'NAME': 'Lanrith',
-        'PRETTY_NAME': 'Lanrith ' + installed['platform_version'],
+        'PRETTY_NAME': f'{image_id} deployment-{sequence} (Lanrith {platform_version})',
         'ID': 'lanrith',
         'ID_LIKE': 'debian',
-        'VERSION': installed['platform_version'],
-        'VERSION_ID': installed['platform_version'],
-        'IMAGE_ID': installed['image_id'],
-        'IMAGE_VERSION': installed['platform_version'],
-        'LANRITH_DEPLOYMENT_SEQUENCE': str(installed['deployment_sequence']),
+        'VERSION': platform_version,
+        'VERSION_ID': platform_version,
+        'IMAGE_ID': image_id,
+        'IMAGE_VERSION': sequence,
+        'LANRITH_DEPLOYMENT_SEQUENCE': sequence,
     }
     lines = [line for line in lines if line.partition('=')[0] not in branding]
     os_release.write_text(
