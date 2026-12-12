@@ -192,13 +192,13 @@ class QualificationTests(unittest.TestCase):
             'GITHUB_RUN_ATTEMPT': '1',
         }
 
-    def fixture(self, root: Path) -> tuple:
-        """Prepare a release manifest, native result and project for qualification."""
-        directory, project = root / 'release', root / 'project'
-        directory.mkdir()
+    @staticmethod
+    def write_sources(project: Path) -> None:
+        """Provide distinct fixture files for independent checks of the native probes."""
         for name in ('tests/vm/platform', 'tests/vm/recovery', 'lanrith/runtime/factory'):
             (project / name).mkdir(parents=True)
         (project / 'tests/vm/platform/vm.py').write_text('synthetic unit-test source')
+        (project / 'tests/vm/platform/readiness.py').write_text('synthetic readiness probe')
         (project / 'lanrith/runtime/factory/factory_console.py').write_text(
             'synthetic console implementation'
         )
@@ -207,6 +207,12 @@ class QualificationTests(unittest.TestCase):
         (project / 'tests/vm/recovery/qualify_factory_consoles_vm.py').write_text(
             'synthetic console test'
         )
+
+    def fixture(self, root: Path) -> tuple:
+        """Prepare a release manifest, native result and project for qualification."""
+        directory, project = root / 'release', root / 'project'
+        directory.mkdir()
+        self.write_sources(project)
         for name in (
             'lanrith-base.tar.gz',
             'lanrith-initrd-base.tar.gz',
@@ -227,6 +233,9 @@ class QualificationTests(unittest.TestCase):
                 'sha256'
             ],
             'source_sha256': release.file_record(project / 'tests/vm/platform/vm.py')['sha256'],
+            'readiness_sha256': release.file_record(project / 'tests/vm/platform/readiness.py')[
+                'sha256'
+            ],
             'factory_consoles': {
                 'wizard_sha256': release.file_record(project / 'lanrith/runtime/factory/wizard.py')[
                     'sha256'
@@ -251,7 +260,12 @@ class QualificationTests(unittest.TestCase):
                 ],
             },
             'profiles': [
-                {'profile': name, 'result': 'pass', 'checks': sorted(checks)}
+                {
+                    'profile': name,
+                    'result': 'pass',
+                    'checks': sorted(checks),
+                    **({'shared_update_sha256': 'e' * 64} if name == 'tpm2-ab' else {}),
+                }
                 for name, checks in qualification.CHECKS.items()
             ],
         }

@@ -631,6 +631,8 @@ def _contract_error_literals(buffer: bytes) -> set[str]:
         'lanrith/runtime/factory/wizard.py',
         'lanrith/runtime/factory/payload.py',
         'lanrith/runtime/update/update.py',
+        'lanrith/runtime/boot/trial.py',
+        'lanrith/runtime/update/slot_evidence.py',
         'lanrith/runtime/update/staging.py',
         'lanrith/runtime/update/state_contract.py',
         'lanrith/contracts/release/partitions.py',
@@ -1224,7 +1226,7 @@ class Guest:
                 '-o',
                 'HostKeyAlias=lanrith-qualification',
                 '-o',
-                'UserKnownHostsFile=' + str(self.secret / 'known-hosts'),
+                'UserKnownHostsFile=' + str(self.work / 'known-hosts'),
                 '-p',
                 str(self.port),
                 user + '@127.0.0.1',
@@ -1361,30 +1363,6 @@ class ImageBuild:
 def image(inputs: ImageBuild, sequence: int, *, failed_oneshot: bool = False) -> tuple:
     """Assemble and verify the signed guest image for the selected deployment sequence."""
     assembly = inputs.workspace / ('image-' + str(sequence))
-    recovery = {}
-    disk = inputs.workspace / 'installed.raw'
-    previous = sorted(
-        (
-            p
-            for p in inputs.workspace.glob('update-*')
-            if p.name[7:].isdecimal() and int(p.name[7:]) < sequence
-        ),
-        key=lambda p: int(p.name[7:]),
-    )
-    if previous and disk.is_file():
-        regular(disk)
-        table = json.loads(run('sfdisk', '--json', str(disk)))['partitiontable']
-        esps = [
-            p
-            for p in table['partitions']
-            if p.get('type', '').lower() == 'c12a7328-f81f-11d2-ba4b-00a0c93ec93b'
-        ]
-        release.require(len(esps) == 1, 'Synthetic fallback ESP is ambiguous.')
-        recovery = {
-            'fallback_release': previous[-1],
-            'fallback_disk_by_id': inputs.configuration['hardware']['storage']['target'],
-            'fallback_esp_uuid': esps[0]['uuid'].lower(),
-        }
     identity = build.assembly(
         inputs.configuration,
         inputs.base,
@@ -1397,7 +1375,6 @@ def image(inputs: ImageBuild, sequence: int, *, failed_oneshot: bool = False) ->
         if inputs.configuration['administration'].get('serial', {}).get('enabled')
         else None,
         initrd_base=inputs.initrd,
-        **recovery,
     )
     # Synthetic VM images only: retain TPM setup errors on the already private
     # serial stream, including when the profile deliberately has no root access.
@@ -2611,7 +2588,25 @@ finally:
     guest.ready()
 
 
-def _boot_factory_guest(guest: Guest, medium: Path | None, *, manual: bool) -> None:
+def verify_accepted(guest: Guest, sequence: int) -> None:
+    """Require an accepted running deployment before testing the next update."""
+    program = Path(__file__).with_name('readiness.py').read_text()
+    command = f'python3 -I -c {shlex.quote(program)} {sequence}'
+    deadline = time.monotonic() + 120
+    while time.monotonic() < deadline:
+        result = guest.ssh(command, success=False)
+        if result.returncode == 0:
+            report = json.loads(result.stdout)
+            sys.stdout.write('Native VM readiness ' + json.dumps(report) + '\n')
+            return
+        time.sleep(2)
+    message = 'Installed boot did not reach committed readiness.'
+    raise release.ReleaseError(message)
+
+
+def _boot_factory_guest(
+    guest: Guest, medium: Path | None, *, manual: bool, sequence: int = INITIAL_SEQUENCE
+) -> None:
     if medium:
         sys.stdout.write('Native VM: booting the disposable factory installation medium.\n')
         sys.stdout.flush()
@@ -2636,6 +2631,7 @@ def _boot_factory_guest(guest: Guest, medium: Path | None, *, manual: bool) -> N
     )
     sys.stdout.flush()
     boot(guest, manual=manual)
+    verify_accepted(guest, sequence)
 
 
 def _check_installed_network(
@@ -2719,7 +2715,37 @@ done""",
     )
 
 
-def _build_update_candidates(guest: Guest, inputs: ImageBuild) -> tuple[Path, str]:
+def _check_skipped_upgrade(inputs: ImageBuild, candidate: Path, digest: str) -> None:
+    """Upload the same signed update to a different TPM, disk and earlier accepted release."""
+    with tempfile.TemporaryDirectory(dir=inputs.workspace) as temporary:
+        work = Path(temporary)
+        secret = inputs.signing_directory
+        baseline = ImageBuild(inputs.configuration, inputs.base, inputs.initrd, work, secret)
+        assembly, identity, first = image(baseline, 7)
+        medium = factory_medium(assembly, identity, first, work, secret)
+        disk = work / 'installed.raw'
+        with disk.open('xb') as stream:
+            stream.truncate(40 * 1024**3)
+        guest = Guest(work / 'guest', secret, disk, hardware=GuestHardware(medium=medium))
+        try:
+            _boot_factory_guest(guest, medium, manual=False, sequence=7)
+            state = _populate_installed_state(guest)
+            target = upload(guest, candidate, operator=True)
+            release.require(target.rsplit('/', 1)[1] == digest, 'Reused update digest changed.')
+            request = guest.ssh('lanrith-image trigger ' + digest, success=False, timeout=1200)
+            release.require(request.returncode in (0, 255), 'Skipped upgrade was refused.')
+            guest.wait_shutdown()
+            guest.close()
+            for _ in range(2):
+                boot(guest)
+                verify_accepted(guest, UPDATED_SEQUENCE)
+                check_state(guest, state, 'Skipped upgrade changed persistent state.')
+                guest.poweroff()
+        finally:
+            guest.close()
+
+
+def _build_update_candidates(guest: Guest, inputs: ImageBuild) -> tuple[Path, str, str]:
     firewall_failure(guest)
     second_assembly, _, second = image(inputs, 10)
     shutil.rmtree(second_assembly)
@@ -2731,11 +2757,12 @@ def _build_update_candidates(guest: Guest, inputs: ImageBuild) -> tuple[Path, st
         bundle = update_archive(second, staging, None)
         prepared = staging / second.name
         lanrith_release.prepare(bundle, inputs.signing_directory / 'test.crt', prepared, 'lanrith')
+        digest = release.file_record(prepared / 'release.json')['sha256']
         second_path = upload(guest, prepared)
     third_path = upload(guest, third)
     guest.ssh('sudo lanrith-runtime promote ' + second_path, timeout=900)
     guest.close()
-    return third, third_path
+    return third, third_path, digest
 
 
 def _check_unaccepted_boot(guest: Guest, state: bytes, third_path: str) -> None:
@@ -2767,6 +2794,7 @@ def _check_unaccepted_boot(guest: Guest, state: bytes, third_path: str) -> None:
     guest.close()
     boot(guest)
     guest.ssh('sudo lanrith-runtime accept 10')
+    verify_accepted(guest, UPDATED_SEQUENCE)
 
 
 def _check_update_replay(first: Path, guest: Guest, third_path: str, third: Path) -> str:
@@ -2852,15 +2880,18 @@ def qualify(inputs: ImageBuild, *, manual: bool = False) -> dict:
         _check_installed_network(inputs, medium, assembly, guest)
         state = _populate_installed_state(guest)
         _check_persistent_state(state, guest)
+        verify_accepted(guest, INITIAL_SEQUENCE)
         if manual:
             guest.poweroff()
             boot(guest, manual=True)
+            verify_accepted(guest, INITIAL_SEQUENCE)
             check_state(guest, state, 'Manual encryption boot changed persistent state.')
             return {
                 'profile': 'manual-encryption',
                 'result': 'pass',
                 'checks': [
                     'protected-installer-unlock',
+                    'accepted-boot-readiness',
                     'secure-boot',
                     'dm-verity',
                     'manual-state-encryption',
@@ -2873,7 +2904,7 @@ def qualify(inputs: ImageBuild, *, manual: bool = False) -> dict:
                     'unprivileged-control-boundary',
                 ],
             }
-        third, third_path = _build_update_candidates(guest, inputs)
+        third, third_path, digest = _build_update_candidates(guest, inputs)
         _check_unaccepted_boot(guest, state, third_path)
         third_path = _check_update_replay(first, guest, third_path, third)
         # The accepted predecessor can now admit a valid upload. Interrupt only
@@ -2881,12 +2912,18 @@ def qualify(inputs: ImageBuild, *, manual: bool = False) -> dict:
         fault = _check_interrupted_staging(disk, guest, third_path, state)
         # Resume from the authenticated inbox with the original upload removed.
         _check_candidate_fallback(guest, third_path, state)
+        verify_accepted(guest, UPDATED_SEQUENCE)
+        guest.poweroff()
+        _check_skipped_upgrade(inputs, inputs.workspace / 'update-10', digest)
         return {
             'profile': 'tpm2-ab',
             'result': 'pass',
             'interrupted_staging': fault,
+            'shared_update_sha256': digest,
             'checks': [
                 'native-seed-refresh-and-private-write-window',
+                'shared-update-from-two-baselines',
+                'accepted-boot-readiness',
                 'factory-install-readback',
                 'secure-boot',
                 'dm-verity',
@@ -3103,6 +3140,7 @@ def main() -> None:
         'filesystem_sha256': release.file_record(base)['sha256'],
         'initrd_sha256': release.file_record(initrd)['sha256'],
         'source_sha256': release.file_record(Path(__file__))['sha256'],
+        'readiness_sha256': release.file_record(Path(__file__).with_name('readiness.py'))['sha256'],
     }
     try:
         if args.profile in ('all', 'consoles'):
