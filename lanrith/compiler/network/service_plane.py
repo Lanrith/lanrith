@@ -1,6 +1,8 @@
 """Generate isolated core DNS/NTP networking and service configuration."""
 
 import ipaddress as ip
+from collections.abc import Iterator
+from typing import NamedTuple
 from urllib.parse import urlsplit
 
 from lanrith.compiler import intent
@@ -388,6 +390,53 @@ def extension_namespace_rules(plan: dict | None) -> list[str]:
             f'{entry["protocol"]} dport {entry["port"]} accept'
         )
     return list(dict.fromkeys(result))
+
+
+class ClientFlow(NamedTuple):
+    """One permitted client path between a LAN and an isolated service."""
+
+    feature: str
+    interface: str
+    family: str
+    clients: str
+    listeners: str
+    protocol: str
+    ports: str
+    intercepted: bool
+
+
+def client_flows(value: dict, plane: dict) -> Iterator[ClientFlow]:
+    """Resolve each host forwarding grant and its reverse path from the same scope."""
+    for feature, port in (
+        ('dns', '53'),
+        ('ntp', '123'),
+        ('authoritative', '53'),
+        ('discovery', '53'),
+        ('radius', '{ 1812, 1813 }'),
+    ):
+        if feature not in plane['endpoints']:
+            continue
+
+        protocols = ('udp',) if feature in ('ntp', 'radius') else ('tcp', 'udp')
+        for family, spelling in ((4, 'ip'), (6, 'ip6')):
+            targets = [a for a in plane['endpoints'][feature] if ip.ip_address(a).version == family]
+            for client in clients(value, feature):
+                sources = [a for a in client['addresses'] if ip.ip_network(a).version == family]
+                if not sources or not targets:
+                    continue
+
+                network = value['networks'][client['network']]
+                for protocol in protocols:
+                    yield ClientFlow(
+                        feature,
+                        network['name'],
+                        spelling,
+                        values(sources),
+                        values(targets),
+                        protocol,
+                        port,
+                        feature == 'ntp' and network.get('ntp_intercept', False),
+                    )
 
 
 def _service_input_rules(value: dict, plane: dict) -> list[str]:

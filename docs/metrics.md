@@ -105,9 +105,14 @@ starts a new interval. Set `ids="enabled"` on the target's
 `lanrith_expected_router` series to use the example capture-staleness and
 kernel-drop alerts. NIC driver loss needs a separate measurement.
 
-Commands have a two-second limit, and local socket activation and response have a four-second limit within the shared 20-second budget. Neighbor
-details are limited to 256 entries per interface and 1024 in total; exceeding
-those bounds marks inventory incomplete. A failed or truncated inventory keeps
+Commands have a two-second limit. The collector allows up to eight seconds for
+socket activation and a response, including cold interpreter startup. Each
+worker has a seven-second runtime limit. The entire scrape still has a shared
+20-second budget. A reader timeout records a failed query. A worker that loses
+its reader while writing a response exits cleanly.
+
+The collector reports up to 256 neighbors per interface and 1024 in total.
+Exceeding those bounds marks inventory incomplete. A failed or truncated inventory keeps
 the last complete timestamp. The textfile is limited to 1 MiB, plus 1 MiB when DHCP statistics are
 selected to accommodate up to 4,096 pools.
 

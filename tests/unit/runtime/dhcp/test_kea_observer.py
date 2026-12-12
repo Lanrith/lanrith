@@ -1,6 +1,8 @@
 """Check the read-only admission and capacity boundaries with synthetic observations."""
 
 import ipaddress
+import os
+import sys
 import unittest
 from ipaddress import IPv4Address
 from socket import INADDR_ANY
@@ -26,6 +28,24 @@ ROW = {
 
 class KeaObserverTests(unittest.TestCase):
     """Restrict Kea observation to the compiled subnet and permitted lease fields."""
+
+    def test_statistics_writer_handles_a_disconnected_collector(self) -> None:
+        """Flush to the request socket before returning control to the interpreter."""
+        reader, writer = os.pipe()
+        os.close(reader)
+        with (
+            os.fdopen(writer, 'w') as output,
+            patch.object(sys, 'stdout', output),
+            patch.object(observer, 'CONFIG') as config,
+            patch.object(observer, 'backend', return_value={}),
+            patch.object(observer, 'capacity', return_value={'pools': [], 'subnets': []}),
+        ):
+            config.read_bytes.return_value = b'{"Dhcp4":{"subnet4":[]}}'
+
+            result = observer.main(['statistics'])
+
+            self.assertEqual(result, 0)
+            output.flush()
 
     def test_only_the_compiled_scope_and_lease_fields_are_returned(self) -> None:
         """Only the compiled scope and lease fields are returned."""

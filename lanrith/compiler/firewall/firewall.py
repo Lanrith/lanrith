@@ -185,6 +185,7 @@ def render(
         *firewall.output_chain(public_guard, extension_rules, directory_output),
         *extension_network.output_chain(extension_rules),
         *directory_source,
+        *(tun_policy.service_reply_guard(value, firewall.plane) if firewall.tun else []),
         '}',
         *firewall.ipv4_nat(),
     ]
@@ -714,34 +715,13 @@ def core_forward(value: dict, plane: dict) -> list[str]:
         f'  iifname "{host}" ct state established,related ct direction reply accept',
         f'  oifname "{host}" ct state established,related ct direction reply accept',
     ]
-    for feature, port in (
-        ('dns', 53),
-        ('ntp', 123),
-        ('authoritative', 53),
-        ('discovery', 53),
-        ('radius', 1812),
-    ):
-        if feature not in plane['endpoints']:
-            continue
-        for family, spelling in ((4, 'ip'), (6, 'ip6')):
-            targets = [
-                a for a in plane['endpoints'][feature] if ipaddress.ip_address(a).version == family
-            ]
-            for client in service_plane.clients(value, feature):
-                network = value['networks'][client['network']]
-                sources = [
-                    a for a in client['addresses'] if ipaddress.ip_network(a).version == family
-                ]
-                if sources:
-                    for protocol in (
-                        ('tcp', 'udp') if feature not in ('ntp', 'radius') else ('udp',)
-                    ):
-                        ports = '{ 1812, 1813 }' if feature == 'radius' else str(port)
-                        lines.append(
-                            f'  iifname "{network["name"]}" oifname '
-                            f'"{host}" {spelling} saddr {values(sources)} '
-                            f'{spelling} daddr {values(targets)} {protocol} dport {ports} accept'
-                        )
+    lines.extend(
+        f'  iifname "{flow.interface}" oifname "{host}" '
+        f'{flow.family} saddr {flow.clients} {flow.family} daddr {flow.listeners} '
+        f'{flow.protocol} dport {flow.ports} accept'
+        for flow in service_plane.client_flows(value, plane)
+    )
+
     for path in service_plane.egress(value):
         spelling = 'ip6' if ':' in path['address'] else 'ip'
         protocols, port = service_plane.EGRESS_TRANSPORT[path['kind']]

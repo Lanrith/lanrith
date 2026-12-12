@@ -671,6 +671,18 @@ def render(value: dict, *, observer: dict | None = None, access_backend: str = '
         'RestrictSUIDSGID=yes\nLockPersonality=yes\nMemoryMax=512M\nMemorySwapMax=0\n'
         'TasksMax=64\nLimitNOFILE=4096\n'
     )
+    # DirectoryMode applies to a directory mount point. For a file mount,
+    # systemd can create its parent with 0755, which reset-bindings rejects.
+    # Both mounts run before local-fs.target, so their prerequisite must too.
+    prepare = 'lanrith-policy-directories.service'
+    device_units['usr/lib/systemd/system/' + prepare] = (
+        '[Unit]\nDescription=Prepare private policy mount directories\n'
+        'DefaultDependencies=no\nConflicts=shutdown.target\nBefore=shutdown.target\n\n'
+        '[Service]\nType=oneshot\nRemainAfterExit=yes\n'
+        'RuntimeDirectory=lanrith-policy lanrith-policy/generation\n'
+        'RuntimeDirectoryMode=0700\nExecStart=/usr/bin/true\n'
+    )
+
     mounts = []
     # The helper and recovery process share generation/.lock. Bind only the
     # immutable input there so both can open the same lock on the private tmpfs.
@@ -678,6 +690,7 @@ def render(value: dict, *, observer: dict | None = None, access_backend: str = '
         unit = r'run-lanrith\x2dpolicy-' + name.replace('/', '-') + '.mount'
         device_units['usr/lib/systemd/system/' + unit] = (
             '[Unit]\nDescription=Expose signed policy ' + name + '\n'
+            f'Requires={prepare}\nAfter={prepare}\n\n'
             '[Mount]\nWhat=/etc/router-policy-agent/' + name + '\n'
             'Where=/run/lanrith-policy/'
             + name

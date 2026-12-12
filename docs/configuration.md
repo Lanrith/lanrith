@@ -226,6 +226,27 @@ traffic does not gain arbitrary egress. SSH, DNS, DHCP and NTP service units bin
 to successful nftables activation. Replacing a complete firewall through an
 admitted integration also requires qualification of these boundaries.
 
+### Local services on networks with identity policy
+
+Clients can use the router's enabled DHCPv4, DNS and NTP services before
+directory policy starts, without a managed identity and after a binding
+expires. This includes a device that received the default VLAN after a
+successful directory lookup found no account. No extra access rule is needed.
+
+The per-network `dns` and `ntp` switches and the `dhcp4` declaration still
+control service availability. Global service disables take precedence.
+DNS replies use TCP or UDP port 53. NTP replies use UDP port 123. The
+firewall checks the client network, listener, protocol and established reply
+direction, including the actual NTP responder when interception is enabled.
+Direct authoritative and discovery DNS queries keep their configured client
+restrictions. These service paths grant no general forwarding access.
+
+**TODO** Design explicit identity requirements for individual services and
+firewall rules. Include a way to authorize the first DHCP lease before an IP
+binding exists, and define how policy outages and expired identities behave.
+
+### Resolver networking
+
 Host processes reach the managed DNS endpoint over the service veth. Chrony
 uses the resolver on loopback inside their shared namespace. Public DNS uses
 direct recursion by default. Set `services.dns.upstreams` to numeric addresses

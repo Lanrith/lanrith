@@ -1,5 +1,7 @@
 """Compile link readiness and IPv6 client delivery from router intent."""
 
+from __future__ import annotations
+
 import ipaddress as ip
 
 from lanrith.compiler import intent
