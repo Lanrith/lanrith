@@ -18,6 +18,31 @@ class DhcpIdentityTests(unittest.TestCase):
         """Read the rendered Kea IPv4 subnet declarations."""
         return json.loads(config.render(value)['etc/kea/kea-dhcp4.conf'])['Dhcp4']['subnet4']
 
+    def test_control_directory_matches_packaged_kea(self) -> None:
+        """Both control consumers need Kea's exact directory mode and a private umask."""
+        for directory in (True, False):
+            for metrics in (True, False):
+                value = declaration()
+                if not directory:
+                    value['identity']['radius'] = {'enabled': False}
+                if metrics:
+                    value['observability'] = {
+                        'metrics': {'enabled': True, 'clients': [{'network': 'home'}]}
+                    }
+
+                with self.subTest(directory=directory, metrics=metrics):
+                    files = config.render(value)
+                    daemon = json.loads(files['etc/kea/kea-dhcp4.conf'])['Dhcp4']
+                    unit = 'etc/systemd/system/kea-dhcp4-server.service.d/60-lanrith-control.conf'
+
+                    self.assertEqual('control-socket' in daemon, directory or metrics)
+                    self.assertEqual(unit in files, directory or metrics)
+                    if unit in files:
+                        self.assertIn(
+                            'RuntimeDirectory=kea\nRuntimeDirectoryMode=0750\n', files[unit]
+                        )
+                        self.assertIn('UMask=0077\n', files[unit])
+
     def test_defaults_keep_existing_numbers_and_are_part_of_the_normalized_identity(self) -> None:
         """Defaults keep existing numbers and are part of the normalized identity."""
         value = config.normalize(declaration())

@@ -173,7 +173,16 @@ def prepare(
     for name in MODULES:
         source, destination = (PACKAGE / name), library / name
         release.require(
-            source.is_file() and not destination.exists() and not destination.is_symlink(),
+            source.is_file()
+            and not destination.is_symlink()
+            and (
+                not destination.exists()
+                or (
+                    name == 'contracts/release/release.py'
+                    and destination.is_file()
+                    and destination.read_bytes() == source.read_bytes()
+                )
+            ),
             'Failure console module is unavailable or already installed.',
         )
     settings = root / 'usr/share/lanrith'
@@ -194,7 +203,8 @@ def prepare(
         'Failure console entry or directory is unsafe.',
     )
     for name in MODULES:
-        install_modules(library, (name,))
+        if not (library / name).exists():
+            install_modules(library, (name,))
     policy.write_bytes(release.canonical(settings_value))
     descriptor = os.open(
         digest, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600

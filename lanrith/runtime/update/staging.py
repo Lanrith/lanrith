@@ -12,7 +12,7 @@ from collections.abc import Collection
 from pathlib import Path
 from typing import NamedTuple
 
-from lanrith.contracts.release import release
+from lanrith.contracts.release import image_contract, release
 from lanrith.contracts.release.fallback import validate_fallback_binding
 from lanrith.contracts.release.partitions import UPDATE_DISK
 from lanrith.contracts.release.release import (
@@ -22,7 +22,7 @@ from lanrith.contracts.release.release import (
     require,
     verify,
 )
-from lanrith.runtime.update import state_contract, update
+from lanrith.runtime.update import slot_evidence, slot_state, state_contract, update
 
 
 class _RunningSlot(NamedTuple):
@@ -32,6 +32,32 @@ class _RunningSlot(NamedTuple):
     active: Collection[int]
     esp: Path
     accepted: Path
+
+
+def _local_fallback(installed: dict, running: _RunningSlot, digest: str) -> None:
+    """Verify the source slot before any writes and preserve its exact identity for rollback."""
+    rows = update.geometry(running.disk)
+    disk = slot_evidence.disk_identity(rows, installed)
+    prior = slot_evidence.inspect(running.esp, rows, installed, installed['deployment_sequence'])
+    require(
+        prior.identity() == image_contract.installed_identity(installed)
+        and prior.manifest['image_contract'] == installed['image_contract']
+        and prior.slot['uki_name'] == running.accepted.name,
+        'Local release does not match the accepted installation.',
+    )
+    slot_evidence.check_partitions(prior, rows, running=set(running.active))
+    require(
+        update.geometry(running.disk) == rows
+        and release.file_record(running.accepted)['sha256'] == prior.slot['uki_sha256'],
+        'Accepted slot changed during verification.',
+    )
+    update.require_default(running.accepted)
+    directory = Path(installed['state_directory'])
+    slot_state.protect(directory)
+    slot_state.save(
+        directory / 'slot-fallback.json',
+        {'schema': 1, **disk, 'candidate_sha256': digest, 'fallback_sha256': prior.digest},
+    )
 
 
 def recovery_admission(
@@ -146,9 +172,15 @@ def stage_locked(directory: Path, installed_path: Path) -> dict:
         state_contract.admit_update(installed, manifest)
         require(esp.is_mount(), 'EFI filesystem must be mounted.')
         disk, active_partitions = update.root_disk()
-        recovery_admission(
-            installed, manifest, _RunningSlot(disk, active_partitions, esp, accepted)
-        )
+        running = _RunningSlot(disk, active_partitions, esp, accepted)
+        local = image_contract.local_recovery(manifest['image_contract'])
+        if local:
+            raw = read(directory / 'release.json', release.MAX_MANIFEST_BYTES)
+            require(release.document(raw) == manifest, 'Admitted manifest changed.')
+            digest = hashlib.sha256(raw).hexdigest()
+            _local_fallback(installed, running, digest)
+        else:
+            recovery_admission(installed, manifest, running)
         admitted_rows = update.geometry(disk)
         value = update.plan(
             manifest,
@@ -166,35 +198,7 @@ def stage_locked(directory: Path, installed_path: Path) -> dict:
             and update.geometry(disk) == admitted_rows,
             'Slot geometry or use changed before staging.',
         )
-        # The root-only link records the admitted physical disk for this transaction.
-        # A stopped worker can leave its link behind. The image lock excludes other writers.
-        if UPDATE_DISK.is_symlink():
-            UPDATE_DISK.unlink()
-        UPDATE_DISK.symlink_to(disk)
-        try:
-            with update.writable_esp(installed, esp=esp):
-                # Relabel only the already-selected inactive slots. Active data is never a target.
-                for target in value['partitions'].values():
-                    update.command(
-                        ['sfdisk', '--part-label', disk, str(target['number']), '_empty']
-                    )
-                sysupdate = (
-                    shutil.which('systemd-sysupdate') or '/usr/lib/systemd/systemd-sysupdate'
-                )
-                update.command(
-                    [
-                        sysupdate,
-                        '--definitions=' + str(update.TRANSFER_DIRECTORY),
-                        '--transfer-source=' + str(directory),
-                        '--verify=no',
-                        'update',
-                        str(value['sequence']),
-                    ],
-                    timeout=900,
-                    esp=esp,
-                )
-        finally:
-            UPDATE_DISK.unlink()
+        _transfer(directory, value, running, installed, local=local)
         deadline = time.monotonic() + 15
         while True:
             observed = update.geometry(disk)
@@ -226,11 +230,48 @@ def stage_locked(directory: Path, installed_path: Path) -> dict:
             and observed_uki['size'] == expected['size'],
             'Staged UKI differs from the admitted bytes.',
         )
+        if local:
+            stored = slot_evidence.read_slot(esp, value['partitions']['root']['number'], installed)
+            require(stored.digest == digest, 'Staged slot evidence changed.')
+            slot_evidence.check_partitions(stored, observed)
         update.require_default(accepted)
         # Boot selection changes only the root-only EFI variable. The ESP has
         # already returned to read-only before its bytes are authenticated.
         update.select_boot_once(candidates[0])
         return value
+
+
+def _transfer(
+    directory: Path, value: dict, running: _RunningSlot, installed: dict, *, local: bool
+) -> None:
+    disk, esp = running.disk, running.esp
+    # The root-only link records the admitted physical disk for this transaction.
+    # A stopped worker can leave its link behind. The image lock excludes other writers.
+    if UPDATE_DISK.is_symlink():
+        UPDATE_DISK.unlink()
+    UPDATE_DISK.symlink_to(disk)
+    try:
+        with update.writable_esp(installed, esp=esp):
+            # Relabel only the already-selected inactive slots. Active data is never a target.
+            for target in value['partitions'].values():
+                update.command(['sfdisk', '--part-label', disk, str(target['number']), '_empty'])
+            sysupdate = shutil.which('systemd-sysupdate') or '/usr/lib/systemd/systemd-sysupdate'
+            update.command(
+                [
+                    sysupdate,
+                    '--definitions=' + str(update.TRANSFER_DIRECTORY),
+                    '--transfer-source=' + str(directory),
+                    '--verify=no',
+                    'update',
+                    str(value['sequence']),
+                ],
+                timeout=900,
+                esp=esp,
+            )
+            if local:
+                slot_evidence.store(esp, directory, value['partitions']['root']['number'])
+    finally:
+        UPDATE_DISK.unlink()
 
 
 def promote_locked(

@@ -21,6 +21,7 @@ from contextlib import AbstractContextManager, contextmanager, suppress
 from pathlib import Path
 from socket import SocketType
 
+from lanrith.contracts.release import image_contract
 from lanrith.contracts.release.image_contract import IMAGE_IDENTITY_FIELDS as IDENTITY
 from lanrith.contracts.release.image_contract import installed_identity as identity
 from lanrith.contracts.release.release import (
@@ -505,7 +506,11 @@ def promote_running(value: dict, *, manual: bool = False) -> dict | None:
             # Root-only manual staging requires explicit acceptance of the new slot.
             return None
         require(
-            record is None and not value.get('image_contract', {}).get('recovery'),
+            record is None
+            and (
+                not value.get('image_contract', {}).get('recovery')
+                or image_contract.local_recovery(value['image_contract'])
+            ),
             'Initial promotion requires an unbound installation.',
         )
     if pending and intent is None:
@@ -594,11 +599,11 @@ def rollback_running(value: dict, fallback: Callable | None) -> None:
         or not (is_pending(record) or (record['phase'] == 'accepted' and intent is not None))
     ):
         return
+    local = image_contract.local_recovery(value.get('image_contract', {}))
     require(
-        fallback is not None and 'image_contract' in value and 'recovery_state' in value,
+        fallback is not None and 'image_contract' in value and ('recovery_state' in value or local),
         'Automatic fallback is blocked pending recovery qualification.',
     )
-    binding = value['image_contract']['recovery']['binding']['release']
     previous = record['fallback']
     accepted = accepted_identity(value)
     require(
@@ -607,10 +612,16 @@ def rollback_running(value: dict, fallback: Callable | None) -> None:
     )
     require(
         previous['image_id'] == running['image_id']
-        and previous['deployment_sequence'] == binding['sequence']
-        and previous['uki_name'] == binding['uki_name'],
+        and previous['deployment_sequence'] < running['deployment_sequence'],
         'Rollback target differs from the authorized predecessor.',
     )
+    if not local:
+        binding = value['image_contract']['recovery']['binding']['release']
+        require(
+            previous['deployment_sequence'] == binding['sequence']
+            and previous['uki_name'] == binding['uki_name'],
+            'Rollback target differs from the authorized predecessor.',
+        )
     if intent:
         require(
             intent
