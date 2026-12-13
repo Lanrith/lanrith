@@ -184,9 +184,7 @@ def _pool_ranges(
 def recount(
     scopes: list[dict], totals: dict[int, int], deadline: float
 ) -> dict[tuple[int, int], int]:
-    # Legacy memfiles keep pool_id=0 even after renewal. Count live memfile
-    # rows by address only when the subnet counters include unattributed leases.
-    """Reconstruct occupancy for subnets that still contain leases without a pool ID."""
+    """Reconstruct occupancy by address when pool counters cannot be trusted."""
     ranges = _pool_ranges(scopes, totals)
     assigned = {(subnet, pool_id): 0 for subnet, pools in ranges.items() for pool_id, _, _ in pools}
     seen, counts = set(), dict.fromkeys(totals, 0)
@@ -232,12 +230,14 @@ def recount(
     raise ValueError(msg)
 
 
-def _sample(data: dict, key: str, *, initial_zero: bool = False) -> int:
+def _sample(
+    data: dict, key: str, *, initial_zero: bool = False, allow_negative: bool = False
+) -> int:
     # Kea first creates its allocation failure statistic on failure.
     if initial_zero and key not in data:
         return 0
     value = data[key][0][0]
-    if type(value) is not int or value < 0:
+    if type(value) is not int or (value < 0 and not allow_negative):
         msg = 'Invalid Kea statistic.'
         raise ValueError(msg)
     return value
@@ -255,10 +255,16 @@ def capacity(scopes: list[dict], response: dict, deadline: float) -> dict:
         number = scope['id']
         prefix = f'subnet[{number}].'
         measured = 0
+        needs_recount = False
         for pool in scope['pools']:
             pool_id = pool['pool-id']
             name = prefix + f'pool[{pool_id}].'
-            assigned = _sample(data, name + 'assigned-addresses')
+            # After a restart Kea can credit a lease to pool 0, then debit
+            # its configured pool on reclamation. Even a matching subnet
+            # total cannot make a negative pool count usable.
+            assigned = _sample(data, name + 'assigned-addresses', allow_negative=True)
+            if assigned < 0:
+                needs_recount = True
             measured += assigned
             pools.append(
                 {
@@ -269,7 +275,7 @@ def capacity(scopes: list[dict], response: dict, deadline: float) -> dict:
                 }
             )
         subnet_assigned = _sample(data, prefix + 'assigned-addresses')
-        if measured != subnet_assigned:
+        if needs_recount or measured != subnet_assigned:
             unclassified[number] = subnet_assigned
         subnets.append(
             {

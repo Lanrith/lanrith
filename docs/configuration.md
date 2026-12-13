@@ -529,8 +529,12 @@ sudo python3 lanrith/runtime/factory/policy_store.py --root /mnt/router-root --v
 
 The policy helper requires a synchronized kernel clock at startup and after a
 link replacement. If this image supplies clock synchronization, configure trusted
-upstreams in `services.ntp`. Without a synchronized clock the helper withholds
-grants. Test clock recovery alongside restoration of the policy interfaces.
+upstreams in `services.ntp`. While the kernel cannot supply synchronized time,
+the helper keeps grants closed and reports its wait through
+`systemctl show lanrith-policy-helper -p StatusText`. After synchronization it
+checks the saved policy timestamp and requires fresh bindings before declaring
+readiness. The reader must then collect fresh directory evidence. Test clock
+recovery alongside restoration of the policy interfaces.
 
 Enabling log delivery installs a one-minute heartbeat timer. After promotion, a
 dedicated unprivileged writer emits the accepted boot ID, selected EFI entry,

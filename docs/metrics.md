@@ -140,6 +140,12 @@ partial, oversized or invalid response omits the DHCP series and sets
 `metrics_query_success{collector="dhcp4"}` to zero. Out-of-pool reservations
 do not consume pool capacity. The collector receives no lease-reader group.
 
+After a restart, Kea can credit a saved lease to pool 0 and subtract it from
+the configured pool when the lease expires. If any assigned count for a pool
+is negative or the pool counts disagree with the subnet total, the observer
+recounts leases by address for the affected subnet. The recount must agree
+with the subnet total. A timeout or inconsistent lease list fails the query.
+
 ### Consumer rules
 
 The [example rules](../examples/monitoring/router.rules.yml) expect one
