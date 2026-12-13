@@ -123,3 +123,57 @@ class KeaObserverTests(unittest.TestCase):
             self.assertEqual(observer.recount(scopes, {7: 2}, 1), {(7, 10): 1})
             with self.assertRaises(ValueError):
                 observer.recount(scopes, {7: 3}, 1)
+
+    def test_negative_pool_assignment_recounts_the_whole_subnet(self) -> None:
+        """Reconcile reclaimed leases even when another pool masks the negative count."""
+        pools = [
+            {'pool-id': 10, 'pool': '192.0.2.10-192.0.2.19'},
+            {'pool-id': 20, 'pool': '192.0.2.20-192.0.2.29'},
+        ]
+        scopes = [{'id': 7, 'pools': pools}]
+        stats = {
+            'subnet[7].pool[10].assigned-addresses': [[-1]],
+            'subnet[7].pool[10].total-addresses': [[10]],
+            'subnet[7].pool[20].total-addresses': [[10]],
+            'subnet[7].declined-addresses': [[0]],
+        }
+        reclaimed = dict(ROW, **{'ip-address': '192.0.2.17', 'state': 2})
+        for rows, other_count, live in (([reclaimed], 0, 0), ([reclaimed, ROW], 2, 1)):
+            stats['subnet[7].assigned-addresses'] = [[live]]
+            stats['subnet[7].pool[20].assigned-addresses'] = [[other_count]]
+            response = {'result': 0, 'arguments': stats}
+            page = {'result': 0, 'arguments': {'leases': rows}}
+
+            with self.subTest(live=live), patch.object(observer, 'backend', return_value=page):
+                result = observer.capacity(scopes, response, 1)
+
+                self.assertEqual([pool['assigned'] for pool in result['pools']], [live, 0])
+
+    def test_negative_pool_assignment_requires_a_complete_recount(self) -> None:
+        """A failed recount cannot turn uncertain occupancy into a measured zero."""
+        scopes = [{'id': 7, 'pools': [{'pool-id': 10, 'pool': '192.0.2.10-192.0.2.19'}]}]
+        stats = {
+            'subnet[7].pool[10].assigned-addresses': [[-1]],
+            'subnet[7].pool[10].total-addresses': [[10]],
+            'subnet[7].assigned-addresses': [[0]],
+            'subnet[7].declined-addresses': [[0]],
+        }
+        response = {'result': 0, 'arguments': stats}
+
+        with (
+            patch.object(observer, 'backend', side_effect=TimeoutError),
+            self.assertRaises(TimeoutError),
+        ):
+            observer.capacity(scopes, response, 1)
+
+        for name in (
+            'assigned-addresses',
+            'pool[10].total-addresses',
+            'declined-addresses',
+            'v4-allocation-fail',
+        ):
+            invalid = {**stats, 'subnet[7].' + name: [[-1]]}
+            with self.subTest(name=name), patch.object(observer, 'backend') as backend:
+                with self.assertRaisesRegex(ValueError, 'Invalid Kea statistic'):
+                    observer.capacity(scopes, {'result': 0, 'arguments': invalid}, 1)
+                backend.assert_not_called()
