@@ -642,8 +642,8 @@ def render(value: dict, *, observer: dict | None = None, access_backend: str = '
         'MemoryMax=128M\nMemorySwapMax=0\nTasksMax=32\nLimitNOFILE=1024\n'
     )
     observation_order = _observation_socket(observer, device_units)
-    # The helper checks kernel time before it reports READY. A direct restart
-    # keeps dependent start jobs waiting while the clock is still unsynchronized.
+    # The sealed helper extends the startup timeout while it waits for kernel
+    # time. The reader stays ordered after READY and fresh binding validation.
     helper = (
         '[Unit]\nDescription=Enforce image-bounded directory policy\n'
         'Wants=lanrith-policy-reader.service\n'
