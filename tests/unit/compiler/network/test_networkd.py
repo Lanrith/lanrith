@@ -111,7 +111,7 @@ class NetworkTests(unittest.TestCase):
 
     def test_routed_allocations_and_on_link_provider(self) -> None:
         """Verify routed allocations and delivery through the on-link provider."""
-        self.value['uplink'].update(downstream_prefix='2001:db8:20::/48', delivery='routed')
+        self.value['uplink'].update(downstream_prefix='2001:db8:20::/48')
         lan = self.value['networks']['home']
         lan['addresses'].append('2001:db8:20:2::1/64')
         files = config.render(self.value)
@@ -122,6 +122,10 @@ class NetworkTests(unittest.TestCase):
         self.assertIn(guard, files['etc/nftables.conf'])
         self.value['uplink']['delivery'] = 'on_link'
 
+        with self.assertRaisesRegex(ReleaseError, r'networks\.home\.ipv6_delivery'):
+            config.render(self.value)
+
+        lan['ipv6_delivery'] = 'local'
         self.assertIn('RouterLifetimeSec=0', config.render(self.value)[HOME])
         lan['ipv6_delivery'] = 'routed'
 
@@ -130,6 +134,39 @@ class NetworkTests(unittest.TestCase):
 
         with self.assertRaisesRegex(ReleaseError, 'downstream allocation'):
             config.render(self.value)
+
+    def test_on_link_group_internet_needs_delivery(self) -> None:
+        """Catch dual-stack grants through groups as well as the Internet shorthand."""
+        self.value['uplink'].update(downstream_prefix='2001:db8:20::/48', delivery='on_link')
+        self.value['networks']['home']['addresses'].append('2001:db8:20:2::1/64')
+        self.value['groups'] = {
+            'clients': [{'network': 'home', 'addresses': ['192.168.10.0/24', '2001:db8:20:2::/64']}]
+        }
+        self.value['access'] = {
+            'rules': [{'action': 'allow', 'from': {'group': 'clients'}, 'to': 'uplink'}]
+        }
+
+        with self.assertRaisesRegex(ReleaseError, r'networks\.home\.ipv6_delivery'):
+            config.render(self.value)
+
+    def test_on_link_without_native_internet_keeps_local_default(self) -> None:
+        """Leave private destinations, IPv4 and return traffic independent of delivery."""
+        self.value['uplink'].update(downstream_prefix='2001:db8:20::/48', delivery='on_link')
+        self.value['networks']['home']['addresses'].append('2001:db8:20:2::1/64')
+        rule = {'action': 'allow', 'from': 'home', 'to': 'uplink'}
+        for change in (
+            {'family': 'ipv4'},
+            {'from': {'network': 'home', 'addresses': '192.168.10.0/24'}},
+            {'to': {'network': 'uplink', 'addresses': '2001:db8:feed::/64'}},
+            {'direction': 'reply'},
+            {'action': 'deny'},
+        ):
+            with self.subTest(change=change):
+                self.value['access'] = {'rules': [rule | change]}
+
+                files = config.render(self.value)
+
+                self.assertIn('RouterLifetimeSec=0', files[HOME])
 
     def test_only_selected_lan_advertises_selected_translator(self) -> None:
         """Advertise the chosen translator on the selected LAN only."""

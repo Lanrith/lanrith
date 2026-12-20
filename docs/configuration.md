@@ -72,6 +72,15 @@ Set `networks.<name>.ipv6_delivery: routed` when the upstream routes that LAN's
 assigned subnet to the router. With `uplink.delivery: on_link`, install a more
 specific upstream route for each routed LAN before selecting this option.
 Verify the upstream route lookup and return traffic for a fresh client address.
+
+When upgrading an on-link configuration, check each forwarding LAN with a global
+prefix from the downstream allocation. If an access rule allows new IPv6
+connections from that prefix to the whole internet, the build now requires
+an explicit `ipv6_delivery` on that LAN. This also applies to group rules and
+the internet shorthand. Choose `routed` for a subnet with a return route or
+`local` to keep native internet access disabled. IPv4-only grants and rules
+for specific upstream destinations do not require this choice.
+
 For on-link delivery, networkd installs a proxy NDP entry for each selected
 service address whenever the WAN appears. These addresses belong to the router
 while that link is configured, including when a local service is stopped.

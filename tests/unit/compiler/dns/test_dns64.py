@@ -179,6 +179,7 @@ class DNS64Tests(unittest.TestCase):
                     'delivery': 'on_link',
                 }
                 value['networks']['home']['ipv6'].update(ra=ra, gua=gua)
+                value['networks']['home']['ipv6_delivery'] = 'local'
                 if ra:
                     value['networks']['home']['pref64'] = 'nat64'
                 with self.subTest(ra=ra, gua=gua):

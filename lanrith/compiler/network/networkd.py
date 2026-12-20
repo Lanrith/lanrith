@@ -96,6 +96,54 @@ def local_routes(value: dict, key: str) -> list:
     return list(ip.collapse_addresses(routes))
 
 
+def _validate_on_link_internet(value: dict) -> None:
+    """Require a delivery choice when an Internet grant would be silently limited."""
+    if value['uplink'].get('delivery') != 'on_link':
+        return
+
+    candidates = {
+        network['name']: (key, provider_sources(value, network))
+        for key, network in value['networks'].items()
+        if network.get('forwarding', True) and 'ipv6_delivery' not in network
+    }
+    if not any(prefixes for _, prefixes in candidates.values()):
+        return
+
+    compiler = tun_policy.Compiler(value)
+    wan = value['hardware']['interfaces'][value['uplink']['interface']]['name']
+    for rule in intent.access(value)['rules']:
+        if (
+            rule['action'] != 'allow'
+            or rule.get('family') == 'ipv4'
+            or rule['protocol'] == 'icmp'
+            or rule.get('direction') == 'reply'
+            or 'new' not in rule.get('states', ['new'])
+        ):
+            continue
+
+        # A specific upstream service or a translator does not imply a
+        # default route. Match the native WAN view of the expanded rule.
+        if not any(
+            device == wan and prefix.prefixlen == 0
+            for entry in rule['to']
+            for device, prefix in compiler.targets(compiler.endpoint(entry, source=False), 6)
+        ):
+            continue
+
+        for entry in rule['from']:
+            source = compiler.endpoint(entry, source=True)
+            for device, prefix, _ in compiler.sources(source, 6):
+                if device not in candidates:
+                    continue
+                key, prefixes = candidates[device]
+                require(
+                    not any(prefix.overlaps(lan) for lan in prefixes),
+                    f'IPv6 internet access on {key} needs networks.{key}.ipv6_delivery '
+                    'with an on-link uplink. Choose routed when the upstream routes this '
+                    'prefix back to the router, or local to omit native internet forwarding.',
+                )
+
+
 def validate(value: dict) -> None:
     """Check IPv6 delivery, provider routes and translator advertisements."""
     uplink = value['uplink']
@@ -104,6 +152,7 @@ def validate(value: dict) -> None:
         and (not uplink.get('required_for_online') or required_uplink_families(uplink)),
         'A required uplink needs at least one enabled address family.',
     )
+    _validate_on_link_internet(value)
     compiler = None
     for network in value['networks'].values():
         require(

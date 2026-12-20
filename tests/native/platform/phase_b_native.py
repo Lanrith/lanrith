@@ -283,6 +283,7 @@ def _service_plane_declaration(args: argparse.Namespace) -> dict:
             'delivery': 'on_link',
         }
         value['networks']['home']['ipv6']['gua'] = True
+        value['networks']['home']['ipv6_delivery'] = 'local'
     value['networks']['home']['dhcp4']['pools'] = [
         '192.168.10.100-192.168.10.101',
         '192.168.10.104-192.168.10.105',

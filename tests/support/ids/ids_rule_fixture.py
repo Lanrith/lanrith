@@ -69,6 +69,7 @@ def replay(work: Path) -> int:
         'delivery': 'on_link',
     }
     value['networks']['home']['ipv6'] = {'subnet_id': 16, 'gua': True}
+    value['networks']['home']['ipv6_delivery'] = 'local'
     value['observability'] = {'ids': {'enabled': True}}
     yaml = ids.render(config.normalize(value))['etc/suricata/lanrith.yaml']
     (work / 'rules.yaml').write_text(yaml)

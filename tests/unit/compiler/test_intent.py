@@ -60,6 +60,7 @@ class IntentTests(unittest.TestCase):
                     }
                     lan = value['networks']['home']
                     lan['ipv6'] = {'subnet_id': 16, 'ra': ra, 'gua': gua}
+                    lan['ipv6_delivery'] = 'local'
                     if not ipv4:
                         del lan['ipv4'], lan['dhcp4']
                     with self.subTest(ipv4=ipv4, ra=ra, gua=gua):
