@@ -30,7 +30,7 @@
   },
   "custom_package_inputs": {
     "builders/apt-security.json": "328cd550f3270b439a83b19cd93b3adf9353a5edd8b9c6b4a2fd6318cd9dfb01",
-    "builders/build-inputs.lock": "e3e0d74d0928600b74b93f8434b678234035b729a08bc58df629f932c31c367d",
+    "builders/build-inputs.lock": "45af3b12931424ad8337299144511113e8bbf40dee78346d1b00ae915ef706d4",
     "builders/chrony-exporter/source.json": "e3dceb21317cd717698bec3c0866fba3d62a669c75909ae959c08d05f1eefebc",
     "builders/configure-apt-snapshots.sh": "651d153c8fd55ef69021499c714082ccd974b001672758a8b8b715ff9d72efce",
     "builders/install-apt-security.sh": "5cb8a3f3bfde639d1fc0f6dd2713b77508c1cd634164d590ff2d5b8993c76b4e",
@@ -56,10 +56,10 @@
     "builders/verify-apt-snapshots.sh": "4e469c005f43b688d69aa0ee295ed51b98a05ce61c5d7f1d737c3dc6780f48e8"
   },
   "debian_release_sha256": "4a04448a82727a76452dbe2473b50f3d1f9ec5421fe7f3457b2b03b8673b1e8d",
-  "debian_snapshot": "20261212T110000Z",
+  "debian_snapshot": "20261220T050000Z",
   "distribution": "debian",
   "release": "trixie",
   "schema": 1,
-  "security_release_sha256": "25d5eaf4493c2a5c7e82b80a462664d448af2ab8d359db58674201bf52dddff8",
-  "security_snapshot": "20261212T110000Z"
+  "security_release_sha256": "f96e4237d5dd5ba127e20acbcf30c02f57f2b396c8b17b406db377850e4849e4",
+  "security_snapshot": "20261220T050000Z"
 }
