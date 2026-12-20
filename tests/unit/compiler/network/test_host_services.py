@@ -35,6 +35,45 @@ def static_minimal() -> dict:
 class HostServiceBuildTests(unittest.TestCase):
     """Match host DHCP enforcement and Kea resource limits to the compiled service."""
 
+    def test_networkd_leaves_private_link_local_addresses_to_the_runtime(self) -> None:
+        """Networkd creates the veth while the private runtime owns both link addresses."""
+        files = config.render(minimal())
+
+        for name, side, suffix in (('lr-services', 'host', 1), ('lr-host', 'peer', 2)):
+            network = files[f'etc/systemd/network/05-lanrith-{name}.network']
+            commands = files[f'etc/lanrith/service-network/{side}.ip']
+
+            self.assertIn(f'Name={name}\n', network)
+            self.assertIn('[Link]\nUnmanaged=yes\n', network)
+            self.assertNotIn('LinkLocalAddressing=no', network)
+            self.assertIn(f'address add fe80::{suffix}/64 dev {name} nodad\n', commands)
+
+    def test_private_neighbors_cover_only_the_opposite_ipv6_endpoints(self) -> None:
+        """Every private peer has one immutable MAC, including all service listeners."""
+        files = config.render(minimal())
+        plane = json.loads(files['usr/share/lanrith/service-plane.json'])
+        host, peer = plane['macs']
+
+        for side, mac, targets in (
+            (
+                'host',
+                peer,
+                {'fd42:1234:5678:fe02::2', 'fd42:1234:5678:fe02::10', 'fd42:1234:5678:fe02::40'},
+            ),
+            ('peer', host, {'fd42:1234:5678:fe02::1'}),
+        ):
+            commands = files[f'etc/lanrith/service-network/{side}.ip'].splitlines()
+            neighbors = [line for line in commands if line.startswith('neigh ')]
+            link = plane['host_link' if side == 'host' else 'service_link']
+
+            self.assertCountEqual(
+                neighbors,
+                [
+                    f'neigh replace {target} lladdr {mac} dev {link} nud permanent'
+                    for target in targets
+                ],
+            )
+
     def test_native_kea_workers_and_queue_fit_the_fixed_service_envelope(self) -> None:
         """Keep Kea's workers and queue within the service resource limits."""
         value = config.normalize(static_minimal())

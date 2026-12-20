@@ -13,6 +13,31 @@ from tests.support.network.intent import minimal
 class UnboundTests(unittest.TestCase):
     """Verify the generated host and service-namespace resolver configurations."""
 
+    def test_forwarders_retry_after_a_cold_wan_without_changing_trust(self) -> None:
+        """Keep upstream failure state short for both plaintext and authenticated forwards."""
+        address = '2001:db8:9::53'
+        tls = {
+            'trust': 'system',
+            'upstreams': [{'address': address, 'authentication_name': 'resolver.example.org'}],
+        }
+        for options in ({'upstreams': [address]}, {'tls_forwarding': tls}):
+            with self.subTest(options=options):
+                value = minimal()
+                value['services']['dns'] = {'enabled': True, **options}
+
+                resolver = config.render(value)['etc/unbound/unbound.conf.d/lanrith.conf']
+                server, forward = resolver.split('forward-zone:', 1)
+
+                self.assertIn('infra-keep-probing: yes\n', server)
+                self.assertIn('infra-host-ttl: 30\n', server)
+                self.assertIn('infra-cache-max-rtt: 4000\n', server)
+                self.assertIn('forward-addr: ' + address, forward)
+                self.assertNotIn('forward-first: yes', forward)
+                self.assertNotIn('val-permissive-mode: yes', server)
+                if 'tls_forwarding' in options:
+                    self.assertIn('forward-tls-upstream: yes', forward)
+                    self.assertIn('@853#resolver.example.org', forward)
+
     def test_host_and_namespace_resolvers_use_specific_paths(self) -> None:
         """Host and namespace resolvers use specific paths."""
         value = minimal()

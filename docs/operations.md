@@ -114,6 +114,35 @@ Advisory observation timers continue to run independently. Check the monitoring
 results and `systemctl --failed` to inspect failures on an accepted boot.
 Staging starts a fresh health check before writing the new slot.
 
+## Qualifying network recovery
+
+Check policy separately from core health. The router monitors policy units
+when metrics are enabled. Use `systemctl show lanrith-policy-helper -p StatusText`
+to distinguish an unsynchronized clock from a ready helper. A running Chrony
+service can serve local clients while it is still acquiring time. An accepted
+boot alone says nothing about directory grants or upstream reachability.
+
+Exercise these failures in an isolated candidate VM with a client on each
+network class and a controllable WAN. Use a fresh query name for each
+forwarding test so a cached answer cannot hide an outage.
+
+1. Cold boot with the WAN disconnected, no synchronized time and no policy
+   helper. Check configured DHCP, local DNS over IPv4 and IPv6, and the NTP
+   listener. Check that the configured core units reach readiness.
+2. Restore WAN access while keeping the clock unsynchronized and policy
+   unavailable. Verify allowed internet traffic and fresh DNS answers. Check
+   explicit denies, managed networks without bindings and directory-only
+   rules remain blocked. Include NAT64 where configured.
+3. Allow time and directory synchronization. Check fresh bindings and grants,
+   then stop policy. Repeat the positive and negative client checks.
+4. Disconnect all DNS forwarders until queries fail. Reconnect them and
+   require a new answer within 45 seconds with the same resolver process.
+   Repeat after a WAN flap and after removing the private host link-local
+   address and flushing dynamic neighbours in the VM.
+
+Keep the accepted fallback available. Investigate any failed client probe
+before a hardware rollout.
+
 ## Service credential provisioning
 
 A basic Lanrith installation needs no service credentials. Supply a credential

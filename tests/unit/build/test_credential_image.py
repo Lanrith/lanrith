@@ -133,6 +133,18 @@ class ImageCredentialsTests(unittest.TestCase):
             installed = json.loads((tree / 'usr/share/lanrith/installed.json').read_bytes())
 
             self.assertEqual(installed['credential_delivery'], 'image')
+            units = tree / 'usr/lib/systemd/system'
+            wants = units / 'multi-user.target.wants'
+            required = units / 'boot-complete.target.requires'
+            self.assertTrue((wants / 'lanrith-policy-start.timer').is_symlink())
+            for worker in ('guards', 'bootstrap', 'bindings', 'helper', 'reader'):
+                name = f'lanrith-policy-{worker}.service'
+                self.assertTrue((units / name).is_file())
+                self.assertFalse((wants / name).is_symlink())
+                self.assertFalse((required / name).is_symlink())
+                self.assertNotIn(name, (units / 'lanrith-health.service').read_text())
+                self.assertIn(name, (root / 'work/mkosi.postinst').read_text())
+
             for item in credential_config.catalog(value)['credentials']:
                 path = tree / item['path'].lstrip('/')
 

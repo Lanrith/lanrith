@@ -55,18 +55,23 @@ def require_runtime(value: dict, target_facts: dict | None = None) -> None:
     require(not missing, 'Runtime implementation is not admitted for: ' + ', '.join(missing) + '.')
 
 
+def policy_services(value: dict) -> list[str]:
+    """Monitor the policy stack separately from mandatory boot readiness."""
+    if not value.get('identity', {}).get('policy', {}).get('enabled'):
+        return []
+    return [
+        'lanrith-policy-guards.service',
+        'lanrith-policy-bootstrap.service',
+        'lanrith-policy-bindings.service',
+        'lanrith-policy-helper.service',
+        'lanrith-policy-reader.service',
+    ]
+
+
 def _routing_and_identity_units(value: dict) -> list[str]:
     units = []
     if value.get('routing', {}).get('bgp', {}).get('enabled'):
         units.append('frr.service')
-    if value.get('identity', {}).get('policy', {}).get('enabled'):
-        units += [
-            'lanrith-policy-guards.service',
-            'lanrith-policy-bootstrap.service',
-            'lanrith-policy-bindings.service',
-            'lanrith-policy-helper.service',
-            'lanrith-policy-reader.service',
-        ]
     if value.get('identity', {}).get('radius', {}).get('enabled'):
         units.append('freeradius.service')
     if authoritative.active(value):
@@ -160,6 +165,8 @@ def required_units(
 def advisory_timers(value: dict) -> list:
     """List the timers observed without making them mandatory for readiness."""
     timers = []
+    if policy_services(value):
+        timers.append('lanrith-policy-start.timer')
     observability = value.get('observability', {})
     if observability.get('ids', {}).get('enabled'):
         timers.append('lanrith-ids-rotate.timer')

@@ -297,22 +297,35 @@ def network_commands(plane: dict) -> dict[str, str]:
             for address in endpoints
         ]
 
+    def neighbors(link: str, mac: str, remote: list[str]) -> list[str]:
+        # This private veth has exactly one verified peer. Keep service
+        # traffic independent of IPv6 neighbour discovery and its cache.
+        return [
+            f'neigh replace {ip.ip_interface(address).ip} lladdr {mac} dev {link} nud permanent'
+            for address in remote
+            if ':' in address
+        ]
+
     endpoints = [
         f'{addr}/{ip.ip_address(addr).max_prefixlen}'
         for group in plane['endpoints'].values()
         for addr in group
     ]
+    host_mac, peer_mac = plane['macs']
+    peer_addresses = [*plane['peer_addresses'], *endpoints]
     batches = {
         'host': [
             f'link set dev {host} addrgenmode none',
             *addresses(host, ['fe80::1/64', *plane['host_addresses']]),
             f'link set dev {host} up',
+            *neighbors(host, peer_mac, peer_addresses),
         ],
         'peer': [
             f'link set dev {peer} addrgenmode none',
             'link set lo up',
-            *addresses(peer, ['fe80::2/64', *plane['peer_addresses'], *endpoints]),
+            *addresses(peer, ['fe80::2/64', *peer_addresses]),
             f'link set dev {peer} up',
+            *neighbors(peer, host_mac, plane['host_addresses']),
         ],
     }
     routes = [

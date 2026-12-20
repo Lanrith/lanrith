@@ -363,7 +363,9 @@ def router_manifest(
         {
             'schema': 1,
             'units': sorted(
-                set(runtime_plan.required_units(value)) | set(runtime_plan.advisory_timers(value))
+                set(runtime_plan.required_units(value))
+                | set(runtime_plan.advisory_timers(value))
+                | set(runtime_plan.policy_services(value))
             ),
             'interfaces': sorted(
                 {

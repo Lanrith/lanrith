@@ -587,7 +587,9 @@ class _Workspace:
             textfiles = self.metadata / 'metrics'
             textfiles.mkdir()
             metric_policy['state_directory'] = installed['state_directory']
-            metric_policy['units'] = enabled
+            metric_policy['units'] = sorted(
+                set(enabled) | set(runtime_plan.policy_services(self.value))
+            )
             (textfiles / 'image.prom').write_text(
                 image_info(installed) + selected_series(metric_policy)
             )
@@ -641,11 +643,13 @@ class _Workspace:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.symlink_to('/usr/lib/systemd/system/' + unit)
 
-        auxiliaries = (
-            {'lanrith-policy-helper-requests.socket', 'lanrith-policy-helper-status.socket'}
-            if self.value.get('identity', {}).get('policy', {}).get('enabled')
-            else set()
-        )
+        # Unmask the complete stack, but only start it through its timer and
+        # socket/device activation. No policy worker orders multi-user.target.
+        auxiliaries = set(runtime_plan.policy_services(self.value))
+        if auxiliaries:
+            auxiliaries.update(
+                {'lanrith-policy-helper-requests.socket', 'lanrith-policy-helper-status.socket'}
+            )
         if self.value['services'].get('discovery', {}).get('enabled'):
             auxiliaries.add('avahi-daemon.socket')
         if 'host_key_credential' not in self.value['administration']:

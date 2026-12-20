@@ -114,6 +114,10 @@ def render(
         '  access-control: 127.0.0.0/8 allow\n  access-control: ::1/128 allow\n'
         '  access-control: 0.0.0.0/0 refuse\n  access-control: ::/0 refuse\n'
     )
+    if dns.get('upstreams') or dns.get('tls_forwarding'):
+        # A cold or disconnected WAN can exhaust every forwarder. Continue
+        # probing on demand and bound how long a failed path is remembered.
+        text += '  infra-keep-probing: yes\n  infra-host-ttl: 30\n  infra-cache-max-rtt: 4000\n'
     text += f'  access-control: {source}/32 allow\n'
     for endpoint in plane['endpoints']['dns']:
         text += '  interface: ' + endpoint + '\n'
