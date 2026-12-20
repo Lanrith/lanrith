@@ -20,7 +20,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import tomllib
 
 from automation.dependencies.published_go import findings
-from lanrith.build.packages import advisories, go_security, npm_advisories, published, remediation
+from lanrith.build.packages import (
+    advisories,
+    embedded,
+    go_security,
+    npm_advisories,
+    published,
+    remediation,
+)
 from lanrith.build.packages.sbom import go_modules
 from lanrith.contracts.release.release import canonical, file_record, require
 
@@ -182,22 +189,9 @@ def _stage_pam(work: Path, output: Path, pin: dict) -> dict:
     }
 
 
-def _embedded_file(binary: Path, pin: dict, destination: Path) -> None:
-    with binary.open('rb') as source, destination.open('xb') as target:
-        source.seek(pin['offset'])
-        remaining = pin['size']
-        while remaining:
-            block = source.read(min(1024 * 1024, remaining))
-            require(block, 'Incomplete embedded vendor artifact.')
-            remaining -= target.write(block)
-    require(
-        file_record(destination)['sha256'] == pin['sha256'], 'Embedded vendor artifact differs.'
-    )
-
-
 def _java_queries(work: Path, beyla: Path, pin: dict) -> list:
     deployed = work / 'embedded.jar'
-    _embedded_file(beyla, pin['embedded_java'], deployed)
+    embedded.extract(beyla, pin['embedded_java'], deployed)
     reference = published.fetch(pin['java_agent'], work / 'release.jar')
 
     # Grafana's JARs have different application resources. Verify every shaded
@@ -229,7 +223,7 @@ def _stage_alloy(work: Path, output: Path, pin: dict, scanner: str) -> dict:
     run('dpkg-deb', '--extract', package, work / 'alloy')
     binary = work / 'alloy/usr/bin/alloy'
     beyla = output / 'alloy-beyla.scan'
-    _embedded_file(binary, pin['beyla'], beyla)
+    embedded.extract(binary, pin['beyla'], beyla)
     modules, scan = _vendor_go(
         binary,
         scanner,
@@ -243,6 +237,7 @@ def _stage_alloy(work: Path, output: Path, pin: dict, scanner: str) -> dict:
         {
             'github.com/grafana/beyla/v3': pin['beyla_commit'],
             'go.opentelemetry.io/obi': pin['obi_commit'],
+            'go.opentelemetry.io/obi/cmd/obi/configbridge': pin['beyla_commit'],
         },
     )
     java_queries = _java_queries(work, beyla, pin)
@@ -264,6 +259,7 @@ def _stage_alloy(work: Path, output: Path, pin: dict, scanner: str) -> dict:
         'modules': modules,
         'beyla': {
             'binary_sha256': pin['beyla']['sha256'],
+            'zstd': pin['beyla']['zstd'],
             'commit': pin['beyla_commit'],
             'obi_commit': pin['obi_commit'],
             'modules': nested,

@@ -110,7 +110,7 @@ class _PackageGraph:
         self.depends(
             beyla,
             'Git',
-            'https://github.com/grafana/opentelemetry-ebpf-instrumentation',
+            'https://github.com/open-telemetry/opentelemetry-ebpf-instrumentation',
             report['beyla']['obi_commit'],
         )
         for module in report['beyla']['modules']:

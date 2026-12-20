@@ -41,7 +41,7 @@
     "builders/mkosi/go-toolchain.json": "1dd4794e8834b222ccca625463e2874aa7eff4d505e93e286839e6e7a4cb5b9b",
     "builders/mkosi/ids-package.json": "d748b768d1cbf2e6469bbdb0b0cacb7bcccb0611f9057cceb0c16fce120d36a1",
     "builders/node-exporter/source.json": "d04f13a6a8ccd901e952d20714763d4e2a1ce70360303d22cfb16bb289f4a1a7",
-    "builders/published-packages.json": "fa39cd5ba6b1b894d4dfb4706662ffbbf123f934153df26c192892584ad5f9cf",
+    "builders/published-packages.json": "a9306a84d8416f32fe9f68dce90918a2982ee04075ad4619203b70b82f9646c7",
     "builders/snapshot-transports.json": "1224843210d30cd8f6e2a6c824ae7927369cde116c2463ec12cbf39c16edfd33",
     "builders/snapshots/bookworm-security.InRelease": "0f619d2c907f5015e1c9f4d270545bff780ab9af40c6d0f020b1562ea3bcdd08",
     "builders/snapshots/bookworm.InRelease": "77737fa4b34f2693e982cc9ee35736816c35a7778fc2d326cc1bbf5b301fe1aa",
