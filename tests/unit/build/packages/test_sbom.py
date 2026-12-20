@@ -94,6 +94,7 @@ class SbomTests(unittest.TestCase):
         for required in (
             'example.invalid/shared',
             'example.invalid/embedded',
+            'https://github.com/open-telemetry/opentelemetry-ebpf-instrumentation',
             '@example/ui',
             'example:agent',
             'example-crate',

@@ -599,6 +599,10 @@ class AssemblyTests(unittest.TestCase):
 
             self.assertIn('Requires=lanrith-factory.service\n', early)
             self.assertIn('After=lanrith-factory.service\n', early)
+            hold = (initrd_units / 'emergency.service.d/60-lanrith-recovery.conf').read_text()
+            self.assertIn('ExecStartPre=-/usr/bin/lanrith-factory explain-stop\n', hold)
+            self.assertIn('StandardOutput=tty\nTTYPath=/dev/console\n', hold)
+            self.assertIn('ExecStart=/usr/bin/sleep infinity\n', hold)
 
             provision = (initrd_units / 'lanrith-factory.service').read_text()
 

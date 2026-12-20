@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 import subprocess
 import tarfile
 from pathlib import Path, PurePosixPath
@@ -32,10 +33,11 @@ REQUIRED_BINARIES = {
 class PayloadReader:
     """Limit the total decompressed data consumed from a package."""
 
-    def __init__(self, stream: BinaryIO) -> None:
+    def __init__(self, stream: BinaryIO, size: int = 512 * 1024 * 1024) -> None:
         """Start a new byte budget for this payload."""
         self.stream = stream
-        self.remaining = 512 * 1024 * 1024
+        require(0 < size <= 512 * 1024 * 1024, 'Invalid component payload size.')
+        self.remaining = size
 
     def read(self, size: int) -> bytes:
         """Read the next chunk and reject data beyond the remaining budget."""
@@ -43,6 +45,24 @@ class PayloadReader:
         self.remaining -= len(data)
         require(self.remaining >= 0, 'Component package payload exceeds the inspection limit.')
         return data
+
+
+def unpack_zstd(source: BinaryIO, destination: BinaryIO, size: int) -> None:
+    """Decode a verified vendor frame under the reviewed output and window limits."""
+    with (
+        subprocess.Popen(
+            ['/usr/bin/zstd', '--decompress', '--stdout', '--memory=512MB'],
+            stdin=source,
+            stdout=subprocess.PIPE,
+        ) as process,
+        process.stdout,
+    ):
+        reader = PayloadReader(process.stdout, size)
+        shutil.copyfileobj(reader, destination)
+        require(
+            process.wait(timeout=30) == 0 and reader.remaining == 0,
+            'Incomplete compressed component payload.',
+        )
 
 
 def validate_binaries(component: str, packages: Iterable[str | Path]) -> list[str]:

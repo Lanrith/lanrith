@@ -122,6 +122,39 @@ class MinimizationTests(unittest.TestCase):
             self.assertGreater(result['removed_bytes'], 0)
             self.assertFalse(result['runtime_package_installation'])
 
+    @unittest.skipUnless(Path('/usr/bin/zstd').is_file(), 'Requires the builder zstd tool.')
+    def test_compressed_scan_subject_matches_one_frame_and_the_reviewed_binary(self) -> None:
+        """Check the compressed bytes, the decoded scan subject and the output limit."""
+        data = b'independently scanned payload' * 5000
+        frame = subprocess.run(
+            ['/usr/bin/zstd', '--stdout'], input=data, capture_output=True, check=True
+        ).stdout
+        compressed = {'offset': 3, 'size': len(frame), 'sha256': hashlib.sha256(frame).hexdigest()}
+        digest = hashlib.sha256(data).hexdigest()
+        pin = {'zstd': compressed, 'size': len(data), 'sha256': digest}
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            binary, subject = root / 'binary', root / 'subject'
+            binary.write_bytes(b'elf' + frame + b'suffix')
+
+            embedded.extract(binary, pin, subject)
+
+            self.assertEqual(subject.read_bytes(), data)
+            self.assertEqual(embedded.verify(binary, subject, digest, zstd=compressed), pin)
+
+            for size in (len(data) - 1, len(data) + 1):
+                with self.subTest(size=size), self.assertRaises(ReleaseError):
+                    embedded.extract(binary, dict(pin, size=size), root / str(size))
+
+            with self.assertRaises(ReleaseError):
+                embedded.extract(binary, dict(pin, sha256='0' * 64), root / 'wrong-digest')
+
+            for invalid in (frame[:-1], frame + frame, b'x' + frame[1:]):
+                binary.write_bytes(b'elf' + invalid)
+                with self.assertRaises(ReleaseError):
+                    embedded.verify(binary, subject, digest, zstd=compressed)
+
     def test_scan_sidecar_must_match_the_unique_embedded_bytes(self) -> None:
         """Scan sidecar must match the unique embedded bytes."""
         with tempfile.TemporaryDirectory() as temporary:

@@ -208,8 +208,14 @@ def _archive_inventory(archive: tarfile.TarFile) -> dict[str, tarfile.TarInfo]:
 
 
 def _archive_scanned_binaries(
-    archive: tarfile.TarFile, names: dict, directory: Path, scan_names: set[str], subjects: dict
+    archive: tarfile.TarFile,
+    names: dict,
+    directory: Path,
+    subjects: dict,
+    *,
+    beyla_frame: dict | None,
 ) -> dict:
+    scan_names = subjects.keys() - {'alloy-beyla'}
     with (
         tarfile.open(directory / 'go-binaries.tar.gz', 'w:gz') as binaries,
         tempfile.TemporaryDirectory(prefix='embedded-subject.', dir=directory) as temporary,
@@ -238,7 +244,9 @@ def _archive_scanned_binaries(
             'Installed Alloy changed while binding its embedded scan subject.',
         )
         subject = directory / 'alloy-beyla.scan'
-        embedded_record = embedded.verify(installed_alloy, subject, subjects['alloy-beyla'])
+        embedded_record = embedded.verify(
+            installed_alloy, subject, subjects['alloy-beyla'], zstd=beyla_frame
+        )
         scan_member = tarfile.TarInfo('alloy-beyla')
         scan_member.size = subject.stat().st_size
         scan_member.mode = 0o644
@@ -330,7 +338,13 @@ def main() -> None:
             set(subjects) == scan_names | {'alloy-beyla'},
             'Custom binary scan coverage is incomplete.',
         )
-        embedded_record = _archive_scanned_binaries(archive, names, directory, scan_names, subjects)
+        embedded_record = _archive_scanned_binaries(
+            archive,
+            names,
+            directory,
+            subjects,
+            beyla_frame=custom['components']['alloy']['beyla'].get('zstd'),
+        )
     _audit_debian_packages(args, directory)
     stamp = dt.datetime.now(dt.UTC).isoformat()
     digest = file_record(directory / 'inventory.json')['sha256']

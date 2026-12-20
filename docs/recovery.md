@@ -42,23 +42,49 @@ This credential is separate from root login and works with
 
 ## Firmware trust and maintenance
 
-New installer media install owner-signed systemd-boot at both
-`EFI/BOOT/BOOTX64.EFI` and `EFI/systemd/systemd-bootx64.efi`. Enroll the
-image signing certificate in the target firmware's allowed image database
-(`db`). PK and KEK authorize database changes. The PCR signing authority
-authorizes the UKI measurements used for encrypted-state unlock. Keep the
+The firmware checks the first executable against its allowed database (`db`)
+and revocations (`dbx`). Only shim reads the Machine Owner Key (MOK) list.
+The PCR policy key authorizes measured boot for encrypted state. Keep the
 offline state recovery key available independently.
 
-For a target that needs vendor shim, set `hardware.boot.removable_shim_sha256`
-to the SHA-256 digest of the exact approved signed shim binary. This selects
-shim at the removable entry. The builder checks that pin and verifies the
-owner signatures on the installed systemd-boot, shim's second stage, and UKI.
-The target must authorize shim in firmware and the owner-signed second stage
-through shim. If the target must also boot the canonical systemd-boot entry
-directly, authorize its signer in firmware db. Test the planned db, dbx, MOK
-and SBAT state on each required entry before installation or maintenance. A/B
-staging writes the candidate UKI to the ESP. Changing an existing loader
-chain requires a separately qualified maintenance step.
+### First install with factory keys
+
+Use the template's `hardware.boot.removable_shim_sha256` profile on x86-64
+systems that allow the Microsoft third-party UEFI CA signing Debian shim.
+Some Windows-only profiles omit that authority. Check the manufacturer's
+firmware settings if the firmware rejects the USB before shim starts.
+Keep Secure Boot enabled in User Mode. Never clear the TPM or firmware keys.
+
+The builder checks the approved SHA-256 pin on `EFI/BOOT/BOOTX64.EFI` on both
+the installer and the installed disk. Shim starts the owner-signed systemd-boot
+at `EFI/BOOT/grubx64.efi`. The builder also checks the signed UKI, canonical
+loader, MokManager and public enrollment certificate on each EFI partition.
+This profile disables automatic firmware key enrollment.
+
+1. Verify the release with your independent `trust/boot.crt`. Record its
+   certificate fingerprint before booting. Use
+   `openssl x509 -in trust/boot.crt -noout -fingerprint -sha256`.
+   Older MokManager displays a 20-byte fingerprint. Use `-sha1` for that
+   display comparison after verifying the release.
+2. Boot the USB's default UEFI entry. If the certificate is already enrolled,
+   proceed to the installer. On a new machine, shim may first display
+   **Verification failed (0x1A) Security Violation**. Acknowledge it and
+   press a key when prompted to enter **Perform MOK management**.
+3. Select **Enroll key from disk**, the USB EFI partition and `LANRITH.CER`
+   in its root. View the key and compare the fingerprint to your independent
+   record. Stop on any mismatch. Confirm **Continue**, **Yes**, then **Reboot**.
+4. Boot the USB again and follow the [installer instructions](operations.md#prepare-an-installer-or-update).
+   After installation, select the disk's default UEFI entry through shim.
+   Keep using the same owner certificate for future releases.
+
+### Direct firmware trust
+
+Omitting the shim pin selects the existing direct boot profile. Firmware
+must authorize the owner-signed systemd-boot in `db`. Selecting the canonical
+`EFI/systemd/systemd-bootx64.efi` directly also requires this trust, even
+with a MOK enrolled. Test the planned db, dbx, MOK and SBAT state before
+installation or maintenance. A/B staging replaces the candidate UKI and
+leaves the installed bootloader chain in place.
 
 Firmware changes can change PCR 7 and prevent TPM unlock. Rehearse firmware and
 trust changes on disposable hardware, retain your offline state recovery key, and

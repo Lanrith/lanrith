@@ -823,11 +823,27 @@ def guided_install(bootstrap: dict, boot: str, partition: str, console: Consoles
         time.sleep(60)
 
 
+def explain_stop() -> None:
+    """Show the operator a safe diagnostic after emergency isolation stops the boot jobs."""
+    try:
+        secure_boot()
+    except (OSError, ReleaseError):
+        message = (
+            'Lanrith installer stopped because UEFI Secure Boot could not be verified.\n'
+            'Enable Secure Boot in User Mode and restart from the USB. Keep the firmware keys.'
+        )
+    else:
+        message = 'Lanrith installer stopped. Check the boot errors and verify the installer USB.'
+    sys.stdout.write('\n' + message + '\n')
+
+
 def main(arguments: Sequence[str] | None = None) -> int:
     """Run the physically authorized installation from independent media."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=('provision',))
-    parser.parse_args(arguments)
+    parser.add_argument('command', choices=('provision', 'explain-stop'))
+    if parser.parse_args(arguments).command == 'explain-stop':
+        explain_stop()
+        return 0
     try:
         provision()
     except (ReleaseError, OSError, ValueError, KeyError, subprocess.SubprocessError) as error:

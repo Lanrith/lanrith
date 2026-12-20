@@ -818,6 +818,10 @@ class _Workspace:
         if self.certificate is None:
             text += 'SecureBoot=no\n'
         else:
+            if shim == 'signed':
+                # Enrollment is a physical decision in MokManager. Never provision
+                # firmware PK, KEK or db from this profile, even in Setup Mode.
+                text += 'SecureBootAutoEnroll=no\n'
             text += (
                 f'Verity=signed\nSecureBoot=yes\nSecureBootKey={self.private_key}\n'
                 f'SecureBootCertificate={self.certificate}\n'
@@ -1192,9 +1196,10 @@ def install_factory_runtime(initrd_overlay: Path, *, policy: bool = False) -> No
     emergency = initrd_units / 'emergency.service.d/60-lanrith-recovery.conf'
     emergency.parent.mkdir(parents=True)
     emergency.write_text(
-        '[Unit]\nDescription=Hold for independent recovery media\n[Service]\nType=exec\n'
+        '[Unit]\nDescription=Lanrith installer stopped\n[Service]\nType=exec\n'
+        'ExecStartPre=-/usr/bin/lanrith-factory explain-stop\n'
         'ExecStart=\nExecStart=/usr/bin/sleep infinity\n'
-        'StandardInput=null\nStandardOutput=journal+console\nStandardError=journal+console\n'
+        'StandardInput=null\nStandardOutput=tty\nTTYPath=/dev/console\nStandardError=journal+console\n'
     )
     link = (
         initrd_overlay
@@ -1372,7 +1377,7 @@ def run(destination: Path) -> None:
         (destination / 'mkosi.extra/usr/share/lanrith/installed.json').read_bytes()
     )
     if 'removable_shim_sha256' in installed['boot']:
-        manager = Path('/usr/lib/shim/mmx64.efi.signed')
+        manager = boot_policy.MOK_MANAGER
         require(manager.is_file(), 'The admitted builder lacks the signed MOK enrollment manager.')
         result = subprocess.run(
             [build_tool('sbverify'), '--list', str(manager)],
@@ -1380,10 +1385,16 @@ def run(destination: Path) -> None:
             capture_output=True,
             timeout=15,
         )
-        require(result.returncode == 0, 'MOK enrollment manager signature metadata is unavailable.')
-        target = destination / 'mkosi.extra/efi/EFI/BOOT/mmx64.efi'
+        require(
+            result.returncode == 0 and b'image signature issuers:' in result.stdout,
+            'MOK enrollment manager signature metadata is unavailable.',
+        )
+        esp = destination / 'mkosi.extra/efi'
+        target = esp / 'EFI/BOOT/mmx64.efi'
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(manager, target)
+        owner = destination / 'mkosi.extra/usr/share/lanrith/owner.crt'
+        (esp / 'LANRITH.CER').write_bytes(boot_policy.enrollment_certificate(owner))
     result = subprocess.run(
         [
             build_tool('mkosi'),
@@ -1520,23 +1531,33 @@ def verify_efi_entries(image: str, certificate: Path, boot: dict, copied_uki: Pa
 
     def copy_entry(entry: str) -> str:
         subprocess.run(
-            [build_tool('mcopy'), '-o', '-i', image, '::/EFI/' + entry, str(loader)],
+            [build_tool('mcopy'), '-o', '-i', image, '::/' + entry, str(loader)],
             check=True,
             timeout=30,
         )
         return release.file_record(loader)['sha256']
 
-    canonical = copy_entry('systemd/systemd-bootx64.efi')
+    canonical = copy_entry('EFI/systemd/systemd-bootx64.efi')
     subprocess.run([*verify, str(loader)], check=True, capture_output=True, timeout=30)
     shim = boot.get('removable_shim_sha256')
     require(
-        copy_entry('BOOT/BOOTX64.EFI') == (shim or canonical),
+        copy_entry('EFI/BOOT/BOOTX64.EFI') == (shim or canonical),
         'Removable EFI loader differs from its selected trust profile.',
     )
     if shim:
         require(
-            copy_entry('BOOT/grubx64.efi') == canonical,
+            copy_entry('EFI/BOOT/grubx64.efi') == canonical,
             'Shim second stage differs from signed systemd-boot.',
+        )
+        require(
+            copy_entry('EFI/BOOT/mmx64.efi')
+            == release.file_record(boot_policy.MOK_MANAGER)['sha256'],
+            'MokManager differs from the admitted builder.',
+        )
+        require(
+            copy_entry('LANRITH.CER')
+            == hashlib.sha256(boot_policy.enrollment_certificate(certificate)).hexdigest(),
+            'MOK enrollment certificate differs from the owner boot certificate.',
         )
 
 

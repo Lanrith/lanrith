@@ -30,7 +30,7 @@
   },
   "custom_package_inputs": {
     "builders/apt-security.json": "328cd550f3270b439a83b19cd93b3adf9353a5edd8b9c6b4a2fd6318cd9dfb01",
-    "builders/build-inputs.lock": "e3e0d74d0928600b74b93f8434b678234035b729a08bc58df629f932c31c367d",
+    "builders/build-inputs.lock": "45af3b12931424ad8337299144511113e8bbf40dee78346d1b00ae915ef706d4",
     "builders/chrony-exporter/source.json": "e3dceb21317cd717698bec3c0866fba3d62a669c75909ae959c08d05f1eefebc",
     "builders/configure-apt-snapshots.sh": "651d153c8fd55ef69021499c714082ccd974b001672758a8b8b715ff9d72efce",
     "builders/install-apt-security.sh": "5cb8a3f3bfde639d1fc0f6dd2713b77508c1cd634164d590ff2d5b8993c76b4e",
@@ -41,7 +41,7 @@
     "builders/mkosi/go-toolchain.json": "1dd4794e8834b222ccca625463e2874aa7eff4d505e93e286839e6e7a4cb5b9b",
     "builders/mkosi/ids-package.json": "d748b768d1cbf2e6469bbdb0b0cacb7bcccb0611f9057cceb0c16fce120d36a1",
     "builders/node-exporter/source.json": "d04f13a6a8ccd901e952d20714763d4e2a1ce70360303d22cfb16bb289f4a1a7",
-    "builders/published-packages.json": "fa39cd5ba6b1b894d4dfb4706662ffbbf123f934153df26c192892584ad5f9cf",
+    "builders/published-packages.json": "a9306a84d8416f32fe9f68dce90918a2982ee04075ad4619203b70b82f9646c7",
     "builders/snapshot-transports.json": "1224843210d30cd8f6e2a6c824ae7927369cde116c2463ec12cbf39c16edfd33",
     "builders/snapshots/bookworm-security.InRelease": "0f619d2c907f5015e1c9f4d270545bff780ab9af40c6d0f020b1562ea3bcdd08",
     "builders/snapshots/bookworm.InRelease": "77737fa4b34f2693e982cc9ee35736816c35a7778fc2d326cc1bbf5b301fe1aa",
@@ -56,10 +56,10 @@
     "builders/verify-apt-snapshots.sh": "4e469c005f43b688d69aa0ee295ed51b98a05ce61c5d7f1d737c3dc6780f48e8"
   },
   "debian_release_sha256": "4a04448a82727a76452dbe2473b50f3d1f9ec5421fe7f3457b2b03b8673b1e8d",
-  "debian_snapshot": "20261212T110000Z",
+  "debian_snapshot": "20261220T050000Z",
   "distribution": "debian",
   "release": "trixie",
   "schema": 1,
-  "security_release_sha256": "25d5eaf4493c2a5c7e82b80a462664d448af2ab8d359db58674201bf52dddff8",
-  "security_snapshot": "20261212T110000Z"
+  "security_release_sha256": "f96e4237d5dd5ba127e20acbcf30c02f57f2b396c8b17b406db377850e4849e4",
+  "security_snapshot": "20261220T050000Z"
 }

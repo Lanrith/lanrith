@@ -86,6 +86,7 @@ class FirmwareRecoveryTests(unittest.TestCase):
             )
 
             self.assertIn('ShimBootloader=signed\n', (workspace / 'mkosi.conf').read_text())
+            self.assertIn('SecureBootAutoEnroll=no\n', (workspace / 'mkosi.conf').read_text())
             credential = root / 'recovery.hash'
             credential.write_text('scrypt:32768:8:1:' + '1' * 32 + ':' + '2' * 64 + '\n')
             credential.chmod(0o600)

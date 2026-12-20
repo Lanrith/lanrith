@@ -105,7 +105,7 @@ ignore = [
 # Only the configured service unit is passed to the systemctl show and restart operations.
 "lanrith/runtime/host_access/serial_idle_watchdog.py" = ["S603"]
 
-# dpkg-deb streams the payload from a bounded regular package file using its absolute path.
+# Fixed dpkg-deb and zstd commands stream package payloads through a bounded reader.
 "lanrith/build/components.py" = ["S603"]
 
 # Git lists the working tree. Ruff receives a locally selected executable, fixed

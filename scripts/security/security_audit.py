@@ -525,6 +525,7 @@ def main() -> None:
                     binaries / 'alloy',
                     binaries / 'alloy-beyla',
                     old['custom']['components']['alloy']['beyla']['binary_sha256'],
+                    zstd=old['custom']['components']['alloy']['beyla'].get('zstd'),
                 )
                 == old['embedded_beyla'],
                 'Retained Beyla scan subject differs from the deployed embedded payload.',
