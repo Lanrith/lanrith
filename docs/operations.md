@@ -379,7 +379,11 @@ optional writer checks the USB target before erasure and reads the written image
 sudo python3 scripts/build/make_media.py downloads --certificate trust/boot.crt --target /dev/disk/by-id/usb-selected-device
 ```
 
-Boot the USB in UEFI mode. The installer opens on the monitor and configured serial
+Boot the USB in UEFI mode with Secure Boot enabled. Follow the
+[first-install enrollment steps](recovery.md#first-install-with-factory-keys)
+when using shim on a new machine. With Secure Boot disabled the installer
+stops before it prompts for a passphrase or offers a disk.
+The installer opens on the monitor and configured serial
 ports. Use either to unlock protected media with its release passphrase. The console
 where you submit the first dialog handles the rest of the installation.
 The installer verifies the media, checks the firmware and any required TPM, and matches the

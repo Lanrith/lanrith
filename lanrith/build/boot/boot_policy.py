@@ -15,6 +15,20 @@ from lanrith.contracts.release import image_contract, release
 
 OPENSSL_OUTPUT_LIMIT = 16 * 1024
 STATE_FORMATS_LIMIT = 32 * 1024
+MOK_MANAGER = Path('/usr/lib/shim/mmx64.efi.signed')
+
+
+def enrollment_certificate(certificate: Path) -> bytes:
+    """Export just the owner X.509 certificate in the format MokManager reads."""
+    data = release.read(certificate, release.MAX_CERTIFICATE_BYTES)
+    encoding = 'PEM' if data.startswith(b'-----BEGIN CERTIFICATE-----') else 'DER'
+    return subprocess.run(
+        ['/usr/bin/openssl', 'x509', '-inform', encoding, '-outform', 'DER'],
+        input=data,
+        capture_output=True,
+        check=True,
+        timeout=15,
+    ).stdout
 
 
 def certificate_key(certificate: Path) -> bytes:

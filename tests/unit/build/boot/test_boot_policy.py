@@ -4,6 +4,7 @@ import copy
 import io
 import json
 import shutil
+import ssl
 import subprocess
 import tarfile
 import tempfile
@@ -128,17 +129,35 @@ class BootPolicyTests(unittest.TestCase):
             shim = Path('/usr/lib/shim/shimx64.efi.signed')
             run('mcopy', '-o', '-i', esp, shim, entry)
             run('mcopy', '-i', esp, loader, '::/EFI/BOOT/grubx64.efi')
-            build.verify_efi_entries(
-                str(esp),
-                self.cert,
-                {'removable_shim_sha256': release.file_record(shim)['sha256']},
-                stub,
-            )
+            run('mcopy', '-i', esp, boot_policy.MOK_MANAGER, '::/EFI/BOOT/mmx64.efi')
+            der = root / 'LANRITH.CER'
+            der.write_bytes(ssl.PEM_cert_to_DER_cert(self.cert.read_text()))
+            run('mcopy', '-i', esp, der, '::/LANRITH.CER')
+            boot = {'removable_shim_sha256': release.file_record(shim)['sha256']}
+
+            build.verify_efi_entries(str(esp), self.cert, boot, stub)
 
             with self.assertRaisesRegex(release.ReleaseError, 'selected trust'):
                 build.verify_efi_entries(
                     str(esp), self.cert, {'removable_shim_sha256': '0' * 64}, stub
                 )
+
+            run('mcopy', '-o', '-i', esp, self.cert, '::/LANRITH.CER')
+            with self.assertRaisesRegex(release.ReleaseError, 'enrollment certificate'):
+                build.verify_efi_entries(str(esp), self.cert, boot, stub)
+
+            run('mcopy', '-o', '-i', esp, loader, '::/EFI/BOOT/mmx64.efi')
+            with self.assertRaisesRegex(release.ReleaseError, 'MokManager'):
+                build.verify_efi_entries(str(esp), self.cert, boot, stub)
+
+    def test_enrollment_exports_only_the_public_certificate_in_der(self) -> None:
+        """MokManager must see the owner boot certificate in binary X.509 format."""
+        expected = ssl.PEM_cert_to_DER_cert(self.cert.read_text())
+        der = self.root / 'owner.der'
+        der.write_bytes(expected)
+
+        self.assertEqual(boot_policy.enrollment_certificate(self.cert), expected)
+        self.assertEqual(boot_policy.enrollment_certificate(der), expected)
 
     def test_private_pcr_key_permissions_are_enforced(self) -> None:
         """Private PCR key permissions are enforced."""

@@ -434,13 +434,33 @@ def _install_signed_loader(root: Path, cert: Path, key: Path, esp: Path) -> tupl
     return loader, removable
 
 
-def _install_vendor_shim(esp: str, removable: str, loader: Path) -> str:
+def _install_vendor_shim(esp: str, removable: str, loader: Path, cert: Path) -> str:
     shim = Path('/usr/lib/shim/shimx64.efi.signed')
     pin = hashlib.sha256(shim.read_bytes()).hexdigest()
     run('mcopy', '-i', esp, shim, removable)
     run('mcopy', '-i', esp, '/usr/lib/shim/mmx64.efi.signed', '::/EFI/BOOT/mmx64.efi')
     run('mcopy', '-i', esp, loader, '::/EFI/BOOT/grubx64.efi')
+
+    enrollment = cert.with_name('LANRITH.CER')
+    run('openssl', 'x509', '-in', cert, '-outform', 'DER', '-out', enrollment)
+    run('mcopy', '-i', esp, enrollment, '::/LANRITH.CER')
     return pin
+
+
+def _check_factory_trust(root: Path, variables: Path, cert: Path) -> None:
+    """Require factory firmware to start shim while only an enrolled MOK admits the owner."""
+    factory = Path('/usr/share/OVMF/OVMF_VARS_4M.ms.fd')
+    shutil.copyfile(factory, variables)
+    boot(root, variables, 'before-mok', negative=True)
+    if b'Verification failed' not in (root / 'before-mok.log').read_bytes():
+        message = 'Factory firmware did not reach shim verification.'
+        raise AssertionError(message)
+
+    # Model physical confirmation by adding just the MOK. Giving the owner
+    # direct firmware trust here would mask a missing shim on the disk.
+    run('virt-fw-vars', '-i', factory, '-o', variables, '--add-mok', OWNER, cert)
+    if boot(root, variables, 'explicit-vendor-shim')['result'] != 'denied-offline-access':
+        raise AssertionError
 
 
 def qualify(root: Path, kernel: Path, initrd: Path) -> None:
@@ -513,24 +533,10 @@ def qualify(root: Path, kernel: Path, initrd: Path) -> None:
     if boot(root, variables, 'direct-systemd-boot')['result'] != 'unlocked-then-denied':
         raise AssertionError
     # Qualify an explicit Debian shim profile with its own firmware authorities.
-    pin = _install_vendor_shim(esp, removable, loader)
+    pin = _install_vendor_shim(esp, removable, loader, cert)
     shutil.copyfile(fallback, scratch)
     build.verify_efi_entries(esp, cert, {'removable_shim_sha256': pin}, scratch)
-    run(
-        'virt-fw-vars',
-        '-i',
-        template,
-        '-o',
-        variables,
-        '--enroll-cert',
-        cert,
-        '--add-mok',
-        OWNER,
-        cert,
-        '--secure-boot',
-    )
-    if boot(root, variables, 'explicit-vendor-shim')['result'] != 'denied-offline-access':
-        raise AssertionError
+    _check_factory_trust(root, variables, cert)
     sys.stdout.write(
         'PASS owner-only removable and installed entries, dbx and unrelated signer refusal, '
         'pinned vendor shim, offline recovery and two cold boots including a second signed '

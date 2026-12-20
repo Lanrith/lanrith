@@ -1,5 +1,6 @@
 """Factory startup, disk selection and installation with disposable ordinary files."""
 
+import io
 import json
 import os
 import shutil
@@ -25,6 +26,36 @@ from tests.support.legacy import early_unlock, factory
 
 class BootPathTests(unittest.TestCase):
     """Resolve the factory boot path using partitions from the verified disk."""
+
+    def test_secure_boot_failure_stops_before_disks_and_explains_the_hold(self) -> None:
+        """Only the emergency diagnostic should run after firmware policy fails."""
+        with (
+            patch.object(installer.os, 'geteuid', return_value=0),
+            patch.object(installer, 'read', return_value=b'{"boot":{"secure_boot":true}}'),
+            patch.object(installer, 'secure_boot', side_effect=ReleaseError('disabled')),
+            patch.object(installer, 'verified_root') as disk,
+            patch.object(installer, 'command') as command,
+            patch.object(installer.sys, 'stdout', new_callable=io.StringIO) as output,
+        ):
+            with self.assertRaises(ReleaseError):
+                installer.provision()
+            result = installer.main(['explain-stop'])
+
+        self.assertEqual(result, 0)
+        self.assertIn('Enable Secure Boot', output.getvalue())
+        disk.assert_not_called()
+        command.assert_not_called()
+
+    def test_unrelated_emergency_does_not_blame_secure_boot(self) -> None:
+        """Keep other failure messages distinct from firmware policy failures."""
+        with (
+            patch.object(installer, 'secure_boot'),
+            patch.object(installer.sys, 'stdout', new_callable=io.StringIO) as output,
+        ):
+            installer.main(['explain-stop'])
+
+        self.assertIn('installer stopped', output.getvalue())
+        self.assertNotIn('Enable Secure Boot', output.getvalue())
 
     def test_boot_uses_only_partitions_of_the_verified_disk(self) -> None:
         """Boot uses only partitions of the verified disk."""
