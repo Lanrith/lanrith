@@ -333,6 +333,46 @@ def _check_resolver_access(query: Callable, target: str, work: Path) -> None:
         check_fixture('example.test.' not in recorded and '7.27.172.in-addr.arpa.' not in recorded)
 
 
+def _check_forwarder_recovery(target: str) -> None:
+    """Lose every configured upstream, then require fresh answers from the same resolver."""
+
+    def resolver_pid() -> str:
+        return run('systemctl', 'show', '-P', 'MainPID', 'unbound').stdout.strip()
+
+    def lookup(sequence: int) -> str:
+        return run(
+            'dig',
+            '+tries=1',
+            '+time=1',
+            '+short',
+            '@' + target,
+            f'wan-{sequence}.public.example.net.',
+            'A',
+            check=False,
+        ).stdout.strip()
+
+    original = resolver_pid()
+    check_fixture(original != '0')
+    check_fixture(lookup(-1) == '93.184.216.34')
+
+    run('ip', '-n', 'wan', 'link', 'set', 'eth0', 'down')
+    try:
+        for sequence in range(20):
+            check_fixture('93.184.216.34' not in lookup(sequence))
+            time.sleep(0.25)
+    finally:
+        run('ip', '-n', 'wan', 'link', 'set', 'eth0', 'up')
+        run('ip', '-n', 'wan', 'route', 'replace', 'default', 'via', '198.51.100.1', 'dev', 'eth0')
+
+    deadline = time.monotonic() + 45
+    sequence = 20
+    while lookup(sequence) != '93.184.216.34':
+        check_fixture(time.monotonic() < deadline, 'DNS did not recover after WAN restoration.')
+        time.sleep(0.5)
+        sequence += 1
+    check_fixture(resolver_pid() == original)
+
+
 def _check_authority_recovery(query: Callable, work: Path) -> None:
     (work / 'ready').touch()
     run('systemctl', 'start', 'named')
@@ -438,6 +478,7 @@ def qualify(platform: Path) -> None:
         _check_dns64(query, target)
         _check_resolver_access(query, target, work)
         _check_authority_recovery(query, work)
+        _check_forwarder_recovery(target)
         run('systemctl', 'restart', 'unbound')
         check_fixture(not Path('/run/unbound.ctl').exists())
         run(

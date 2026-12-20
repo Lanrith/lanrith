@@ -425,14 +425,27 @@ class _PolicyFixture:
         )
 
     def check_startup(self) -> str:
-        # The image begins closed until durable history has been restored.
+        # With no helper or usable clock, only static owner grants can open.
         target = str(
             ip.ip_network(self.components['nat64']['prefix']).network_address
             + int(ip.ip_address(WAN))
         )
         self.probe(
-            'startup closed before classification restore',
+            'static owner NAT64 works before policy startup',
             ('c6', target, SIX + '3'),
+            11111,
+            'udp',
+        )
+        self.probe(
+            'static deny still applies before policy startup',
+            ('c6', target, SIX + '90'),
+            11111,
+            'udp',
+            allowed=False,
+        )
+        self.probe(
+            'managed traffic waits for policy startup',
+            ('c4', '10.251.0.2', FOUR),
             11111,
             'udp',
             allowed=False,
@@ -464,6 +477,17 @@ class _PolicyFixture:
                 f'{{ "c4" . {mac} . {FOUR} timeout {timeout}s }}'
             )
 
+        binding()
+        ref.nft('flush set inet lanrith tp_started')
+        self.probe(
+            'a stale binding cannot authorize a managed client after policy stops',
+            ('c4', '10.251.0.2', FOUR),
+            11111,
+            'udp',
+            allowed=False,
+        )
+        self.probe('static NAT64 survives policy stop', ('c6', target, SIX + '3'), 11111, 'udp')
+        ref.nft('add element inet lanrith tp_started { 0 }')
         binding(mac='02:ff:ff:ff:ff:ff')
         self.probe(
             'owner permission does not bypass wrong binding MAC',
@@ -818,7 +842,7 @@ class _PolicyFixture:
         self.checks.append('actual grant elements expire without a revocation message')
         call('close')
         self.probe(
-            'publisher shutdown closes ordinary traffic',
+            'publisher shutdown seals previously classified clients',
             ('c6', target, SIX + '2'),
             11111,
             'udp',

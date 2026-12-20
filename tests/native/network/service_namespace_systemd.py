@@ -250,9 +250,11 @@ def stage() -> tuple:
 
 def services(plane: dict) -> None:
     """Check that the compiled services become reachable through their guest endpoints."""
+    link = plane['host_link']
+    addresses = run('ip', '-6', 'addr', 'show', 'dev', link, 'scope', 'link').stdout
+    check_fixture('inet6 fe80::1/64 ' in addresses)
 
-    def dns() -> bool:
-        target = plane['endpoints']['dns'][0]
+    def dns(target: str) -> bool:
         return (
             run(
                 'ip',
@@ -271,7 +273,21 @@ def services(plane: dict) -> None:
             == '192.168.10.1'
         )
 
-    until(dns)
+    ipv4, *ipv6 = plane['endpoints']['dns']
+    until(lambda: dns(ipv4))
+    check_fixture(bool(ipv6))
+    until(lambda: all(dns(target) for target in ipv6))
+
+    # Reproduce loss of the host link-local address without relying on
+    # dynamically learned neighbours left over from a successful lookup.
+    run('ip', '-6', 'addr', 'del', 'fe80::1/64', 'dev', link)
+    try:
+        run('ip', '-6', 'neigh', 'flush', 'dev', link)
+        run('ip', '-n', plane['namespace'], '-6', 'neigh', 'flush', 'dev', plane['service_link'])
+        check_fixture(all(dns(target) for target in ipv6))
+    finally:
+        run('ip', '-6', 'addr', 'add', 'fe80::1/64', 'dev', link, 'nodad')
+
     run('ip', 'netns', 'exec', LAN, 'python3', '-c', NTP, plane['endpoints']['ntp'][0])
 
 
@@ -501,6 +517,8 @@ def qualify() -> None:
     _check_first_attachment(plane)
     network(LAN, '192.168.10.1', '192.168.10.20')
     run('ip', '-6', 'address', 'add', 'fd42:1234:5678:10::1/64', 'dev', LAN, 'nodad')
+    run('ip', '-n', LAN, '-6', 'address', 'add', 'fd42:1234:5678:10::20/64', 'dev', 'eth0', 'nodad')
+    run('ip', '-n', LAN, '-6', 'route', 'add', 'default', 'via', 'fd42:1234:5678:10::1')
     run('ip', 'netns', 'add', 'upstream')
     run('ip', 'link', 'add', 'unrelated', 'type', 'dummy')
     run('ip', '-6', 'neigh', 'add', 'proxy', '2001:db8:bad::1', 'dev', 'unrelated')

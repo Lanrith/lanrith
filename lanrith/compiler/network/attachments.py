@@ -16,8 +16,8 @@ def link_mac(name: str) -> str:
     return '02:' + hashlib.sha256(('lanrith:veth:' + name).encode()).digest()[:5].hex(':')
 
 
-def veth_files(host: str, peer: str) -> dict[str, str]:
-    """Have networkd create the named pair with activation held for the namespace firewall."""
+def veth_files(host: str, peer: str, *, runtime_link_local: bool = True) -> dict[str, str]:
+    """Let networkd create the pair and the namespace runtime activate both ends."""
     directory = 'etc/systemd/network/05-lanrith-'
     files = {
         directory + host + '.netdev': (
@@ -25,12 +25,18 @@ def veth_files(host: str, peer: str) -> dict[str, str]:
             f'[Peer]\nName={peer}\nMACAddress={link_mac(peer)}\n'
         )
     }
+    # Avoid conflicting ownership of the core service pair's explicit
+    # link-local addresses. VPP still needs automatic addressing disabled.
+    settings = (
+        '[Link]\nUnmanaged=yes\n'
+        if runtime_link_local
+        else '[Link]\nActivationPolicy=manual\nRequiredForOnline=no\n'
+        '[Network]\nLinkLocalAddressing=no\nIPv6AcceptRA=no\n'
+        'ConfigureWithoutCarrier=no\nKeepConfiguration=yes\n'
+    )
     for name in (host, peer):
         files[directory + name + '.network'] = (
-            f'[Match]\nName={name}\nMACAddress={link_mac(name)}\nKind=veth\n'
-            '[Link]\nActivationPolicy=manual\nRequiredForOnline=no\n'
-            '[Network]\nLinkLocalAddressing=no\nIPv6AcceptRA=no\n'
-            'ConfigureWithoutCarrier=no\nKeepConfiguration=yes\n'
+            f'[Match]\nName={name}\nMACAddress={link_mac(name)}\nKind=veth\n' + settings
         )
     return files
 
@@ -166,8 +172,8 @@ def vpp_network(text: str) -> dict[str, str]:
         'firewall': '/' + directory + '/forward.nft',
     }
     return {
-        **veth_files(host, peer),
-        **veth_files(vhost, vpeer),
+        **veth_files(host, peer, runtime_link_local=False),
+        **veth_files(vhost, vpeer, runtime_link_local=False),
         directory + '/host.ip': '\n'.join(host_batch) + '\n',
         directory + '/peer.ip': '\n'.join(peer_batch) + '\n',
         directory + '/sysctl.conf': 'net.ipv4.ip_forward=0\nnet.ipv6.conf.all.forwarding=0\n',

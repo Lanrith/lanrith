@@ -72,6 +72,15 @@ Set `networks.<name>.ipv6_delivery: routed` when the upstream routes that LAN's
 assigned subnet to the router. With `uplink.delivery: on_link`, install a more
 specific upstream route for each routed LAN before selecting this option.
 Verify the upstream route lookup and return traffic for a fresh client address.
+
+When upgrading an on-link configuration, check each forwarding LAN with a global
+prefix from the downstream allocation. If an access rule allows new IPv6
+connections from that prefix to the whole internet, the build now requires
+an explicit `ipv6_delivery` on that LAN. This also applies to group rules and
+the internet shorthand. Choose `routed` for a subnet with a return route or
+`local` to keep native internet access disabled. IPv4-only grants and rules
+for specific upstream destinations do not require this choice.
+
 For on-link delivery, networkd installs a proxy NDP entry for each selected
 service address whenever the WAN appears. These addresses belong to the router
 while that link is configured, including when a local service is stopped.
@@ -226,7 +235,19 @@ traffic does not gain arbitrary egress. SSH, DNS, DHCP and NTP service units bin
 to successful nftables activation. Replacing a complete firewall through an
 admitted integration also requires qualification of these boundaries.
 
-### Local services on networks with identity policy
+### Forwarding and local services with identity policy
+
+Static owner rules on unmanaged networks take effect as soon as the firewall
+and routes are ready. They retain their configured order, explicit denials and
+default drop while the policy helper starts, waits for time or stops.
+An allow rule with `authorization: directory` still requires a live grant.
+The router drops a match with a missing grant even if a broader allow follows.
+
+Networks listed in `identity.policy.networks` still require a current binding
+for transit, including transit allowed by an owner rule. The same check applies
+to addresses and MACs in the loaded policy history. Before history is restored,
+only static configuration can classify a device on another network. Put
+networks that must always require a binding in the explicit list.
 
 Clients can use the router's enabled DHCPv4, DNS and NTP services before
 directory policy starts, without a managed identity and after a binding
@@ -248,8 +269,18 @@ binding exists, and define how policy outages and expired identities behave.
 ### Resolver networking
 
 Host processes reach the managed DNS endpoint over the service veth. Chrony
-uses the resolver on loopback inside their shared namespace. Public DNS uses
-direct recursion by default. Set `services.dns.upstreams` to numeric addresses
+uses the resolver on loopback inside their shared namespace. The namespace
+runtime owns addressing on this private pair. It installs permanent IPv6
+neighbour entries for the known peers and service addresses so DNS replies
+can cross the pair even if its host link-local address disappears. Neighbour
+discovery on external interfaces is unchanged.
+
+When all configured forwarders become unreachable, Unbound keeps probing
+them on new queries. The 30-second infrastructure cache lifetime limits how
+long it remembers upstream failures. It leaves DNS record lifetimes alone
+and introduces no fallback resolver.
+
+Public DNS uses direct recursion by default. Set `services.dns.upstreams` to numeric addresses
 for plain forwarding, or select authenticated DNS over TLS under `services.dns`.
 
 ```yaml
@@ -527,8 +558,9 @@ A fresh policy-enabled installation receives its initial store from the signed i
 sudo python3 lanrith/runtime/factory/policy_store.py --root /mnt/router-root --var /mnt/router-var
 ```
 
-The policy helper requires a synchronized kernel clock at startup and after a
-link replacement. If this image supplies clock synchronization, configure trusted
+The policy stack starts independently of core boot acceptance. The helper
+requires a synchronized kernel clock at startup and after a link replacement.
+If this image supplies clock synchronization, configure trusted
 upstreams in `services.ntp`. While the kernel cannot supply synchronized time,
 the helper keeps grants closed and reports its wait through
 `systemctl show lanrith-policy-helper -p StatusText`. After synchronization it

@@ -555,7 +555,14 @@ def render(value: dict, *, observer: dict | None = None, access_backend: str = '
     if value.get('translation', {}).get('nat64', {}).get('enabled'):
         translators += ['lanrith-nat64.service', 'lanrith-nat64-internal.service']
     translation_dependencies = (' ' + ' '.join(translators)) if translators else ''
-    device_units = {}
+    # A direct multi-user.target dependency would order boot behind the
+    # helper's indefinite clock wait. Queue the stack independently instead.
+    device_units = {
+        'usr/lib/systemd/system/lanrith-policy-start.timer': (
+            '[Unit]\nDescription=Start directory policy independently of core networking\n'
+            '[Timer]\nOnBootSec=1s\nAccuracySec=1s\nUnit=lanrith-policy-helper.service\n'
+        )
+    }
     if access_backend == 'tun':
         # 99-systemd.rules exports these stable aliases after interface naming.
         devices = []
@@ -593,7 +600,7 @@ def render(value: dict, *, observer: dict | None = None, access_backend: str = '
         'Requires=nftables.service systemd-sysctl.service\nWants=systemd-networkd.service\n'
         'After=nftables.service systemd-networkd.service systemd-sysctl.service\n'
         'BindsTo=nftables.service\n'
-        'Before=lanrith-policy-bootstrap.service' + translation_dependencies + '\n\n'
+        'Before=lanrith-policy-bootstrap.service\n\n'
         '[Service]\nType=oneshot\nRemainAfterExit=yes\nUser=root\nGroup=root\nUMask=0077\n'
         'ExecStart=/usr/sbin/nft -f /etc/router-policy-agent/profile/load-guards.nft\n'
         'TimeoutStartSec=60s\n'

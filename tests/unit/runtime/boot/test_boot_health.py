@@ -54,6 +54,32 @@ def monitored_profile() -> dict:
 class BootHealthTests(unittest.TestCase):
     """Check device boot acceptance against the services selected by the compiler."""
 
+    def test_policy_clock_wait_is_outside_the_core_boot_transaction(self) -> None:
+        """Boot acceptance must never wait for policy time or directory connectivity."""
+        value = config.normalize(monitored_profile())
+        files = config.render(value)
+        required = json.loads(files['usr/share/lanrith/health.json'])['units']
+        monitored = json.loads(files['usr/share/lanrith/router-metrics.json'])['units']
+        policy = set(runtime_plan.policy_services(value))
+        units = 'usr/lib/systemd/system/'
+
+        self.assertIn('lanrith-policy-helper.service', policy)
+        self.assertTrue(policy.isdisjoint(required))
+        self.assertTrue(policy.issubset(monitored))
+        self.assertIn('lanrith-policy-start.timer', monitored)
+        self.assertIn(
+            'Unit=lanrith-policy-helper.service\n', files[units + 'lanrith-policy-start.timer']
+        )
+        self.assertIn(
+            'Wants=lanrith-policy-reader.service\n', files[units + 'lanrith-policy-helper.service']
+        )
+        for unit in ('unbound.service', 'kea-dhcp4-server.service', 'chrony.service'):
+            self.assertIn(unit, required)
+        for unit in required:
+            for line in files.get(units + unit, '').splitlines():
+                if line.startswith(('After=', 'Requires=', 'Requisite=', 'BindsTo=')):
+                    self.assertTrue(policy.isdisjoint(line.split('=', 1)[1].split()), unit)
+
     def test_minimal_and_monitored_profiles_match_the_actual_renderer(self) -> None:
         """Minimal and monitored profiles match the actual renderer."""
         for profile_name, value in (
@@ -98,6 +124,7 @@ class BootHealthTests(unittest.TestCase):
                         'lanrith-telemetry-heartbeat.timer',
                         'lanrith-router-metrics.timer',
                         'lanrith-directory-health.timer',
+                        'lanrith-policy-start.timer',
                         'lanrith-ids-rotate.timer',
                     },
                 )

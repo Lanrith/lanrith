@@ -554,6 +554,7 @@ def definitions(value: dict, retained_allocations: dict | None = None) -> list[s
     lines.extend(_translation_sets(compiler))
     lines += [
         ' chain tp_fresh {',
+        *(['  jump tp_ready'] if identity_enabled(value) else []),
         (
             '  meta nfproto ipv4 ct protocol icmp ct original ip saddr . ct original ip daddr '
             '@tp_echo4 accept'
@@ -690,6 +691,11 @@ def identity_definitions(value: dict) -> list:
     lines = [
         ' set tp_started { type mark; size 1; }',
         ' set tp_history_mac { type ether_addr; size 4096; }',
+        # Only decisions that consume positive policy evidence depend on
+        # readiness. Static rules still run when the agent is unavailable.
+        ' chain tp_ready {',
+        '  numgen inc mod 1 != @tp_started drop',
+        ' }',
     ]
     for family in (4, 6):
         lines += [
@@ -704,6 +710,7 @@ def identity_definitions(value: dict) -> list:
             ),
             f' set tp_cleanup{family} {{ type ipv{family}_addr; size 32768; }}',
             f' chain tp_source{family} {{',
+            '  jump tp_ready',
             (
                 f'  iifname . ether saddr . {"ip" if family == intent.IPV4 else "ip6"} '
                 f'saddr @tp_bound{family} return'
@@ -711,6 +718,7 @@ def identity_definitions(value: dict) -> list:
             '  drop',
             ' }',
             f' chain tp_target{family} {{',
+            '  jump tp_ready',
             f'  oifname . {"ip" if family == intent.IPV4 else "ip6"} daddr @tp_dest{family} return',
             '  drop',
             ' }',
@@ -722,7 +730,7 @@ def identity_definitions(value: dict) -> list:
     for family, spelling in ((4, 'ip'), (6, 'ip6')):
         for field in ('saddr', 'daddr'):
             lines.append(f'  {spelling} {field} @tp_cleanup{family} ct label set ct label | 127')
-    lines += [' }', ' chain tp_identity {', '  numgen inc mod 1 != @tp_started drop']
+    lines += [' }', ' chain tp_identity {']
     for family, spelling in ((4, 'ip'), (6, 'ip6')):
         lines += [
             (

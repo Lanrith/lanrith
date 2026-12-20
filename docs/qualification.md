@@ -34,6 +34,12 @@ Do not transplant qualification claims from an earlier repository or release.
 connections in disposable namespaces. It checks management access, unsolicited
 uplink traffic, inter-network isolation, directional port grants, disabled
 service ports, spoof rejection, NAT44 and IPv6 source preservation.
+It exercises static allows, explicit denies and directory grants before
+policy starts and after readiness is lost. Both a managed and an unmanaged
+client must reach the DNS ports over TCP and UDP with the private host
+link-local address removed and dynamic neighbours flushed. Follow the
+[network recovery checks](operations.md#qualifying-network-recovery) on
+the candidate to verify real DNS answers and upstream recovery.
 It also checks arbitrary extension listeners, managed metrics access by UID,
 wrong ingress, OOB boundaries, a forged managed-host source, stale-tuple reuse
 by another UID, undeclared egress and removal of new-connection permission. These

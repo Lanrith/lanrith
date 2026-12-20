@@ -338,11 +338,19 @@ class TunPolicyTests(unittest.TestCase):
 
         self.assertIn('iifname . ether saddr . ip saddr @tp_bound4 return', text)
         self.assertIn('oifname . ip6 daddr @tp_dest6 return', text)
-        self.assertIn('numgen inc mod 1 != @tp_started drop', text)
+        self.assertEqual(text.count('numgen inc mod 1 != @tp_started drop'), 1)
+        for name in ('tp_source4', 'tp_source6', 'tp_target4', 'tp_target6', 'tp_fresh'):
+            self.assertIn(f' chain {name} {{\n  jump tp_ready\n', text)
+        for name in ('tp_identity', 'tp_access', 'tp_transit', 'tp_inherit'):
+            body = text.split(f' chain {name} {{', 1)[1].split('\n }', 1)[0]
+            self.assertNotIn('@tp_started', body)
+            self.assertNotIn('jump tp_ready', body)
+
         value['identity']['policy']['enabled'] = False
 
         self.assertNotIn('tp_identity', '\n'.join(tun_policy.definitions(value)))
         self.assertNotIn('tp_started', '\n'.join(tun_policy.definitions(value)))
+        self.assertNotIn('tp_ready', '\n'.join(tun_policy.definitions(value)))
 
     def test_asymmetric_replies_are_ipv6_scoped_and_keep_identity_checks(self) -> None:
         """Asymmetric replies are IPv6 scoped and keep identity checks."""

@@ -25,6 +25,7 @@ from lanrith.compiler.extensions import extension_network
 from lanrith.compiler.firewall import firewall
 from lanrith.compiler.network import service_plane
 from tests.support.checks import check_fixture
+from tests.support.policy.policy_agent import declaration as policy_declaration
 
 UNSPECIFIED_IPV4 = str(IPv4Address(INADDR_ANY))
 
@@ -988,6 +989,98 @@ def _packet_fixture_declaration(example: str) -> dict:
     return value
 
 
+def _check_cold_dns_paths(files: dict, work: Path, clients: tuple[str, ...]) -> None:
+    """Test both DNS transports through the host firewall without a warm neighbour cache."""
+    plane = json.loads(files['usr/share/lanrith/service-plane.json'])
+    host, peer = plane['host_link'], plane['service_link']
+    host_mac, peer_mac = plane['macs']
+    processes = []
+    run('ip', 'netns', 'add', 'services')
+    try:
+        ns(
+            'router',
+            'ip',
+            'link',
+            'add',
+            host,
+            'address',
+            host_mac,
+            'type',
+            'veth',
+            'peer',
+            'name',
+            peer,
+            'address',
+            peer_mac,
+            'netns',
+            'services',
+        )
+        for namespace, side in (('router', 'host'), ('services', 'peer')):
+            batch = work / (side + '.ip')
+            batch.write_text(files['etc/lanrith/service-network/' + side + '.ip'])
+            ns(namespace, 'ip', '-batch', str(batch))
+
+        processes.append(server('services', work))
+        ns('router', 'ip', '-6', 'addr', 'del', 'fe80::1/64', 'dev', host)
+        ns('router', 'ip', '-6', 'neigh', 'flush', 'dev', host)
+        ns('services', 'ip', '-6', 'neigh', 'flush', 'dev', peer)
+        for client in clients:
+            for target in plane['endpoints']['dns']:
+                for protocol in ('tcp', 'udp'):
+                    probe(client, target, 53, allowed=True, traffic=ProbeTraffic(protocol=protocol))
+    finally:
+        _stop_packet_guests(processes, ['services'])
+
+
+def _check_policy_outage(clients: list, upstream: str, rules: Path) -> None:
+    """Route static traffic before startup and after loss of policy readiness."""
+    value = config.load(Path(__file__).resolve().parents[3] / 'examples/segmented.yaml')
+    value['uplink']['ipv4'] = {'address': '198.51.100.1/24', 'gateway': upstream}
+    value['uplink']['ipv6'] = 'disabled'
+    value['identity'] = policy_declaration()['identity']
+    value['identity']['directories']['directory']['url'] = 'ldaps://[fd42:1000:1000:10::30]:636'
+    value['identity']['policy']['networks'] = ['guest']
+    value['access']['rules'] = [
+        {'action': 'deny', 'from': 'home', 'to': 'uplink', 'protocol': 'tcp', 'ports': [8889]},
+        {
+            'action': 'allow',
+            'from': 'home',
+            'to': 'uplink',
+            'protocol': 'tcp',
+            'ports': [12345],
+            'authorization': 'directory',
+        },
+        {'action': 'allow', 'from': ['home', 'guest'], 'to': 'uplink', 'authorization': 'owner'},
+    ]
+    files = config.render(value)
+    # This isolated router has no packaged directory reader account.
+    policy = files['etc/nftables.conf'].replace('"router-policy-reader"', '65534')
+    load_router_policy(rules, policy + files['usr/lib/lanrith-build/policy-egress.nft'])
+    home, guest = (client[0] for client in clients)
+
+    def check_access(*, ready: bool) -> None:
+        probe(home, upstream, 8888, allowed=True, traffic=ProbeTraffic(peer='198.51.100.1'))
+        probe(home, upstream, 8889, allowed=False)
+        probe(home, upstream, 12345, allowed=ready)
+        probe(guest, upstream, 8888, allowed=False)
+
+    check_access(ready=False)
+    _check_cold_dns_paths(files, rules.parent, (home, guest))
+    ns(
+        'router',
+        'nft',
+        'add element inet lanrith tp_grants4 '
+        f'{{ 192.168.10.2 . {upstream} . tcp . 12345 timeout 60s }}',
+    )
+    ns('router', 'nft', 'add element inet lanrith tp_started { 0 }')
+    check_access(ready=True)
+    # Leave the grant in place to prove that a stale permit is insufficient.
+    ns('router', 'nft', 'flush set inet lanrith tp_started')
+    check_access(ready=False)
+    ns('router', 'nft', 'add element inet lanrith tp_history4 { 192.168.10.2 }')
+    probe(home, upstream, 8888, allowed=False)
+
+
 def exercise(example: str) -> None:
     """Exercise the example's rendered firewall policy between isolated fixture networks."""
     value = _packet_fixture_declaration(example)
@@ -1063,6 +1156,8 @@ def exercise(example: str) -> None:
                     observer='upstream',
                     work=work,
                 )
+            if example == 'segmented.yaml':
+                _check_policy_outage(clients, upstream, rules)
         finally:
             _stop_packet_guests(processes, namespaces)
     sys.stdout.write(
