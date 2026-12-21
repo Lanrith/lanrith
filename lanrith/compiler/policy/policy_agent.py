@@ -88,7 +88,9 @@ def core_services(value: dict) -> list:
             continue
         clients = {}
         for entry in (
-            metrics.sources(value) if kind == 'metrics' else service_plane.clients(value, kind)
+            metrics.sources(value, fixed_only=True)
+            if kind == 'metrics'
+            else service_plane.clients(value, kind)
         ):
             network = value['networks'][entry['network']]
             require(

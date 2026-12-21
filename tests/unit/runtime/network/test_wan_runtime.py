@@ -155,6 +155,35 @@ class LiveWANTests(unittest.TestCase):
                 self.assertIn(TRUSTED, state['delegated'])
                 self.assertNotIn('untrusted', wan.advertised(self.policy, state))
 
+    def test_expected_provider_prefix_requires_one_matching_live_lease(self) -> None:
+        """Withdraw authorization on a missing, changed, shortened or additional prefix."""
+        self.policy.update(expected_prefix=POOL, required=True)
+        active = self.snapshot()
+        self.assertEqual(active['pools'], [POOL])
+        self.assertIn(TRUSTED, active['delegated'])
+        self.assertTrue(wan.ready_for_online(self.policy, active))
+
+        other = '2001:db8:201::/48'
+        for pools in ([], [other], ['2001:db8:200::/47'], [POOL, other], [other, POOL]):
+            self.links = observations(self.policy, pools[0] if pools else POOL)
+            self.links[PPP]['DHCPv6Client']['Prefixes'] = [lease(p) for p in pools]
+
+            state = self.snapshot()
+
+            with self.subTest(pools=pools):
+                self.assertEqual(state['pools'], [])
+                self.assertEqual(state['delegated'], {})
+                self.assertEqual(state['service_targets'], {})
+                self.assertEqual(wan.advertised(self.policy, state), set())
+                self.assertFalse(wan.ready_for_online(self.policy, state))
+                self.assertEqual(state['ipv4'], [HOST])
+                self.assertEqual(state['ipv6'], [ND])
+                self.assertEqual(set(state['service_sources'].values()), {ND})
+                batch = wan.transaction(self.policy, state)
+                for lan in self.policy['lans'].values():
+                    self.assertIn(f'flush set inet lanrith {lan["set"]}', batch)
+                    self.assertNotIn(f'add element inet lanrith {lan["set"]}', batch)
+
     def test_expired_conflicting_and_untrusted_allocations(self) -> None:
         """Invalid or ambiguous evidence cannot populate a timed allow set."""
         self.policy['reserved'].append('2001:db8:201:1::/64')

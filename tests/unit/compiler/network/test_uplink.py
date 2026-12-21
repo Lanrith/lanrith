@@ -71,6 +71,50 @@ class UplinkTests(unittest.TestCase):
         self.assertNotIn('lanrith-pppoe.service', runtime_plan.required_units(value))
         self.assertIn('lanrith-wan.service', runtime_plan.required_units(value))
 
+    def test_expected_prefix_still_requires_a_dhcpv6_lease(self) -> None:
+        """Request the known network and leave both its LANs and service mirror dynamic."""
+        raw = pppoe()
+        raw['uplink']['prefix_delegation'] = {'expected_prefix': '2001:db8:0200::/48'}
+
+        value = render.normalize(raw)
+        files = render.render(value)
+        policy = json.loads(files['usr/share/lanrith/wan.json'])
+
+        self.assertEqual(render.normalize(value), value)
+        self.assertEqual(value['uplink']['prefix_delegation']['hint'], SERVICE_PREFIX_BITS)
+        self.assertEqual(policy['expected_prefix'], '2001:db8:200::/48')
+        self.assertIn('PrefixDelegationHint=2001:db8:200::/48', files[WAN])
+        self.assertIn('UseAddress=no\nUseDelegatedPrefix=yes', files[WAN])
+        lan = files['etc/systemd/network/40-trusted.network']
+        self.assertIn('DHCPPrefixDelegation=yes', lan)
+        self.assertIn('Announce=no', lan)
+        self.assertNotIn('2001:db8:200:', lan)
+        self.assertEqual(len(intent.service_networks(value)), 2)
+
+    def test_reject_invalid_or_conflicting_expected_prefix(self) -> None:
+        """Keep the assigned provider allocation separate from other routed destinations."""
+        for delegation in (
+            {'expected_prefix': '192.0.2.0/24'},
+            {'expected_prefix': 'fd42:1234:5678::/48'},
+            {'expected_prefix': '2001:db8:200::1/48'},
+            {'expected_prefix': '2001:db8:200::/56'},
+            {'expected_prefix': '2001:db8:200::/48', 'hint': 56},
+            {'expected_prefix': None},
+        ):
+            raw = pppoe()
+            raw['uplink']['prefix_delegation'] = delegation
+            with self.subTest(delegation=delegation), self.assertRaises(ReleaseError):
+                render.normalize(raw)
+
+        raw = pppoe()
+        raw['uplink']['prefix_delegation'] = {'expected_prefix': '2001:db8:200::/48'}
+        raw['routing'] = {
+            'static_routes': [{'network': 'trusted', 'to': '2001:db8:200:9::/64', 'on_link': True}]
+        }
+
+        with self.assertRaisesRegex(ReleaseError, 'Expected delegation overlaps'):
+            render.normalize(raw)
+
     def test_delegated_destination_scope_keeps_declared_routes(self) -> None:
         """Make expired /64s unreachable without blocking independent routed allocations."""
         raw = pppoe()

@@ -146,6 +146,24 @@ delegation yields 65,536 /64s. The ULA addresses remain independent.
 | Assessment, VLAN 98 | `0x1098` | `2001:db8:200:1098::/64` |
 | Managed services | `0xfe02` | `2001:db8:200:fe02::/64` |
 
+If the ISP always delegates the same /48 over DHCPv6, replace the length-only
+hint with its exact allocation. For example, these settings request and
+require the example /48 while learning the separate WAN /64 through SLAAC.
+
+```yaml
+  ipv6: ra
+  dhcpv6_duid: uuid
+  prefix_delegation:
+    expected_prefix: '2001:db8:200::/48'
+```
+
+The router sends the prefix as a hint and requires a matching live lease.
+When the lease expires, differs or contains additional prefixes, the router
+withholds delegated forwarding, LAN prefix announcements and the provider
+service mapping. The WAN can still negotiate its own addresses.
+Keep each access rule and monitoring client on its assigned /64 or a
+narrower scope. Explicit clients on a delegated /64 require a live lease.
+
 If the ISP permanently routes the /48 without negotiating DHCPv6-PD, replace
 `prefix_delegation` with these entries under `uplink` and remove `dhcpv6_duid`.
 Leave `ipv6: ra` in place for the WAN /64. Routed delivery needs no proxy NDP.
@@ -161,13 +179,6 @@ when the prefix changes. Preserve site-specific restrictions and the
 [Untrusted directory policy](configuration.md#directory-policy-on-a-changing-wan)
 when merging the example.
 
-For a LAN whose only global IPv6 space is its delegated /64, a selector
-such as `{network: trusted, addresses: '2000::/3'}` tracks that network's
-global clients. The firewall checks the live /64 on both ingress and
-forwarding to the LAN. This selector also matches any other global space
-declared on that attachment, including routes. Review those scopes before
-using it. Keep single-host grants and monitoring clients on stable addresses.
-
 ## Choose downstream address space
 
 WAN addressing and a downstream allocation are independent.
@@ -181,6 +192,8 @@ WAN addressing and a downstream allocation are independent.
 - `prefix_delegation.hint` optionally requests a length from 1 to 128.
   The ISP can return a different size. Omit the entire `prefix_delegation`
   mapping to disable DHCPv6-PD.
+- `prefix_delegation.expected_prefix` requires one specific global IPv6
+  allocation. It supplies the hint length. An explicit `hint` must agree.
 - `dhcpv6_duid` applies when requesting an address, a prefix or both.
   With `uuid`, networkd uses the system's product UUID or a UUID derived
   from the machine ID. Changing the client identifier can change the lease.

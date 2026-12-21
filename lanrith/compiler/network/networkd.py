@@ -381,8 +381,10 @@ def _lease_settings(wan: dict) -> str:
         )
         if 'dhcpv6_duid' in wan:
             text += f'DUIDType={wan["dhcpv6_duid"]}\n'
-        if hint := wan.get('prefix_delegation', {}).get('hint'):
-            text += f'PrefixDelegationHint=::/{hint}\n'
+        delegation = wan.get('prefix_delegation', {})
+        if hint := delegation.get('hint'):
+            requested = delegation.get('expected_prefix', f'::/{hint}')
+            text += f'PrefixDelegationHint={requested}\n'
 
     return text
 

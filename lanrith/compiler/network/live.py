@@ -3,11 +3,11 @@
 import ipaddress as ip
 
 from lanrith.compiler import intent
-from lanrith.compiler.network import networkd, service_plane, uplink
+from lanrith.compiler.network import networkd, selectors, service_plane, uplink
 from lanrith.compiler.routing import routing
 from lanrith.compiler.translation import nat64
 from lanrith.contracts.network.wan import SCHEMA
-from lanrith.contracts.release.release import canonical
+from lanrith.contracts.release.release import canonical, require
 
 UNIT = 'lanrith-wan.service'
 PROGRAM = '/usr/bin/python3 -I /usr/lib/lanrith/lanrith/wan_runtime.py'
@@ -50,10 +50,27 @@ def _reserved(value: dict) -> list[str]:
     return sorted(str(prefix) for prefix in prefixes if prefix.version == intent.IPV6)
 
 
+def validate(value: dict) -> None:
+    """Prevent a known ISP lease from claiming a service, LAN or routed allocation."""
+    expected = value['uplink'].get('prefix_delegation', {}).get('expected_prefix')
+    if not expected:
+        return
+
+    pool = ip.IPv6Network(expected)
+    reserved = [ip.IPv6Network(p) for p in _reserved(value)]
+    for route in value.get('routing', {}).get('static_routes', []):
+        reserved.extend(selectors.prefixes(value, route['to']))
+    require(
+        not any(pool.overlaps(p) for p in reserved if p.version == intent.IPV6),
+        'Expected delegation overlaps a reserved or routed prefix.',
+    )
+
+
 def manifest(value: dict) -> dict:
     """Project immutable attachment IDs and service addresses without any login material."""
     wan = value['uplink']
     plane = service_plane.topology(value)
+    delegation = wan.get('prefix_delegation', {})
     return {
         'schema': SCHEMA,
         'interface': uplink.links(value).logical,
@@ -62,6 +79,11 @@ def manifest(value: dict) -> dict:
         'ipv6': wan.get('ipv6', 'ra'),
         'static': [str(ip.ip_interface(a).ip) for a in wan.get('addresses', [])],
         'delegation': 'prefix_delegation' in wan,
+        **(
+            {'expected_prefix': delegation['expected_prefix']}
+            if 'expected_prefix' in delegation
+            else {}
+        ),
         'policy': value.get('identity', {}).get('policy', {}).get('enabled', False),
         'required': wan.get('required_for_online', False),
         'reserved': _reserved(value),

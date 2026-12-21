@@ -10,6 +10,7 @@ from lanrith.build import assembly as build
 from lanrith.compiler import render as config
 from lanrith.compiler.dns import authoritative
 from lanrith.compiler.metrics import metrics
+from lanrith.compiler.snmp import snmp
 from lanrith.contracts.release.release import ReleaseError
 from lanrith.runtime.metrics import metrics_runtime
 from tests.support.metrics.declarations import fixture
@@ -40,6 +41,49 @@ class MetricsTests(unittest.TestCase):
         self.assertEqual(hooks['wan_translation'], hooks['wan_services_out'] + 1)
         self.assertIn('interface: wan-vlan101', files['etc/suricata/lanrith.yaml'])
         self.assertIn('bpf-filter: pppoes and (ip or ip6)', files['etc/suricata/lanrith.yaml'])
+
+    def test_collectors_on_a_known_delegation_still_pass_the_live_source_guard(self) -> None:
+        """Retain exact collector scopes without creating pre-lease exceptions or zones."""
+        raw = six_lans()
+        raw['uplink']['prefix_delegation'] = {'expected_prefix': '2001:db8:200::/48'}
+        subnet = '2001:db8:200:1023::/64'
+        host = '2001:db8:200:1023::25/128'
+        fixed = 'fd42:1234:5678:1023::10/128'
+        raw['credentials']['monitor_user'] = {'file': '/private/monitor'}
+        raw['observability'] = {
+            'metrics': {
+                'enabled': True,
+                'clients': [{'network': 'infra', 'addresses': [subnet, fixed]}],
+            },
+            'snmp': {
+                'enabled': True,
+                'username': 'synthetic-monitor',
+                'credential': 'monitor_user',
+                'clients': [{'addresses': host}],
+            },
+        }
+
+        value = config.normalize(raw)
+        files = config.render(value)
+        baseline = json.loads(files['usr/lib/lanrith-build/policy-baseline.json'])
+
+        self.assertIn(subnet, '\n'.join(metrics.client_rules(value)))
+        self.assertIn(host, '\n'.join(snmp.client_rules(value)))
+        self.assertEqual(metrics.client_rules(value, ingress=True), [])
+        self.assertEqual(snmp.client_rules(value, ingress=True), [])
+        self.assertEqual(
+            metrics.sources(value, fixed_only=True), [{'network': 'infra', 'addresses': [fixed]}]
+        )
+        self.assertNotIn(subnet, str(baseline['zones']))
+        self.assertNotIn(subnet, str(baseline['network_model']['core_services']))
+        self.assertIn(
+            'iifname "lan-vlan23" ip6 saddr @wan_pd_1023 accept', files['etc/nftables.conf']
+        )
+
+        for invalid in ('2001:db8:200:1011::/64', '2001:db8:200::/48', '2000::/3'):
+            raw['observability']['metrics']['clients'][0]['addresses'] = invalid
+            with self.subTest(invalid=invalid), self.assertRaises(ReleaseError):
+                config.normalize(raw)
 
     def test_metrics_has_no_dns_ntp_or_identity_runtime_dependency(self) -> None:
         """Metrics has no DNS NTP or identity runtime dependency."""

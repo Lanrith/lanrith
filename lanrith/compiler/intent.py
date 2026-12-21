@@ -222,6 +222,21 @@ def _static_uplink(uplink: dict, family: int, entry: dict) -> None:
             uplink[option] = entry[option]
 
 
+def _provider_prefix(uplink: dict, raw: str) -> ip.IPv6Network:
+    prefix = network(raw, 6)
+    require(prefix.subnet_of(allocation.GLOBAL), 'Expected global unicast space.')
+    if uplink.get('delivery', 'routed') == 'routed':
+        require(
+            all(
+                not _uplink_address(a).network.overlaps(prefix)
+                for a in uplink.get('addresses', [])
+                if ':' in a
+            ),
+            'The routed downstream prefix overlaps the WAN link.',
+        )
+    return prefix
+
+
 def _prepare_delegation(uplink: dict) -> None:
     dynamic = 'prefix_delegation' in uplink
     fixed = 'downstream_prefix' in uplink
@@ -229,20 +244,17 @@ def _prepare_delegation(uplink: dict) -> None:
     if dynamic or fixed:
         require(uplink.get('ipv6') != 'disabled', 'GUA delegation requires an IPv6 uplink.')
     if fixed:
-        prefix = network(uplink['downstream_prefix'], 6)
-        require(prefix.subnet_of(allocation.GLOBAL), 'Expected global unicast space.')
-        if uplink.get('delivery', 'routed') == 'routed':
-            require(
-                all(
-                    not _uplink_address(a).network.overlaps(prefix)
-                    for a in uplink.get('addresses', [])
-                    if ':' in a
-                ),
-                'The routed downstream prefix overlaps the WAN link.',
-            )
+        _provider_prefix(uplink, uplink['downstream_prefix'])
     if dynamic:
         delegation = uplink['prefix_delegation']
-        fields(delegation, {'hint'})
+        fields(delegation, {'hint', 'expected_prefix'})
+        if 'expected_prefix' in delegation:
+            prefix = _provider_prefix(uplink, delegation['expected_prefix'])
+            delegation['expected_prefix'] = str(prefix)
+            require(
+                delegation.setdefault('hint', prefix.prefixlen) == prefix.prefixlen,
+                'The delegation hint must match the expected prefix length.',
+            )
         if 'hint' in delegation:
             hint = delegation['hint']
             require(type(hint) is int and 1 <= hint <= MAX_IPV6_PREFIX, 'Invalid delegation hint.')
@@ -475,6 +487,14 @@ def service_subnet_id(value: dict) -> int:
     """Use the stable service ULA subnet ID when the ISP allocation has capacity."""
     service = network(value['addressing']['services']['ipv6'], 6)
     return (int(service.network_address) >> allocation.LAN_BITS) & MAX_SUBNET_ID
+
+
+def expected_subnet(value: dict, lan: dict) -> ip.IPv6Network | None:
+    """Resolve a known DHCPv6-PD scope without declaring a static LAN address."""
+    expected = value['uplink'].get('prefix_delegation', {}).get('expected_prefix')
+    if expected and 'gua_subnet_id' in lan:
+        return allocation.subnet(ip.IPv6Network(expected), lan['gua_subnet_id'])
+    return None
 
 
 def _validate_delegated_subnets(value: dict) -> None:

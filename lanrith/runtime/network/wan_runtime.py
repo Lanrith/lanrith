@@ -113,8 +113,13 @@ def _pools(policy: dict, wan: dict, deadline: int) -> list[ip.IPv6Network]:
         for a in wan.get('Addresses', [])
         if a['Family'] == socket.AF_INET6
     )
+    leases = wan.get('DHCPv6Client', {}).get('Prefixes', [])
+    expected = policy.get('expected_prefix')
+    if expected and len(leases) != 1:
+        return []
+
     pools = []
-    for lease in wan.get('DHCPv6Client', {}).get('Prefixes', []):
+    for lease in leases:
         if 'PreferredLifetimeUSec' not in lease or 'ValidLifetimeUSec' not in lease:
             return []
         if not _live(lease, deadline):
@@ -125,6 +130,7 @@ def _pools(policy: dict, wan: dict, deadline: int) -> list[ip.IPv6Network]:
         # acceptable lease cannot make an overlapping one safe to advertise.
         if (
             not pool.subnet_of(GLOBAL)
+            or (expected and str(pool) != expected)
             or len(pools) >= MAX_POOLS
             or any(pool.overlaps(p) for p in (*reserved, *pools))
         ):

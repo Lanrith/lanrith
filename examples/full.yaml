@@ -92,6 +92,8 @@ uplink:
   # ipv6: ra
   # dhcpv6_duid: uuid
   # prefix_delegation: {hint: 48}  # Use {} to request a prefix without a hint.
+  # For a known DHCPv6-PD allocation, replace the hint above with
+  # prefix_delegation: {expected_prefix: '2001:db8:200::/48'}
 
 networks:
   home:

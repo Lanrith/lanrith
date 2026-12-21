@@ -68,6 +68,7 @@ def configuration(case: str) -> dict:
     """Keep the ULA fixed across different DHCPv6 provider geometries."""
     if case == 'six-lans':
         value = six_lans()
+        value['uplink']['prefix_delegation'] = {'expected_prefix': '2001:db8:200::/48'}
     else:
         value = minimal()
         value['networks']['home']['ipv6'] = {'subnet_id': 0x1001}

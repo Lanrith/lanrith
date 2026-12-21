@@ -32,9 +32,9 @@ def listener(value: dict) -> str:
     )
 
 
-def sources(value: dict) -> list:
+def sources(value: dict, *, fixed_only: bool = False) -> list:
     """Resolve the IPv6 collector scopes admitted by the SNMP policy."""
-    result = metrics.sources(value, 'snmp')
+    result = metrics.sources(value, 'snmp', fixed_only=fixed_only)
     require(
         all(
             isinstance(ip.ip_network(address), ip.IPv6Network)
@@ -106,7 +106,7 @@ def client_rules(value: dict, *, ingress: bool = False) -> list:
     if not active(value):
         return []
     result = []
-    for source in sources(value):
+    for source in sources(value, fixed_only=ingress):
         network = value['networks'][source['network']]
         clients = source['addresses']
         if ingress:

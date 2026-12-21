@@ -66,7 +66,7 @@ def active(value: dict) -> bool:
     return value.get('observability', {}).get('metrics', {}).get('enabled', False)
 
 
-def sources(value: dict, component: str = 'metrics') -> list:
+def sources(value: dict, component: str = 'metrics', *, fixed_only: bool = False) -> list:
     """Resolve each collector to one declared ordinary attachment."""
     if not value.get('observability', {}).get(component, {}).get('enabled', False):
         return []
@@ -75,7 +75,7 @@ def sources(value: dict, component: str = 'metrics') -> list:
         for component in intent.translations(value).values()
         for key in ('prefix', 'pool')
     ]
-    owned, native = {}, {}
+    owned, native, delegated = {}, {}, {}
     for key, network in value['networks'].items():
         if not network.get('forwarding', True):
             continue
@@ -87,6 +87,9 @@ def sources(value: dict, component: str = 'metrics') -> list:
             + routing.routed_sources(value, key)
         ]
         native[key] = list(owned[key])
+        if subnet := intent.expected_subnet(value, network):
+            delegated[key] = subnet
+            owned[key].append(subnet)
         owned[key] += [
             p
             for route in value.get('routing', {}).get('static_routes', [])
@@ -127,8 +130,18 @@ def sources(value: dict, component: str = 'metrics') -> list:
                 and any(prefix.version == p.version and prefix.subnet_of(p) for p in pools)
             ]
             require(len(candidates) == 1, 'Metrics source has no unambiguous declared attachment.')
-            result.setdefault(candidates[0], set()).add(str(prefix))
-    require(result, 'Metrics needs at least one reachable collector scope.')
+            key = candidates[0]
+            # The early static-route exception and the helper's fixed zones
+            # must never admit a delegated collector before its lease is live.
+            if (
+                fixed_only
+                and key in delegated
+                and prefix.version == IPV6
+                and prefix.subnet_of(delegated[key])
+            ):
+                continue
+            result.setdefault(key, set()).add(str(prefix))
+    require(result or fixed_only, 'Metrics needs at least one reachable collector scope.')
     return [
         {'network': key, 'addresses': sorted(addresses)}
         for key, addresses in sorted(result.items())
@@ -603,7 +616,7 @@ def client_rules(value: dict, *, namespace: bool = False, ingress: bool = False)
     result = []
     if not active(value):
         return result
-    for source in sources(value):
+    for source in sources(value, fixed_only=ingress):
         for family, protocol in ((4, 'ip'), (6, 'ip6')):
             clients = [a for a in source['addresses'] if ip.ip_network(a).version == family]
             if ingress:
