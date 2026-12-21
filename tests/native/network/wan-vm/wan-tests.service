@@ -1,0 +1,18 @@
+[Unit]
+Description=Test WAN configuration with isolated subscriber and ISP
+After=systemd-networkd.service dev-vdb.device
+Wants=systemd-networkd.service
+Requires=dev-vdb.device
+SuccessAction=poweroff
+FailureAction=poweroff
+
+[Service]
+Type=oneshot
+Environment=LANRITH_WAN_GUEST=disposable
+RuntimeDirectory=guest
+WorkingDirectory=/run/guest
+ExecStartPre=/usr/bin/tar xf /dev/vdb
+ExecStart=/usr/bin/python3 -m tests.native.network.wan_native ${LANRITH_WAN_CASE}
+StandardOutput=journal+console
+StandardError=journal+console
+TimeoutStartSec=10min

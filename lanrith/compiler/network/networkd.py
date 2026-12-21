@@ -5,7 +5,8 @@ from __future__ import annotations
 import ipaddress as ip
 
 from lanrith.compiler import intent
-from lanrith.compiler.network import selectors, service_plane
+from lanrith.compiler.network import pppoe, selectors, service_plane
+from lanrith.compiler.network import uplink as wan_config
 from lanrith.compiler.routing import routing
 from lanrith.compiler.translation import tun_policy
 from lanrith.contracts.release.release import require
@@ -37,6 +38,14 @@ def required_uplink_families(uplink: dict) -> list:
     ]
 
 
+def required_addresses(uplink: dict) -> list[str]:
+    """Allow a link-local next hop without a global WAN address for prefix-only leases."""
+    required = required_uplink_families(uplink)
+    if 'prefix_delegation' in uplink and uplink.get('ipv6', 'ra') == 'ra':
+        required.remove('ipv6')
+    return required
+
+
 def provider_sources(value: dict, network: dict, prefixes: list[str] | None = None) -> list:
     """Collect routed IPv6 sources within the delegated provider prefix."""
     allocation = value['uplink'].get('downstream_prefix')
@@ -61,7 +70,7 @@ def routed(value: dict, network: dict) -> bool:
     return (
         value['uplink'].get('delivery', 'routed') == 'routed'
         and network.get('forwarding', True)
-        and bool(provider_sources(value, network))
+        and (bool(provider_sources(value, network)) or 'gua_subnet_id' in network)
     )
 
 
@@ -167,7 +176,7 @@ def validate(value: dict) -> None:
         if routed(value, network):
             require(
                 network.get('forwarding', True)
-                and provider_sources(value, network)
+                and (provider_sources(value, network) or 'gua_subnet_id' in network)
                 and uplink.get('ipv6', 'ra') != 'disabled',
                 'Routed IPv6 clients need a LAN prefix within the declared downstream allocation.',
             )
@@ -295,7 +304,9 @@ def bus_policy() -> str:
     )
 
 
-def _physical_links(interfaces: dict) -> dict[str, str]:
+def _physical_links(value: dict) -> dict[str, str]:
+    interfaces = value['hardware']['interfaces']
+    wan = value['uplink']
     files = {}
     for key, interface in interfaces.items():
         kind, selector = next(iter(interface['match'].items()))
@@ -305,6 +316,10 @@ def _physical_links(interfaces: dict) -> dict[str, str]:
             f'[Match]\n{match}={selector}\nKind=!vlan\n\n[Link]\nName={interface["name"]}\n'
             f'MTUBytes={interface.get("mtu", 1500)}\n'
         )
+        if key == wan['interface'] and 'mac_address' in wan:
+            files[f'etc/systemd/network/10-{key}.link'] += (
+                f'MACAddressPolicy=none\nMACAddress={wan["mac_address"]}\n'
+            )
         if interface.get('state') == 'down':
             files[f'etc/systemd/network/15-{key}-disabled.network'] = (
                 f'[Match]\nName={interface["name"]}\n\n[Link]\nActivationPolicy=always-down\n'
@@ -315,33 +330,100 @@ def _physical_links(interfaces: dict) -> dict[str, str]:
     return files
 
 
+def _bearer(name: str, vlan: str | None = None) -> str:
+    return (
+        f'[Match]\nName={name}\n\n[Link]\nRequiredForOnline=no\n\n[Network]\n'
+        'DHCP=no\nIPv6AcceptRA=no\nLinkLocalAddressing=no\nLLMNR=no\nMulticastDNS=no\n'
+        + (f'VLAN={vlan}\n' if vlan else '')
+    )
+
+
+def _wan_layers(value: dict) -> dict[str, str]:
+    wan = value['uplink']
+    links = wan_config.links(value)
+    files = pppoe.render(value)
+    if 'vlan' in wan:
+        files['etc/systemd/network/16-wan.network'] = _bearer(links.physical, links.bearer)
+        files['etc/systemd/network/17-wan.netdev'] = (
+            f'[NetDev]\nName={links.bearer}\nKind=vlan\n\n[VLAN]\nId={wan["vlan"]}\n'
+        )
+    if 'pppoe' in wan:
+        files['etc/systemd/network/18-pppoe.network'] = _bearer(links.bearer)
+
+    files['etc/systemd/network/20-uplink.network'] = _uplink_network(value)
+    return files
+
+
+def _dhcp(wan: dict) -> str:
+    ipv4 = wan.get('ipv4', 'dhcp') == 'dhcp'
+    if wan_config.dhcp6(wan):
+        return 'yes' if ipv4 else 'ipv6'
+    return 'ipv4' if ipv4 else 'no'
+
+
+def _lease_settings(wan: dict) -> str:
+    text = '\n[DHCPv4]\nUseDNS=no\nUseNTP=no\nUseHostname=no\n'
+    if 'mtu' in wan:
+        text += 'UseMTU=no\n'
+    if wan_config.accepts_ra(wan):
+        text += '\n[IPv6AcceptRA]\nDHCPv6Client=no\nUseDNS=no\n'
+        if wan.get('ipv6') == 'dhcp':
+            text += 'UseAutonomousPrefix=no\n'
+        if 'mtu' in wan or 'pppoe' in wan:
+            text += 'UseMTU=no\n'
+        if 'pppoe' in wan:
+            text += 'UseGateway=no\n'
+    if wan_config.dhcp6(wan):
+        text += (
+            '\n[DHCPv6]\nWithoutRA=solicit\nUseDNS=no\nUseNTP=no\nSendHostname=no\n'
+            f'UseAddress={"yes" if wan.get("ipv6") == "dhcp" else "no"}\n'
+            f'UseDelegatedPrefix={"yes" if "prefix_delegation" in wan else "no"}\n'
+        )
+        if hint := wan.get('prefix_delegation', {}).get('hint'):
+            text += f'PrefixDelegationHint=::/{hint}\n'
+
+    return text
+
+
 def _uplink_network(value: dict) -> str:
     uplink = value['uplink']
-    dhcp = 'ipv4' if uplink.get('ipv4', 'dhcp') == 'dhcp' else 'no'
     proxy_addresses = service_plane.topology(value)['proxy']
-    wan = value['hardware']['interfaces'][uplink['interface']]['name']
+    links = wan_config.links(value)
     wan_ready = 'RequiredForOnline=no'
     if uplink.get('required_for_online'):
-        required = required_uplink_families(uplink)
-        family = 'both' if set(required) == {'ipv4', 'ipv6'} else required[0]
-        wan_ready = f'RequiredForOnline=routable\nRequiredFamilyForOnline={family}'
+        required = required_addresses(uplink)
+        if required:
+            family = 'both' if set(required) == {'ipv4', 'ipv6'} else required[0]
+            wan_ready = f'RequiredForOnline=routable\nRequiredFamilyForOnline={family}'
+        else:
+            wan_ready = 'RequiredForOnline=degraded'
+
+    addresses = uplink.get('addresses', [])
+    gateways = uplink.get('gateways', [])
+    if 'pppoe' in uplink:
+        # IPCP owns the point-to-point IPv4 address and route.
+        addresses = [a for a in addresses if ':' in a]
+        gateways = [g for g in gateways if ':' in g]
+    elif 'mtu' in uplink:
+        wan_ready += f'\nMTUBytes={links.mtu}'
+
     text = (
-        f'[Match]\nName={wan}\n\n[Link]\n{wan_ready}\n\n[Network]\nDHCP={dhcp}\n'
-        f'IPv6AcceptRA={"yes" if uplink.get("ipv6", "ra") == "ra" else "no"}\n'
+        f'[Match]\nName={links.logical}\n\n[Link]\n{wan_ready}\n\n[Network]\n'
+        f'DHCP={_dhcp(uplink)}\n'
+        f'IPv6AcceptRA={"yes" if wan_config.accepts_ra(uplink) else "no"}\n'
         f'IPv6ProxyNDP={"yes" if proxy_addresses else "no"}\n'
         + ''.join(f'IPv6ProxyNDPAddress={address}\n' for address in proxy_addresses)
         + 'LLMNR=no\nMulticastDNS=no\n'
+        + ('KeepConfiguration=static\n' if 'pppoe' in uplink else '')
         + (
             'LinkLocalAddressing=no\n'
-            if uplink.get('ipv6', 'ra') == 'disabled'
+            if uplink.get('ipv6') == 'disabled'
             else 'LinkLocalAddressing=ipv6\n'
         )
-        + ''.join(f'Address={address}\n' for address in uplink.get('addresses', []))
-        + ''.join(f'Gateway={gateway}\n' for gateway in uplink.get('gateways', []))
-        + '\n[DHCPv4]\nUseDNS=no\nUseNTP=no\nUseHostname=no\n'
+        + ''.join(f'Address={address}\n' for address in addresses)
+        + ''.join(f'Gateway={gateway}\n' for gateway in gateways)
+        + _lease_settings(uplink)
     )
-    if uplink.get('ipv6', 'ra') == 'ra':
-        text += '\n[IPv6AcceptRA]\nDHCPv6Client=no\nUseDNS=no\n'
     if 'upload_shaping' in uplink:
         text += (
             '\n[CAKE]\nParent=root\nBandwidth='
@@ -355,7 +437,9 @@ def _uplink_network(value: dict) -> str:
 
 def _advertisement(value: dict, key: str, network: dict) -> str:
     text = '\n[IPv6SendRA]\n'
-    local_only = not routed(value, network)
+    local_only = (
+        not routed(value, network) or 'gua_subnet_id' in network or 'pppoe' in value['uplink']
+    )
     if local_only:
         text += 'RouterLifetimeSec=0\n'
     if network.get('dns'):
@@ -372,6 +456,17 @@ def _advertisement(value: dict, key: str, network: dict) -> str:
             text += f'\n[IPv6Prefix]\nPrefix={parsed.network}\n'
 
     return text
+
+
+def _delegation(value: dict, identifier: int) -> str:
+    # The lease monitor enables announcement after checking the ISP's actual
+    # prefix against reserved networks and the assigned gateway on this LAN.
+    return (
+        'DHCPPrefixDelegation=yes\n\n[DHCPPrefixDelegation]\n'
+        f'UplinkInterface={wan_config.links(value).logical}\n'
+        f'SubnetId={identifier:#x}\nAssign=yes\nToken=::1\n'
+        'Announce=no\n'
+    )
 
 
 def _lan_network(value: dict, key: str, network: dict) -> str:
@@ -393,6 +488,8 @@ def _lan_network(value: dict, key: str, network: dict) -> str:
         + '\n'
     )
     text += 'LLMNR=no\nMulticastDNS=no\n'
+    if 'gua_subnet_id' in network:
+        text += _delegation(value, network['gua_subnet_id'])
     if network.get('ra'):
         text += _advertisement(value, key, network)
 
@@ -410,14 +507,12 @@ def render(value: dict) -> dict[str, str]:
         ),
     }
     interfaces, networks = value['hardware']['interfaces'], value['networks']
-    files.update(_physical_links(interfaces))
+    files.update(_physical_links(value))
     files['etc/dbus-1/system.d/60-lanrith-network1.conf'] = bus_policy()
-    files['etc/systemd/network/20-uplink.network'] = _uplink_network(value)
+    files.update(_wan_layers(value))
 
     uplink = value['uplink']
-    wait_links = (
-        [interfaces[uplink['interface']]['name']] if uplink.get('required_for_online') else []
-    )
+    wait_links = [wan_config.links(value).logical] if uplink.get('required_for_online') else []
     parents = {}
     for key, network in networks.items():
         if 'vlan' in network:

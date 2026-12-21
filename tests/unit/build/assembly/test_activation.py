@@ -1,8 +1,10 @@
 """Unselected daemons remain masked when final assembly reapplies presets."""
 
+import json
 import os
 import runpy
 import shutil
+import stat
 import subprocess
 import tempfile
 import unittest
@@ -16,6 +18,67 @@ from lanrith.compiler import render as config
 
 class OptionalActivationTests(unittest.TestCase):
     """Keep unselected services masked when final assembly reapplies systemd presets."""
+
+    def test_pppoe_slot(self) -> None:
+        """Start PPP on an optional WAN and require a session only for an online boot."""
+        project = Path(__file__).parents[4]
+        inventory = runpy.run_path(
+            str(project / 'scripts/qualify/credentials/qualify_credential_rotation.py')
+        )['inventory']
+        unit = 'lanrith-pppoe.service'
+        value = config.load(project / 'examples/pppoe.yaml')
+        secrets = {key: b'private-slot-fixture-' + key.encode() for key in value['credentials']}
+
+        for required in (False, True):
+            with self.subTest(required=required), tempfile.TemporaryDirectory() as temporary:
+                directory = Path(temporary)
+                base = directory / 'base.tar'
+                base.write_bytes(b'synthetic-assembly-input')
+                value['uplink']['required_for_online'] = required
+
+                receipt = build.assembly(
+                    value,
+                    base,
+                    directory / 'work',
+                    version='0.1.0',
+                    sequence=9,
+                    credentials=secrets,
+                )
+                root = directory / 'work/mkosi.extra'
+                units = root / 'usr/lib/systemd/system'
+                gate = units / 'boot-complete.target.requires'
+                health = json.loads((root / 'usr/share/lanrith/health.json').read_bytes())
+
+                self.assertTrue((units / 'multi-user.target.wants' / unit).is_symlink())
+                self.assertTrue((gate / 'lanrith-wan.service').is_symlink())
+                self.assertEqual((gate / unit).is_symlink(), required)
+                self.assertEqual(unit in health['units'], required)
+                self.assertEqual(
+                    'systemd-networkd-wait-online.service' in health['units'], required
+                )
+                self.assertEqual(inventory(root)['readers'], {key: [unit] for key in secrets})
+                package = root / 'usr/lib/lanrith/lanrith'
+                for module in (
+                    'wan_runtime.py',
+                    'runtime/network/wan_runtime.py',
+                    'contracts/network/wan.py',
+                ):
+                    self.assertTrue((package / module).is_file())
+
+                private = root / 'usr/lib/lanrith/credentials'
+                for key, secret in secrets.items():
+                    self.assertNotIn(secret.decode(), str(receipt))
+                    copies = {
+                        path
+                        for path in directory.rglob('*')
+                        if not path.is_symlink() and path.is_file() and secret in path.read_bytes()
+                    }
+                    self.assertEqual(
+                        copies, {private / 'core' / key, private / 'native/pppoe-options'}
+                    )
+                    for path in copies:
+                        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+                        self.assertEqual(stat.S_IMODE(path.parent.stat().st_mode), 0o700)
 
     def test_socket_preflight_covers_vendor_links_and_preserves_unmasked_overrides(self) -> None:
         """Socket preflight covers vendor links and preserves unmasked overrides."""

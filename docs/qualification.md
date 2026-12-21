@@ -30,6 +30,26 @@ Qualification prereleases remain ineligible for production until these gates
 pass. Private owner topologies and their evidence stay in the owner's repository.
 Do not transplant qualification claims from an earlier repository or release.
 
+Run the [WAN guest suite](../tests/native/network/wan-vm.sh) as an unprivileged
+user on x86-64 Linux with Python and PyYAML, rootless Podman, QEMU, GNU tar and
+`mkfs.ext4` installed. The initial test image build needs access to the pinned
+Debian base and package mirrors. The guest has no external NIC and starts from
+a fresh disk snapshot for each case. Its ISP and subscriber run in their own
+network namespaces. Run all cases or select cases by name.
+
+```sh
+tests/native/network/wan-vm.sh
+tests/native/network/wan-vm.sh six-lans dhcp pppoe-static
+```
+
+The suite exercises the rendered networkd files, PPP authentication, cloned
+MAC, VLAN, routing, shaping, subscriber packets, service translation and
+spoof rejection. It checks withdrawal on outage, renewal with a different
+prefix, expiry, PPP redial and the distinct /64 ND and /48 PD lifetimes.
+The guest uses synthetic credentials and current test packages. A signed
+image still needs separate checks with its exact binary inventory, subscriber
+hardware and authenticated [policy component](https://github.com/Lanrith/router-policy-agent).
+
 `tests/native/firewall/packets.py` exercises the generated firewall using real IPv4 and IPv6
 connections in disposable namespaces. It checks management access, unsolicited
 uplink traffic, inter-network isolation, directional port grants, disabled

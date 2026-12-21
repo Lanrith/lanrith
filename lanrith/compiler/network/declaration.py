@@ -5,90 +5,16 @@ import re
 
 from lanrith.compiler import intent
 from lanrith.compiler.dhcp.subnets import validate_dhcp
+from lanrith.compiler.network import uplink as wan
 from lanrith.compiler.validation import IDENTIFIER, IFNAME, fields
 from lanrith.contracts.release.release import ReleaseError, require
 
 IPInterface = ipaddress.IPv4Interface | ipaddress.IPv6Interface
 MAX_VLAN_ID = 4094
 MAX_INTERFACE_ADDRESSES = 8
-MAX_UPLINK_GATEWAYS = 2
-MAX_SHAPING_MBPS = 100_000
 MAX_NETWORKS = 64
 SLAAC_PREFIX_LENGTH = 64
 MAX_ROUTED_PREFIXES = 32
-
-
-def _validate_uplink(uplink: dict, interfaces: dict) -> list[IPInterface]:
-    fields(
-        uplink,
-        {
-            'interface',
-            'ipv4',
-            'ipv6',
-            'addresses',
-            'gateways',
-            'upload_shaping',
-            'masquerade',
-            'downstream_prefix',
-            'delivery',
-            'private_services',
-            'required_for_online',
-        },
-        {'interface'},
-    )
-    require(type(uplink.get('masquerade', False)) is bool, 'Uplink masquerading must be a boolean.')
-    require(uplink['interface'] in interfaces, 'Uplink interface is not declared.')
-    require(
-        uplink.get('ipv4', 'dhcp') in ('dhcp', 'static', 'disabled')
-        and uplink.get('ipv6', 'ra') in ('ra', 'static', 'disabled'),
-        'Unsupported uplink address mode.',
-    )
-    for address in uplink.get('addresses', []):
-        ipaddress.ip_interface(address)
-    for gateway in uplink.get('gateways', []):
-        ipaddress.ip_address(gateway)
-    require(
-        isinstance(uplink.get('addresses', []), list)
-        and len(uplink.get('addresses', [])) <= MAX_INTERFACE_ADDRESSES
-        and isinstance(uplink.get('gateways', []), list)
-        and len(uplink.get('gateways', [])) <= MAX_UPLINK_GATEWAYS,
-        'Invalid uplink address inventory.',
-    )
-    wan_addresses = [ipaddress.ip_interface(address) for address in uplink.get('addresses', [])]
-    for family in (4, 6):
-        mode = uplink.get('ipv' + str(family), 'dhcp' if family == intent.IPV4 else 'ra')
-        addresses = [address for address in wan_addresses if address.version == family]
-        gateways = [
-            ipaddress.ip_address(g)
-            for g in uplink.get('gateways', [])
-            if ipaddress.ip_address(g).version == family
-        ]
-        require(
-            (mode == 'static') == bool(addresses)
-            and (not gateways or mode == 'static')
-            and len(gateways) <= 1,
-            'Static uplink addresses and gateways must match their address modes.',
-        )
-        require(
-            all(
-                not a.ip.is_multicast and not a.ip.is_unspecified and not a.ip.is_loopback
-                for a in addresses
-            ),
-            'Invalid uplink address.',
-        )
-        require(
-            all(g.is_link_local or any(g in a.network for a in addresses) for g in gateways),
-            'Uplink gateway is not directly reachable.',
-        )
-    if 'upload_shaping' in uplink:
-        fields(uplink['upload_shaping'], {'mbps'}, {'mbps'})
-        require(
-            type(uplink['upload_shaping']['mbps']) is int
-            and 1 <= uplink['upload_shaping']['mbps'] <= MAX_SHAPING_MBPS,
-            'Invalid upload shaping rate.',
-        )
-
-    return wan_addresses
 
 
 def _validate_addresses(network: dict, subnets: list[intent.IPNetwork]) -> None:
@@ -169,7 +95,7 @@ def normalize(value: dict, interface_names: set[str]) -> None:
     """Validate network attachments and reject overlaps with connected and routed prefixes."""
     interfaces = value['hardware']['interfaces']
     uplink = value['uplink']
-    wan_addresses = _validate_uplink(uplink, interfaces)
+    wan_addresses = wan.validate(value, interface_names)
 
     networks = value['networks']
     require(
@@ -197,6 +123,7 @@ def normalize(value: dict, interface_names: set[str]) -> None:
                 'ntp',
                 'ntp_intercept',
                 'additional_subnets',
+                'gua_subnet_id',
                 'ipv6_delivery',
                 'ipv6_upstream_routes',
                 'pref64',
@@ -221,7 +148,7 @@ def normalize(value: dict, interface_names: set[str]) -> None:
             isinstance(name, str)
             and IFNAME.fullmatch(name)
             and name not in network_names
-            and (vlan is None or name not in interface_names),
+            and (name not in interface_names or (vlan is None and name == parent)),
             'Invalid or duplicate network interface name.',
         )
         network_names.add(name)

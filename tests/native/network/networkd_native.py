@@ -40,7 +40,13 @@ def addresses(device: str) -> set:
 
 def peer_probe(peer: str, expression: str) -> str:
     """Evaluate a networkd fixture probe from the selected peer."""
-    return namespaced(peer, sys.executable, '-c', 'from networkd_native import *\n' + expression)
+    return namespaced(
+        peer,
+        sys.executable,
+        '-c',
+        'from tests.native.network.networkd_native import router_advertisement, offer_slaac\n'
+        + expression,
+    )
 
 
 def router_advertisement() -> None:
@@ -231,7 +237,8 @@ def _check_routed_client(files: dict) -> None:
 def _check_local_delivery(value: dict) -> None:
     # Reuse the working route pair and change only the compiled LAN delivery guard.
     value['networks']['home']['ipv6_delivery'] = 'local'
-    run('nft', '-f', '-', input_text=config.render(value)['etc/nftables.conf'])
+    run('nft', '-f', '-', input_text='flush ruleset\n' + config.render(value)['etc/nftables.conf'])
+
     denied = subprocess.run(
         [
             '/usr/bin/ip',
@@ -273,7 +280,8 @@ def _check_advertised_routes(value: dict) -> None:
 
 def _check_pref64_lifecycle(value: dict) -> None:
     # Transition the rendered LAN to local scope with one selected translator.
-    value['networks']['home'].update(ipv6_delivery='local', pref64='nat64')
+    value['networks']['home'].update(ipv6_delivery='local', pref64='nat64', ntp=True)
+    value['services']['ntp'] = {'enabled': True, 'upstreams': ['2001:db8:100::1']}
     value['translation'] = {'nat64': {'enabled': True}}
     value['uplink'].update(ipv6='ra', addresses=[], gateways=[])
     files = config.render(value)

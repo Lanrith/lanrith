@@ -13,6 +13,7 @@ import re
 from typing import TYPE_CHECKING
 
 from lanrith.compiler.dhcp import subnets
+from lanrith.contracts.network import wan as allocation
 from lanrith.contracts.release.release import ReleaseError, require
 
 if TYPE_CHECKING:
@@ -26,6 +27,7 @@ IPV6 = 6
 MIN_NAT64_POOL_PREFIXLEN = 16
 MAX_NAT64_POOL_PREFIXLEN = 28
 MAX_SUBNET_ID = (1 << 16) - 1
+MAX_IPV6_PREFIX = 128
 MAX_SERVICE_IPV4_PREFIXLEN = 26
 MIN_NAT46_POOL_PREFIXLEN = 16
 MAX_NAT46_POOL_PREFIXLEN = 29
@@ -188,43 +190,81 @@ def _prepare_addressing(value: dict) -> str:
     return str(ula)
 
 
-def _prepare_uplink(uplink: dict) -> None:
-    require(isinstance(uplink, dict), 'Invalid uplink.')
-    for family in (4, 6):
-        key = 'ipv' + str(family)
-        entry = uplink.get(key)
-        if isinstance(entry, dict):
-            fields(
-                entry,
-                {'address', 'gateway'}
-                | ({'downstream_prefix', 'delivery'} if family == IPV6 else set()),
-                {'address', 'gateway'},
-            )
-            require(
-                not any(ip.ip_interface(a).version == family for a in uplink.get('addresses', [])),
-                'Duplicate uplink addressing syntax.',
-            )
-            require(
-                ip.ip_interface(entry['address']).version == family
-                and address(entry['gateway']).version == family,
-                'Uplink address family mismatch.',
-            )
-            uplink.setdefault('addresses', []).append(entry['address'])
-            uplink.setdefault('gateways', []).append(entry['gateway'])
-            uplink[key] = 'static'
-            for option in ('downstream_prefix', 'delivery'):
-                if option in entry:
-                    require(option not in uplink, 'Duplicate downstream prefix or delivery mode.')
-                    uplink[option] = entry[option]
-    downstream = uplink.get('downstream_prefix')
-    if downstream is not None:
-        network(downstream, 6, 48)
-        require(uplink.get('ipv6', 'ra') != 'disabled', 'GUA delegation requires an IPv6 uplink.')
+def _uplink_address(raw: str) -> ip.IPv4Interface | ip.IPv6Interface:
+    require(isinstance(raw, str) and '%' not in raw, 'Invalid uplink address.')
+    try:
+        return ip.ip_interface(raw)
+    except ValueError:
+        msg = 'Invalid uplink address.'
+        raise ReleaseError(msg) from None
+
+
+def _static_uplink(uplink: dict, family: int, entry: dict) -> None:
+    fields(
+        entry,
+        {'address', 'gateway'} | ({'downstream_prefix', 'delivery'} if family == IPV6 else set()),
+        {'address'} if 'pppoe' in uplink else {'address', 'gateway'},
+    )
     require(
-        'delivery' not in uplink
-        or (downstream is not None and uplink['delivery'] in ('routed', 'on_link')),
+        not any(_uplink_address(a).version == family for a in uplink.get('addresses', [])),
+        'Duplicate uplink addressing syntax.',
+    )
+    require(_uplink_address(entry['address']).version == family, 'Uplink address family mismatch.')
+    uplink.setdefault('addresses', []).append(entry['address'])
+    if 'gateway' in entry:
+        address(entry['gateway'], family)
+        uplink.setdefault('gateways', []).append(entry['gateway'])
+    uplink[f'ipv{family}'] = 'static'
+
+    for option in ('downstream_prefix', 'delivery'):
+        if option in entry:
+            require(option not in uplink, 'Duplicate downstream prefix or delivery mode.')
+            uplink[option] = entry[option]
+
+
+def _prepare_delegation(uplink: dict) -> None:
+    dynamic = 'prefix_delegation' in uplink
+    fixed = 'downstream_prefix' in uplink
+    require(not (dynamic and fixed), 'Choose either a fixed or a delegated provider prefix.')
+    if dynamic or fixed:
+        require(uplink.get('ipv6') != 'disabled', 'GUA delegation requires an IPv6 uplink.')
+    if fixed:
+        prefix = network(uplink['downstream_prefix'], 6)
+        require(prefix.subnet_of(allocation.GLOBAL), 'Expected global unicast space.')
+        if uplink.get('delivery', 'routed') == 'routed':
+            require(
+                all(
+                    not _uplink_address(a).network.overlaps(prefix)
+                    for a in uplink.get('addresses', [])
+                    if ':' in a
+                ),
+                'The routed downstream prefix overlaps the WAN link.',
+            )
+    if dynamic:
+        delegation = uplink['prefix_delegation']
+        fields(delegation, {'hint'})
+        if 'hint' in delegation:
+            hint = delegation['hint']
+            require(type(hint) is int and 1 <= hint <= MAX_IPV6_PREFIX, 'Invalid delegation hint.')
+    require(
+        'delivery' not in uplink or (fixed and uplink['delivery'] in ('routed', 'on_link')),
         'Invalid downstream delivery mode.',
     )
+
+
+def _prepare_uplink(uplink: dict) -> None:
+    require(isinstance(uplink, dict), 'Invalid uplink.')
+    if 'pppoe' in uplink:
+        uplink.setdefault('ipv4', 'ipcp')
+    sequence(uplink.get('gateways', []))
+    for raw in sequence(uplink.get('addresses', [])):
+        _uplink_address(raw)
+    for family in (4, 6):
+        entry = uplink.get(f'ipv{family}')
+        if isinstance(entry, dict):
+            _static_uplink(uplink, family, entry)
+    _prepare_delegation(uplink)
+
     if 'upload_mbps' in uplink:
         require('upload_shaping' not in uplink, 'Duplicate upload shaping configuration.')
         uplink['upload_shaping'] = {'mbps': uplink.pop('upload_mbps')}
@@ -249,7 +289,29 @@ def _prepare_services(value: dict) -> None:
         boolean(entry['enabled'])
 
 
-def _prepare_network_addresses(item: dict, ula: str, downstream: str | None) -> None:
+def _lan_ipv6(item: dict, v6: dict, ula: str, uplink: dict) -> None:
+    fields(v6, {'subnet_id', 'gua_subnet_id', 'ra', 'gua'}, {'subnet_id'})
+    require('ra' not in item and 'gua_subnet_id' not in item, 'Duplicate LAN IPv6 configuration.')
+    item['ra'] = boolean(v6.get('ra', True))
+    local = subnet(ula, v6['subnet_id'])
+    item['addresses'].append(f'{local.network_address + 1}/64')
+
+    provider = 'downstream_prefix' in uplink or 'prefix_delegation' in uplink
+    eligible = item.get('role') != 'management' and item.get('forwarding', True)
+    if not boolean(v6.get('gua', provider and (eligible or 'prefix_delegation' not in uplink))):
+        require('gua_subnet_id' not in v6, 'A provider subnet ID requires GUA addressing.')
+        return
+    require(provider, 'GUA requires a downstream prefix.')
+    identifier = v6.get('gua_subnet_id', v6['subnet_id'])
+    if 'prefix_delegation' in uplink:
+        item['gua_subnet_id'] = identifier
+    else:
+        selected = allocation.subnet(network(uplink['downstream_prefix'], 6), identifier)
+        require(selected is not None, 'Provider subnet ID does not fit.')
+        item['addresses'].append(f'{selected.network_address + 1}/64')
+
+
+def _prepare_network_addresses(item: dict, ula: str, uplink: dict) -> None:
     require('addresses' not in item, 'Do not combine shorthand and gateway addresses.')
     item['addresses'] = []
     v4 = item.pop('ipv4', None)
@@ -265,14 +327,7 @@ def _prepare_network_addresses(item: dict, ula: str, downstream: str | None) -> 
         item['addresses'].append(f'{gateway}/{prefix.prefixlen}')
     v6 = item.pop('ipv6', None)
     if v6 is not None:
-        fields(v6, {'subnet_id', 'ra', 'gua'}, {'subnet_id'})
-        require('ra' not in item, 'Duplicate RA configuration.')
-        item['ra'] = boolean(v6.get('ra', True))
-        gua = boolean(v6.get('gua', downstream is not None))
-        require(not gua or downstream is not None, 'GUA requires a downstream prefix.')
-        for prefix in [ula] + ([downstream] if gua else []):
-            selected = subnet(prefix, v6['subnet_id'])
-            item['addresses'].append(str(selected.network_address + 1) + '/64')
+        _lan_ipv6(item, v6, ula, uplink)
 
 
 def _prepare_network_services(item: dict, services: dict, *, management: bool) -> None:
@@ -311,9 +366,7 @@ def _prepare_dhcp(item: dict, services: dict) -> None:
         subnets.validate_dhcp(dhcp, item['addresses'])
 
 
-def _prepare_network(
-    item: dict, hardware: dict, services: dict, ula: str, downstream: str | None
-) -> None:
+def _prepare_network(item: dict, hardware: dict, services: dict, ula: str, uplink: dict) -> None:
     require(isinstance(item, dict), 'Invalid network.')
     require(item.get('role', 'lan') in ('lan', 'management'), 'Invalid network role.')
     require(
@@ -323,7 +376,7 @@ def _prepare_network(
     )
     management = item.get('role') == 'management'
     if 'ipv4' in item or 'ipv6' in item:
-        _prepare_network_addresses(item, ula, downstream)
+        _prepare_network_addresses(item, ula, uplink)
 
     _prepare_network_services(item, services, management=management)
     if 'dhcp4' in item:
@@ -400,7 +453,8 @@ def prepare(value: dict) -> dict:
     _prepare_services(value)
 
     for item in named(value['networks'], 64).values():
-        _prepare_network(item, hardware, value['services'], ula, uplink.get('downstream_prefix'))
+        _prepare_network(item, hardware, value['services'], ula, uplink)
+    _validate_delegated_subnets(value)
 
     # Keep the generated lease identity in the normalized model as well as
     # native Kea/policy output. Canonical owner snapshots can reorder mappings.
@@ -417,13 +471,43 @@ def prepare(value: dict) -> dict:
     return value
 
 
+def service_subnet_id(value: dict) -> int:
+    """Use the stable service ULA subnet ID when the ISP allocation has capacity."""
+    service = network(value['addressing']['services']['ipv6'], 6)
+    return (int(service.network_address) >> allocation.LAN_BITS) & MAX_SUBNET_ID
+
+
+def _validate_delegated_subnets(value: dict) -> None:
+    uplink = value['uplink']
+    # A hint is advisory. The runtime also checks the actual lease before use.
+    hint = uplink.get('prefix_delegation', {}).get('hint', 0)
+    length = max(hint, allocation.GLOBAL.prefixlen)
+    used = {service_subnet_id(value)}
+    for lan in value['networks'].values():
+        if 'gua_subnet_id' not in lan:
+            continue
+        identifier = lan['gua_subnet_id']
+        require(
+            'prefix_delegation' in uplink
+            and 'namespace' not in lan
+            and lan.get('role') != 'management'
+            and lan.get('forwarding', True)
+            and any(':' in a for a in lan.get('addresses', [])),
+            'Delegated addressing requires DHCPv6-PD and an IPv6 host LAN.',
+        )
+        require(allocation.fits(length, identifier), 'Delegated subnet ID does not fit.')
+        require(identifier not in used, 'Conflicting delegated subnet IDs.')
+        used.add(identifier)
+
+
 def service_networks(value: dict) -> list:
     """Return all managed service ranges, including the mirrored provider subnet."""
     ranges = value['addressing']['services']
     result = [network(ranges['ipv4'], 4), network(ranges['ipv6'], 6)]
-    if value['uplink'].get('downstream_prefix'):
-        identifier = (int(result[1].network_address) >> 64) & MAX_SUBNET_ID
-        result.append(subnet(value['uplink']['downstream_prefix'], identifier))
+    if prefix := value['uplink'].get('downstream_prefix'):
+        identifier = service_subnet_id(value)
+        if mirror := allocation.subnet(network(prefix, 6), identifier):
+            result.append(mirror)
     return result
 
 

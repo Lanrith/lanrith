@@ -6,6 +6,7 @@ import ipaddress
 import re
 from typing import TYPE_CHECKING
 
+from lanrith.compiler.network import uplink as wan_config
 from lanrith.contracts.release.release import ReleaseError, require
 
 if TYPE_CHECKING:
@@ -72,7 +73,7 @@ def _interface(value: dict, networks: dict, interfaces: dict, uplink: dict) -> s
         )
         if network != 'any':
             interface = (
-                interfaces[uplink['interface']]['name']
+                wan_config.resolve(uplink, interfaces).logical
                 if network == 'uplink'
                 else networks[network]['name']
             )

@@ -13,10 +13,33 @@ from lanrith.compiler.metrics import metrics
 from lanrith.contracts.release.release import ReleaseError
 from lanrith.runtime.metrics import metrics_runtime
 from tests.support.metrics.declarations import fixture
+from tests.support.network.wan import six_lans
 
 
 class MetricsTests(unittest.TestCase):
     """Verify metrics exposure and the collectors enabled by the owner declaration."""
+
+    def test_tagged_pppoe_reports_all_layers_and_live_firewall_hooks(self) -> None:
+        """Watch the optional session and capture only IP traffic on its Ethernet bearer."""
+        value = six_lans()
+        value['uplink']['vlan'] = 101
+        value['observability'] = {
+            'metrics': {'enabled': True, 'clients': [{'network': 'trusted'}]},
+            'ids': {'enabled': True},
+        }
+
+        files = config.render(value)
+        manifest = json.loads(files['usr/share/lanrith/router-metrics.json'])
+        hooks = {row['name']: row['prio'] for row in manifest['hooks']['host']}
+
+        self.assertTrue({'wan0', 'wan-vlan101', 'ppp-wan'} <= set(manifest['interfaces']))
+        self.assertIn('lanrith-pppoe.service', manifest['units'])
+        self.assertIn('lanrith-wan.service', manifest['units'])
+        self.assertEqual(hooks['wan_services_in'], -100)
+        self.assertEqual(hooks['wan_services_out'], 100)
+        self.assertEqual(hooks['wan_translation'], hooks['wan_services_out'] + 1)
+        self.assertIn('interface: wan-vlan101', files['etc/suricata/lanrith.yaml'])
+        self.assertIn('bpf-filter: pppoes and (ip or ip6)', files['etc/suricata/lanrith.yaml'])
 
     def test_metrics_has_no_dns_ntp_or_identity_runtime_dependency(self) -> None:
         """Metrics has no DNS NTP or identity runtime dependency."""

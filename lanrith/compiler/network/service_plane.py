@@ -11,6 +11,7 @@ from lanrith.compiler.dns import authoritative, dns64, resolver
 from lanrith.compiler.firewall.sets import values
 from lanrith.compiler.metrics import metrics
 from lanrith.compiler.network import selectors
+from lanrith.compiler.network import uplink as wan_config
 from lanrith.compiler.network.attachments import link_mac, veth_files
 from lanrith.compiler.ntp import chrony
 from lanrith.compiler.routing import routing
@@ -142,7 +143,7 @@ def egress(value: dict) -> list:
             destinations = wan_destinations(value, kind, ip.ip_address(address).version)
             if not destinations:
                 continue
-            masquerade = family == 'ipv4' or not value['uplink'].get('downstream_prefix')
+            masquerade = family == 'ipv4' or not intent.service_networks(value)[2:]
             entry = {
                 'kind': kind,
                 'interface': plane['host_link'],
@@ -254,7 +255,7 @@ def topology(value: dict) -> dict:
         if snmp.active(value)
         else [],
         'dependency_routes': dependency_routes,
-        'wan': value['hardware']['interfaces'][value['uplink']['interface']]['name'],
+        'wan': wan_config.links(value).logical,
         'proxy': (
             [a for name in active for a in intent.service_addresses(value, name)[2:]]
             + ([snmp.listener(value)] if snmp.active(value) and pools[2:] else [])
@@ -340,6 +341,18 @@ def network_commands(plane: dict) -> dict[str, str]:
     }
 
 
+def _namespace_clients(value: dict, plane: dict, feature: str) -> list[dict]:
+    result = clients(value, feature)
+    if feature in ('dns', 'ntp') and any(
+        lan.get(feature) and 'gua_subnet_id' in lan for lan in value['networks'].values()
+    ):
+        # The host authorizes the dynamic prefix on its ingress interface, then
+        # presents this one stable source to the namespace and daemon ACLs.
+        host = ip.ip_interface(plane['host_addresses'][1]).ip
+        result.append({'addresses': [f'{host}/128']})
+    return result
+
+
 def render(value: dict) -> dict:
     """Generate the links, namespace and services that implement the service plane."""
     active = [name for name in ('dns', 'ntp') if value['services'][name]['enabled']]
@@ -371,9 +384,11 @@ def render(value: dict) -> dict:
             '[Service]\nNetworkNamespacePath=/run/netns/' + NAMESPACE + '\n'
         )
     if 'dns' in active:
-        resolver.render(value, plane, clients(value, 'dns'), files, host_resolver(plane))
+        resolver.render(
+            value, plane, _namespace_clients(value, plane, 'dns'), files, host_resolver(plane)
+        )
     if 'ntp' in active:
-        chrony.render(value, plane, clients(value, 'ntp'), files)
+        chrony.render(value, plane, _namespace_clients(value, plane, 'ntp'), files)
     files.update(dns64.render(value))
     if dns64.private_active(value):
         dependency = 'Requires'
@@ -440,7 +455,7 @@ def client_flows(value: dict, plane: dict) -> Iterator[ClientFlow]:
 
                 network = value['networks'][client['network']]
                 for protocol in protocols:
-                    yield ClientFlow(
+                    flow = ClientFlow(
                         feature,
                         network['name'],
                         spelling,
@@ -450,6 +465,14 @@ def client_flows(value: dict, plane: dict) -> Iterator[ClientFlow]:
                         port,
                         feature == 'ntp' and network.get('ntp_intercept', False),
                     )
+                    yield flow
+                    if (
+                        family == intent.IPV6
+                        and feature in ('dns', 'ntp')
+                        and network.get(feature)
+                        and 'gua_subnet_id' in network
+                    ):
+                        yield flow._replace(clients='@' + wan_config.prefix_set(network))
 
 
 def _service_input_rules(value: dict, plane: dict) -> list[str]:
@@ -466,7 +489,7 @@ def _service_input_rules(value: dict, plane: dict) -> list[str]:
         for family, spelling in ((4, 'ip'), (6, 'ip6')):
             sources = [
                 a
-                for c in clients(value, feature)
+                for c in _namespace_clients(value, plane, feature)
                 for a in c['addresses']
                 if ip.ip_network(a).version == family
             ]

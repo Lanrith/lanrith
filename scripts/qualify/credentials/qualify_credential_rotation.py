@@ -77,6 +77,8 @@ def inventory(root: Path) -> dict:
             ):
                 units = {
                     {
+                        'pppoe-username': 'lanrith-pppoe.service',
+                        'pppoe-password': 'lanrith-pppoe.service',
                         'bgp-token': 'frr.service',
                         'tsig-base64': 'named.service',
                         'radius-secret': 'freeradius.service',

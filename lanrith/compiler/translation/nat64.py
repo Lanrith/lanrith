@@ -5,6 +5,7 @@ import ipaddress as ip
 
 from lanrith.compiler import intent
 from lanrith.compiler.firewall import access
+from lanrith.compiler.network import uplink as wan_config
 from lanrith.compiler.translation import translation
 from lanrith.compiler.translation.nat64_packets import (
     label,
@@ -25,7 +26,7 @@ def components(value: dict) -> list:
 def attachments(value: dict) -> list:
     """List the uplink and network interfaces used by NAT64."""
     return [
-        value['hardware']['interfaces'][value['uplink']['interface']]['name'],
+        wan_config.links(value).logical,
         *(
             network['name']
             for network in value['networks'].values()

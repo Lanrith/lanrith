@@ -18,7 +18,7 @@ section and shows mutually exclusive options in comments. See also the
 | `hardware.diagnostics` | Set to `true` to include `router-network-status` on an eligible VPP hardware image with operator root access. Defaults to `false`. |
 | `hardware.fancontrol` | Board-qualified native fan control. Currently supported boards use firmware cooling. [Cooling configuration](fancontrol.md) |
 | `hardware.acceleration` | Explicit PCI ownership and hugepage allocation |
-| `uplink` | DHCP/static IPv4, RA/static IPv6, gateways, optional IPv4 masquerading and CAKE upload rate |
+| `uplink` | [Ethernet or PPPoE](wan.md), optional VLAN and MAC override, MTU/MRU, DHCP, IPCP, RA, static IP, IPv6 delegation, IPv4 masquerading and CAKE |
 | `networks` | Tagged or untagged attachments, gateways, RA, DNS, DHCP pools, optional routed source prefixes and forwarding isolation |
 | `access` | An ordered list of generic routed allow/deny rules; unmatched new connections are denied |
 | `administration` | Management networks, administrator public keys, account, port, root-access mode and optional serial login |
@@ -51,6 +51,16 @@ omits the socket, hook and post-start check. The socket remains administrative I
 Kea's service account; ordinary users and observation-only consumers must not
 receive access to it. Lease observations alone grant no forwarding permission.
 
+## WAN connections
+
+Select a dedicated port in `uplink.interface`. Ethernet defaults to DHCPv4
+and IPv6 RA. Setting `uplink.pppoe` selects IPCP for IPv4. Configure the
+IPv6 WAN address separately from the downstream allocation. For example,
+`ipv6: ra` with `prefix_delegation: {hint: 48}` keeps the ISP's /64 on the
+WAN and requests a routed /48 for clients. The [WAN guide](wan.md) includes
+the [six-VLAN PPPoE example](wan.md#six-vlan-pppoe-example), static addressing formats,
+VLAN, MAC cloning, MTU/MRU limits and credential references.
+
 ## Link readiness and IPv6 client routes
 
 Network-online waits for the configured address families on host-managed LANs.
@@ -62,8 +72,12 @@ carrier. IPv6 management retains duplicate-address detection.
 `uplink.ipv6: ra` selects SLAAC. The router accepts prefix information and
 upstream routes and ignores DHCPv6 Managed and Other Configuration flags.
 
-A LAN with a global gateway prefix inside a fixed, routed `uplink.downstream_prefix`
-advertises a default IPv6 route. Other LANs default to `ipv6_delivery: local`.
+A forwarding LAN with a global gateway inside a routed `uplink.downstream_prefix`
+advertises a default IPv6 route. With DHCPv6-PD the monitor checks the
+delegation and LAN gateway before enabling prefix announcements. Routed
+delegated LANs and fixed routed PPPoE LANs advertise a default only while
+the corresponding upstream route is available. Other LANs default to
+`ipv6_delivery: local`.
 A local LAN advertises its SLAAC prefixes, specific routes to internal networks,
 and routes to its selected DNS and NTP services. Its default-router lifetime is
 zero. Clients that use the advertised off-link routes need RFC 4191 support.
@@ -953,15 +967,27 @@ An `unobserved` observation reply does not establish readiness. A development
 candidate passing the native harness does not qualify the pinned component
 release or the owner's complete image.
 
-The selected policy helper currently requires fixed post-NAT source addresses.
-Combining directory policy with client masquerade or managed-service source
-translation over a DHCP IPv4 or RA IPv6 uplink is rejected by `validate` and
-`render`, before native profile assembly. Select static addresses for the
-translated uplink families for that combination.
-An ordinary router without directory policy retains DHCP WAN support. A policy
-profile with no source translation can also use a dynamic uplink; a qualified
-live source-address producer is required before translated dynamic policy paths
-can be supported.
+### Directory policy on a changing WAN
+
+Directory policy with PPPoE, delegated prefixes or translated dynamic sources
+uses network model version 2. The compiler fixes the interface names, subnet
+IDs and firewall program. The monitor refreshes only the declared WAN sets
+and service maps. The helper checks fresh address and prefix evidence before
+applying grants. Fixed Ethernet and directly routed Ethernet without dynamic
+source translation keep the existing version-one contract.
+
+For a managed IPv6 client, the RADIUS accounting session must report each
+exact `Framed-IPv6-Address`. The collector verifies the authenticated MAC,
+VLAN, current session and fresh reachable neighbour evidence. An advertised
+prefix or an unreported privacy address grants no access. Withdrawn evidence
+revokes affected grants and connection state.
+
+`validate` and `render` can prepare the version-two model. Image assembly
+requires authenticated helper and collector packages declaring `live-wan-v2`
+and `ipv6-ownership-v1`. Assembly stops if either capability is
+missing. The [policy agent contract](https://github.com/Lanrith/router-policy-agent/pull/49)
+describes how the helper verifies address ownership and expiry.
+WAN profiles without directory policy do not require this component.
 
 An optional `replaces` list explicitly admits replacement of compiler-generated
 firewall, networkd, Kea, Unbound, Chrony or routing-sysctl files. This is for
@@ -1068,6 +1094,7 @@ readiness gate. Add entries only for authentication used by enabled integrations
 
 | Integration | When a credential is required |
 | --- | --- |
+| PPPoE | Separate username and password references in `uplink.pppoe` |
 | Authoritative DNS | Each configured TSIG identity used for updates or transfers |
 | BGP | Each peer group configured with password authentication |
 | SSH | The per-router Ed25519 key when `administration.host_key_credential` is set |

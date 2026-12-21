@@ -21,6 +21,7 @@
     "sudo",
     "login",
     "iproute2",
+    "ppp",
     "ethtool",
     "pciutils",
     "kmod",

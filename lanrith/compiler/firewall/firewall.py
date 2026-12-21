@@ -11,11 +11,13 @@ from lanrith.compiler.extensions import extension_network
 from lanrith.compiler.firewall import access
 from lanrith.compiler.firewall.sets import addresses, prefixes, values
 from lanrith.compiler.metrics import metrics
-from lanrith.compiler.network import networkd, service_plane
+from lanrith.compiler.network import live, networkd, service_plane
+from lanrith.compiler.network import uplink as wan_config
 from lanrith.compiler.routing import routing
 from lanrith.compiler.snmp import snmp
 from lanrith.compiler.translation import nat46, nat64, public_nat64, tun_policy
 from lanrith.contracts.firewall.paths import FLOOR, FORWARDING, HARDENING
+from lanrith.contracts.network.wan import LEASE_SECONDS
 from lanrith.contracts.release.release import require
 
 UNSPECIFIED_IPV4 = str(IPv4Address(INADDR_ANY))
@@ -185,7 +187,10 @@ def render(
     lines = [
         '#!/usr/sbin/nft -f',
         'table inet lanrith {',
+        *firewall.delegated_sets(),
         *definitions,
+        *firewall.live_nat(),
+        *firewall.delegated_services(),
         *firewall.source_guard(),
         *firewall.input_chain(extension_rules),
         *firewall.forward_chain(public_guard),
@@ -209,11 +214,11 @@ class _Firewall:
         self.networks = value['networks']
         self.interfaces = value['hardware']['interfaces']
         self.uplink = value['uplink']
-        self.wan = self.interfaces[self.uplink['interface']]['name']
+        self.wan = wan_config.links(value).logical
         self.plane = service_plane.topology(value)
 
         self.dhcp = self.uplink.get('ipv4', 'dhcp') == 'dhcp'
-        self.ra = self.uplink.get('ipv6', 'ra') == 'ra'
+        self.ra = wan_config.accepts_ra(self.uplink)
         ipv6_names = [
             network['name'] for network in self.networks.values() if addresses(network, 6)
         ]
@@ -256,6 +261,82 @@ class _Firewall:
             ]
         return translator_chains, public_guard
 
+    def live_nat(self) -> list[str]:
+        """Verify the translated source after masquerade, including established flows."""
+        if not self.policy_managed or not live.active(self.value):
+            return []
+        return [
+            f' set wan_nat{family} {{ type ipv{family}_addr; '
+            f'flags timeout; timeout {LEASE_SECONDS}s; size 128; }}'
+            for family in (4, 6)
+        ] + [
+            # Run just after srcnat (100). The metrics hook inventory and
+            # the kernel both describe this priority as a single integer.
+            ' chain wan_translation { type filter hook postrouting priority 101; policy accept;',
+            f'  oifname "{self.wan}" ct status snat ip saddr != @wan_nat4 drop',
+            f'  oifname "{self.wan}" ct status snat ip6 saddr != @wan_nat6 drop',
+            ' }',
+        ]
+
+    def delegated_sets(self) -> list[str]:
+        """Declare bounded, initially empty prefix sets for live DHCPv6-PD leases."""
+        if 'prefix_delegation' not in self.uplink:
+            return []
+
+        names = ['wan_pd_owned']
+        names.extend(
+            wan_config.prefix_set(lan) for lan in self.networks.values() if 'gua_subnet_id' in lan
+        )
+        return [
+            f' set {name} {{ type ipv6_addr; flags interval,timeout; '
+            f'timeout {LEASE_SECONDS}s; size 128; }}'
+            for name in names
+        ]
+
+    def delegated_services(self) -> list[str]:
+        """Map only service addresses between provider and stable internal space."""
+        if 'prefix_delegation' not in self.uplink or not self.plane['endpoints']:
+            return []
+
+        host = self.plane['host_link']
+        gateway = ipaddress.ip_interface(self.plane['host_addresses'][1]).ip
+        mirror = f'type ipv6_addr : ipv6_addr; flags timeout; timeout {LEASE_SECONDS}s; size 32;'
+        lines = [
+            f' map wan_pd_in {{ {mirror} }}',
+            f' map wan_pd_out {{ {mirror} }}',
+            ' chain wan_services_in { type nat hook prerouting priority dstnat; policy accept;',
+        ]
+        # The per-LAN sets belong to this table, so apply the same NTP
+        # interception choice as the static rules here before service DNAT.
+        lines.extend(
+            f'  iifname "{lan["name"]}" ip6 saddr @{wan_config.prefix_set(lan)} '
+            f'udp dport 123 dnat ip6 to {self.plane["endpoints"]["ntp"][1]}'
+            for lan in self.networks.values()
+            if 'gua_subnet_id' in lan and lan.get('ntp_intercept')
+        )
+        lines.extend(
+            f'  iifname "{lan["name"]}" dnat ip6 to ip6 daddr map @wan_pd_in'
+            for lan in self.networks.values()
+            if lan.get('forwarding', True)
+        )
+        lines += [
+            ' }',
+            ' chain wan_services_out { type nat hook postrouting priority srcnat; policy accept;',
+            f'  iifname "{host}" oifname "{self.wan}" snat ip6 to ip6 saddr map @wan_pd_out',
+            f'  iifname "{host}" oifname "{self.wan}" meta nfproto ipv6 drop',
+        ]
+        for lan in self.networks.values():
+            if 'gua_subnet_id' not in lan:
+                continue
+            targets = [self.plane['endpoints'][name][1] for name in ('dns', 'ntp') if lan.get(name)]
+            if targets:
+                lines.append(
+                    f'  iifname "{lan["name"]}" oifname "{host}" ip6 saddr '
+                    f'@{wan_config.prefix_set(lan)} ip6 daddr {values(targets)} '
+                    f'snat ip6 to {gateway}'
+                )
+        return [*lines, ' }']
+
     def source_guard(self) -> list[str]:
         """Validate ingress interfaces and source addresses before any forwarding decision."""
         # The policy agent's NAT64 zone hook is fixed at -300. The immutable source
@@ -275,6 +356,11 @@ class _Firewall:
             ingress.append(self.plane['host_link'])
         ingress.extend(item['interface'] for item in nat64.components(self.value))
         lines.append('  iifname != ' + values('"' + name + '"' for name in ingress) + ' drop')
+        if 'prefix_delegation' in self.uplink:
+            lines += [
+                '  meta nfproto ipv6 fib saddr type local drop',
+                f'  iifname "{self.wan}" ip6 saddr @wan_pd_owned drop',
+            ]
         lines += nat46.source_guard(self.value) + nat64.source_guard(self.value)
         for family, spelling in ((4, 'ip'), (6, 'ip6')):
             local = [
@@ -359,6 +445,10 @@ class _Firewall:
                 )
             for family, spelling in ((4, 'ip'), (6, 'ip6')):
                 allowed = prefixes(network, family, self.value)
+                if family == intent.IPV6 and 'gua_subnet_id' in network:
+                    lines.append(
+                        f'  iifname "{name}" ip6 saddr @{wan_config.prefix_set(network)} accept'
+                    )
                 if family == intent.IPV6 and allowed:
                     allowed.append('fe80::/10')
                 lines.append(
@@ -425,6 +515,10 @@ class _Firewall:
             )
         if self.dhcp:
             lines.append(f'  iifname "{self.wan}" udp sport 67 udp dport 68 accept')
+        if wan_config.dhcp6(self.uplink):
+            lines.append(
+                f'  iifname "{self.wan}" meta nfproto ipv6 udp sport 547 udp dport 546 accept'
+            )
         if self.ra:
             lines.append(
                 f'  iifname "{self.wan}" ip6 saddr fe80::/10 ip6 hoplimit 255 '
@@ -506,7 +600,9 @@ class _Firewall:
             if not sources or not network.get('forwarding', True):
                 continue
             guard = f'  iifname "{network["name"]}" oifname "{self.wan}" meta nfproto ipv6'
-            if networkd.routed(self.value, network):
+            if networkd.routed(self.value, network) and 'gua_subnet_id' in network:
+                guard += f' ip6 saddr != @{wan_config.prefix_set(network)}'
+            elif networkd.routed(self.value, network):
                 guard += ' ip6 saddr != ' + values(
                     networkd.provider_sources(self.value, network, sources)
                 )
@@ -592,6 +688,10 @@ class _Firewall:
             f'  oifname {declared} icmp type {{ destination-unreachable, '
             f'time-exceeded, parameter-problem }} accept'
         )
+        if wan_config.dhcp6(self.uplink):
+            lines.append(
+                f'  oifname "{self.wan}" meta nfproto ipv6 udp sport 546 udp dport 547 accept'
+            )
         if self.dhcp:
             lines.append(f'  oifname "{self.wan}" udp sport 68 udp dport 67 accept')
         ipv6_links = self.ipv6_interfaces
@@ -673,7 +773,8 @@ class _Firewall:
         if (
             self.plane['endpoints']
             and self.uplink.get('ipv6', 'ra') != 'disabled'
-            and not self.uplink.get('downstream_prefix')
+            and not intent.service_networks(self.value)[2:]
+            and 'prefix_delegation' not in self.uplink
         ):
             sources = [
                 a for addresses in self.plane['endpoints'].values() for a in addresses if ':' in a

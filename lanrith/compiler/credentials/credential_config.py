@@ -25,6 +25,17 @@ def _bgp_credentials(value: dict) -> list[str]:
     return [group['credential'] for group in bgp['peer_groups'].values() if 'credential' in group]
 
 
+def _radius_credentials(value: dict) -> list[str]:
+    radius = value.get('identity', {}).get('radius', {})
+    if not radius.get('enabled', False):
+        return []
+
+    consumers = [*radius['clients'].values()]
+    if 'proxy' in radius:
+        consumers.append(radius['proxy'])
+    return [consumer['credential'] for consumer in consumers]
+
+
 def catalog(value: dict) -> dict:
     """Build the ordered catalog of credentials admitted to the image."""
     credentials, units = {}, set()
@@ -43,20 +54,20 @@ def catalog(value: dict) -> dict:
         credentials[reference] = item
         units.update(FORMAT_UNITS[kind])
 
+    if ppp := value.get('uplink', {}).get('pppoe'):
+        add(ppp['username_credential'], 'pppoe-username')
+        add(ppp['password_credential'], 'pppoe-password')
+
     for writer in authoritative.writers(value).values():
         add(writer['credential'], 'tsig-base64')
     for reference in _bgp_credentials(value):
         add(reference, 'bgp-token')
 
-    identity = value.get('identity', {})
-    radius = identity.get('radius', {})
     if directory := directory_config.selected(value):
         add(directory['credential'], 'directory-password')
-    if radius.get('enabled', False):
-        for consumer in radius['clients'].values():
-            add(consumer['credential'], 'radius-secret')
-        if 'proxy' in radius:
-            add(radius['proxy']['credential'], 'radius-secret')
+    for reference in _radius_credentials(value):
+        add(reference, 'radius-secret')
+
     logs = value.get('observability', {}).get('logs', {})
     if logs.get('enabled', False) and 'credential' in logs:
         add(logs['credential'], 'log-password')

@@ -140,6 +140,7 @@
     "linux-image-amd64",
     "nftables",
     "openssh-server",
+    "ppp",
     "prometheus-chrony-exporter",
     "prometheus-node-exporter",
     "snmpd",

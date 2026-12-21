@@ -30,7 +30,8 @@ class CredentialCatalogTests(unittest.TestCase):
 
         self.assertEqual(len(catalog['credentials']), 9)
         self.assertEqual(
-            {item['format'] for item in catalog['credentials']}, credential_config.FORMATS
+            {item['format'] for item in catalog['credentials']},
+            credential_config.FORMATS - {'pppoe-username', 'pppoe-password'},
         )
         self.assertEqual(
             [item['reference'] for item in catalog['credentials']],

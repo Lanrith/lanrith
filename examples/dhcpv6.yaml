@@ -1,0 +1,41 @@
+# Synthetic tagged Ethernet WAN with DHCPv4 and DHCPv6 address and prefix requests.
+schema: 1
+hostname: example-dhcpv6
+hardware:
+  machine_id: 0123456789abcdef0123456789abcdef
+  interfaces:
+    wan: {match: {mac: '02:00:00:00:01:01'}}
+    lan: {match: {mac: '02:00:00:00:01:02'}}
+uplink:
+  interface: wan
+  vlan: 101
+  mac_address: '02:00:00:00:02:01'
+  mtu: 1500
+  ipv4: dhcp
+  ipv6: dhcp
+  prefix_delegation: {hint: 56}
+networks:
+  home:
+    interface: lan
+    vlan: 10
+    ipv4: 192.168.10.0/24
+    ipv6: {subnet_id: 0x10}
+    dhcp4: {pool: [192.168.10.100, 192.168.10.200]}
+  guest:
+    interface: lan
+    vlan: 11
+    # Preserve the ULA subnet ID. Only eight bits are available inside a /56.
+    ipv6: {subnet_id: 0x1011, gua_subnet_id: 0x11}
+  security:
+    interface: lan
+    vlan: 55
+    ipv6: {subnet_id: 0x1055, gua: false}
+access:
+  default: deny
+  rules:
+    - {action: allow, from: home, to: uplink}
+    - {action: allow, from: guest, to: uplink}
+administration:
+  networks: [home]
+  authorized_keys:
+    - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFhpcHJoRXhhbXBsZU9ubHlOb3RBVXNlcklkZW50aXR5

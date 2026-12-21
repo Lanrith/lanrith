@@ -10,6 +10,8 @@ from lanrith.contracts.release.release import require, unique
 from lanrith.contracts.snmp.credentials import parse as parse_snmp_credential
 
 FORMAT_UNITS = {
+    'pppoe-username': {'lanrith-pppoe.service'},
+    'pppoe-password': {'lanrith-pppoe.service'},
     'tsig-base64': {'named.service', 'lanrith-dns-state.service'},
     'bgp-token': {'frr.service', 'lanrith-routing-credentials.service'},
     'radius-secret': {'freeradius.service', 'lanrith-radius-runtime.service'},
@@ -57,6 +59,7 @@ MAX_TSIG_BYTES = 256
 MIN_TSIG_KEY_BYTES = 16
 MAX_TSIG_KEY_BYTES = 128
 MAX_BGP_TOKEN_BYTES = 81
+MAX_PPP_WORD_BYTES = 255
 
 
 def validate_catalog(value: dict) -> dict:
@@ -168,6 +171,8 @@ def _native_secret(kind: str, item: dict, raw: bytes) -> bytes:
     elif kind == 'bgp-token':
         if len(raw) > MAX_BGP_TOKEN_BYTES or not re.fullmatch(rb'[a-zA-Z0-9_+=./:-]{1,80}', body):
             raise ValueError
+    elif kind in ('pppoe-username', 'pppoe-password'):
+        _validate_ppp_word(body)
     elif kind == 'radius-secret':
         body = _radius_secret(raw, body)
     elif kind in ('directory-password', 'log-password'):
@@ -182,6 +187,11 @@ def _native_secret(kind: str, item: dict, raw: bytes) -> bytes:
     else:
         raise ValueError
     return body
+
+
+def _validate_ppp_word(body: bytes) -> None:
+    if not 1 <= len(body) <= MAX_PPP_WORD_BYTES or not body.decode('utf-8').isprintable():
+        raise ValueError
 
 
 def _validate_password(kind: str, body: bytes) -> None:

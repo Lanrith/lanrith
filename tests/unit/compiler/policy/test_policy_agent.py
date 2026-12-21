@@ -10,6 +10,7 @@ from lanrith.compiler.translation import nat64, tun_policy
 from lanrith.contracts.release.release import ReleaseError
 from tests.support.dns.authoritative import declaration as authority_declaration
 from tests.support.network.intent import minimal
+from tests.support.network.wan import six_lans
 from tests.support.policy.policy_agent import declaration
 from tests.support.routing.declarations import declaration as routing_declaration
 
@@ -17,32 +18,82 @@ from tests.support.routing.declarations import declaration as routing_declaratio
 class PolicyAgentContractTests(unittest.TestCase):
     """Validate native policy declarations and their supported translation backend."""
 
-    def test_unqualified_dynamic_source_translation_is_rejected_before_native_assembly(
-        self,
-    ) -> None:
-        """Unqualified dynamic source translation is rejected before native assembly."""
-        value = declaration()
-        value['networks']['home']['vlan'] = 1
-        value['uplink']['ipv4'] = 'dhcp'
+    def test_dynamic_translation_requires_the_live_wan_contract(self) -> None:
+        """Dynamic NAT is restricted to verified interface addresses with timed sets."""
+        for family, mode in (('ipv4', 'dhcp'), ('ipv6', 'ra')):
+            value = declaration()
+            value['networks']['home']['vlan'] = 1
+            value['uplink'][family] = mode
 
-        with self.assertRaisesRegex(ReleaseError, 'dynamic uplink source translation'):
-            config.render(value)
-        # Disabling client masquerade alone cannot hide the service-source gap.
-        value['uplink']['masquerade'] = False
+            files = config.render(value)
+            baseline = json.loads(files['usr/lib/lanrith-build/policy-baseline.json'])
+            model = baseline['network_model']
 
-        with self.assertRaisesRegex(ReleaseError, 'dynamic uplink source translation'):
-            config.render(value)
-        value['services'] = {'dns': {'enabled': False}, 'ntp': {'enabled': False}}
+            self.assertEqual(model['schema_version'], 2)
+            self.assertEqual(model['live_wan'][family], mode)
+            self.assertIn('usr/share/lanrith/wan.json', files)
+            self.assertIn('ct status snat ip saddr != @wan_nat4 drop', files['etc/nftables.conf'])
+            self.assertIn('ct status snat ip6 saddr != @wan_nat6 drop', files['etc/nftables.conf'])
+            value['uplink']['masquerade'] = False
+            self.assertIn('usr/share/lanrith/wan.json', config.render(value))
 
-        self.assertIn('etc/router-policy-agent/runtime/runtime.json', config.render(value))
-        # An ordinary DHCP WAN router has no policy-helper dependency.
-        self.assertIn('etc/nftables.conf', config.render(minimal()))
-        value = declaration()
-        value['networks']['home']['vlan'] = 1
-        value['uplink']['ipv6'] = 'ra'
+        self.assertNotIn('usr/share/lanrith/wan.json', config.render(minimal()))
 
-        with self.assertRaisesRegex(ReleaseError, 'dynamic uplink source translation'):
-            config.render(value)
+    def test_delegated_service_replies_require_a_live_prefix_on_the_correct_vlan(self) -> None:
+        """Check conntrack and the current VLAN prefix before allowing DNS and NTP replies."""
+        files = config.render(six_lans())
+
+        host = files['etc/nftables.conf'].splitlines()
+        egress = files['usr/lib/lanrith-build/policy-egress.nft']
+        self.assertNotIn('@wan_pd_', egress)
+        for protocol, port, address in (('tcp', 53, '10'), ('udp', 53, '10'), ('udp', 123, '40')):
+            wire = (
+                '  oifname "lan-vlan22" ip6 daddr 2000::/3 '
+                f'ip6 saddr {{ fd42:1234:5678:fe02::{address} }} {protocol} sport {port}'
+            )
+            replies = [rule for rule in host if rule.startswith(wire + ' ')]
+            with self.subTest(protocol=protocol, port=port):
+                self.assertEqual(len(replies), 2)
+                self.assertIn(
+                    'iifname "lr-services" ct direction reply ct state established', replies[0]
+                )
+                self.assertTrue(
+                    replies[0].endswith(f'ct reply proto-src {port} ip6 daddr @wan_pd_1022 return')
+                )
+                self.assertEqual(replies[1], wire + ' drop')
+                self.assertIn(wire + ' return', egress)
+
+    def test_routed_dynamic_ethernet_keeps_version_one_without_translation(self) -> None:
+        """Require live NAT evidence as soon as a translated service is selected."""
+        raw = declaration()
+        raw['uplink'].update(ipv4='dhcp', ipv6='ra', masquerade=False)
+        raw['networks']['home']['vlan'] = 1
+        raw['services'] = {key: {'enabled': False} for key in ('dns', 'ntp')}
+
+        files = config.render(raw)
+        model = json.loads(files['usr/lib/lanrith-build/policy-baseline.json'])['network_model']
+
+        self.assertEqual(model['schema_version'], 1)
+        self.assertNotIn('live_wan', model)
+        self.assertNotIn('usr/share/lanrith/wan.json', files)
+        self.assertNotIn('wan_translation', files['etc/nftables.conf'])
+
+        raw['services']['dns']['enabled'] = True
+        self.assertIn('usr/share/lanrith/wan.json', config.render(raw))
+
+    def test_nat64_masquerade_needs_live_dhcp_even_without_lan_masquerade(self) -> None:
+        """Track the translated pool's source when no other service needs live addresses."""
+        raw = declaration()
+        raw['uplink'].update(ipv4='dhcp', masquerade=False)
+        raw['networks']['home']['vlan'] = 1
+        raw['services'] = {key: {'enabled': False} for key in ('dns', 'ntp')}
+        raw['translation'] = {'nat64': {'enabled': True}}
+
+        files = config.render(raw)
+        model = json.loads(files['usr/lib/lanrith-build/policy-baseline.json'])['network_model']
+
+        self.assertEqual(model['live_wan']['ipv4'], 'dhcp')
+        self.assertIn('ct status snat ip saddr != @wan_nat4 drop', files['etc/nftables.conf'])
 
     def test_guard_activation_uses_only_declared_links_and_normal_helper_dependencies(self) -> None:
         """Guard activation uses only declared links and normal helper dependencies."""

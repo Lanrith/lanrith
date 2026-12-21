@@ -290,6 +290,9 @@ def _install_native_configs(
     overlay: Path, value: dict, secrets: dict[str, bytes], headscale: bytes | None
 ) -> None:
     """Finish daemon inputs inside the private workspace, before signing either slot."""
+    if ppp := value['uplink'].get('pppoe'):
+        _install_pppoe(overlay, ppp, secrets)
+
     configs = {}
     frr = overlay / 'etc/frr/frr.conf'
     if frr.is_file():
@@ -357,3 +360,17 @@ def _install_directory_reader(overlay: Path, value: dict, secrets: dict[str, byt
             with (reader / name).open('xb') as stream:
                 os.fchmod(stream.fileno(), 0o600)
                 stream.write(canonical(data))
+
+
+def _install_pppoe(overlay: Path, ppp: dict, secrets: dict[str, bytes]) -> None:
+    """Encode pppd words inside the private slot, never in the public unit or argv."""
+    private = overlay / 'usr/lib/lanrith/credentials/native'
+    private.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with (private / 'pppoe-options').open('xb') as stream:
+        os.fchmod(stream.fileno(), 0o600)
+        for option, field in (
+            (b'user', 'username_credential'),
+            (b'password', 'password_credential'),
+        ):
+            word = secrets[ppp[field]].replace(b'\\', b'\\\\').replace(b'"', b'\\"')
+            stream.write(option + b' "' + word + b'"\n')

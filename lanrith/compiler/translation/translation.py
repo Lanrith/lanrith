@@ -10,6 +10,7 @@ import re
 from collections.abc import Iterable, Sequence
 
 from lanrith.compiler import intent
+from lanrith.compiler.network import uplink as wan_config
 from lanrith.compiler.translation import nat64_allocations, tun_policy
 from lanrith.contracts.release.release import (
     HEX,
@@ -183,7 +184,7 @@ def route_contexts(value: dict, component: dict, allocations: dict, routes: Sequ
 
     name = component['interface']
     samples = _route_samples(value, name)
-    wan = value['hardware']['interfaces'][value['uplink']['interface']]['name']
+    wan = wan_config.links(value).logical
     active = allocations['active'] if name == 'nat64-internal' else {}
     for source in active:
         samples[6].add((attachment(source), source))

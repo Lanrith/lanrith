@@ -19,6 +19,8 @@ Create an owner repository from [config-template](https://github.com/Lanrith/con
 DNS and DHCP. [The segmented example](examples/segmented.yaml) has independent
 networks and explicit management access. Both use synthetic addresses,
 interface selectors and administrator keys. Replace them before building.
+The [WAN guide](docs/wan.md) covers static addresses, [tagged DHCPv6](examples/dhcpv6.yaml)
+and [PPPoE with separate WAN and delegated IPv6 prefixes](examples/pppoe.yaml).
 For every schema-1 option, including alternatives that cannot be combined, see
 the [full configuration example](examples/full.yaml).
 

@@ -24,7 +24,7 @@ from lanrith.compiler.journal import journal
 from lanrith.compiler.logs import logs
 from lanrith.compiler.metrics import metrics
 from lanrith.compiler.network import declaration as network_declaration
-from lanrith.compiler.network import networkd, service_plane
+from lanrith.compiler.network import live, networkd, service_plane
 from lanrith.compiler.network.selectors import validate_groups
 from lanrith.compiler.ntp import upstreams
 from lanrith.compiler.policy import policy_agent
@@ -407,6 +407,7 @@ def render(
     files.update(administration.render(value))
 
     files.update(networkd.render(value))
+    files.update(live.render(value))
     files['etc/hosts'] += directory_config.hosts(value)
     files.update(firewall.activation(value))
     files['etc/nftables.conf'] = firewall.render(
@@ -452,7 +453,7 @@ def render(
             files['usr/lib/lanrith-build/policy-backend'] = 'tun\n'
             files['usr/lib/lanrith-build/policy-egress.nft'] = tun_policy.identity_egress(value)
             files['usr/lib/lanrith-build/policy-interfaces.json'] = canonical(
-                tun_policy.Compiler(value).physical
+                tun_policy.guard_interfaces(value)
             ).decode()
     files.update(
         runtime_plan.render(value, target_facts=target_facts, access_backend=access_backend)

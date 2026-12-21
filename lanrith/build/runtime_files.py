@@ -29,6 +29,7 @@ STEADY_MODULES = (
     'contracts/directory/directory_settings.py',
     'contracts/firewall/nflog.py',
     'contracts/metrics/ports.py',
+    'contracts/network/wan.py',
     'runtime/dhcp/kea_observer.py',
     'runtime/directory/directory_runtime.py',
     'runtime/directory/placement.py',
@@ -42,6 +43,7 @@ STEADY_MODULES = (
     'runtime/metrics/router_metrics_runtime.py',
     'runtime/metrics/readers.py',
     'runtime/network/service_runtime.py',
+    'runtime/network/wan_runtime.py',
     'runtime/observations/observation_spool.py',
     'runtime/policy/policy_runtime.py',
     'runtime/metrics/query.py',
@@ -106,6 +108,7 @@ COMMAND_MODULES = (
     'runtime/dhcp/kea_observer.py',
     'runtime/metrics/metrics_runtime.py',
     'runtime/network/service_runtime.py',
+    'runtime/network/wan_runtime.py',
 )
 
 
@@ -118,6 +121,11 @@ def module_files(modules: tuple[str, ...], commands: tuple[str, ...] = ()) -> se
 # These entry points have no unconditional runtime importers. Select them from
 # the final compiler/extension output, after all observation units are installed.
 OPTIONAL_MODULES = {
+    'usr/share/lanrith/wan.json': (
+        'contracts/network/wan.py',
+        'runtime/network/wan_runtime.py',
+        'runtime/metrics/query.py',
+    ),
     'usr/lib/systemd/system/lanrith-services.service': ('runtime/network/service_runtime.py',),
     'usr/lib/lanrith/ensure-ssh-host-key': ('runtime/host_access/ensure_ssh_host_key.py',),
     'usr/lib/lanrith/verify-serial-passphrase': (

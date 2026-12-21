@@ -8,7 +8,7 @@ from lanrith.compiler import intent, runtime_plan
 from lanrith.compiler.dhcp import dhcp4
 from lanrith.compiler.firewall import firewall
 from lanrith.compiler.firewall.sets import values
-from lanrith.compiler.network import selectors, service_plane
+from lanrith.compiler.network import selectors, service_plane, uplink
 from lanrith.compiler.routing import routing
 from lanrith.compiler.translation import tun_policy
 from lanrith.compiler.validation import service_fields
@@ -355,6 +355,7 @@ def router_manifest(
             service_plane.namespace_firewall(value, service_plane.topology(value)),
         )
     guards = tun_policy.identity_egress(value) if access_backend == 'tun' else ''
+    wan = uplink.links(value)
     dhcp = {
         str(scope['id']): [pool['pool-id'] for pool in scope['pools']]
         for scope in dhcp4.scopes(value)
@@ -363,8 +364,7 @@ def router_manifest(
         {
             'schema': 1,
             'units': sorted(
-                set(runtime_plan.required_units(value))
-                | set(runtime_plan.advisory_timers(value))
+                set(runtime_plan.enabled_units(value, runtime_plan.required_units(value)))
                 | set(runtime_plan.policy_services(value))
             ),
             'interfaces': sorted(
@@ -373,6 +373,7 @@ def router_manifest(
                     for item in value['hardware']['interfaces'].values()
                     if item.get('owner') != 'vpp'
                 }
+                | {wan.bearer, wan.logical}
                 | {item['name'] for item in value['networks'].values() if 'namespace' not in item}
             ),
             'clients': [

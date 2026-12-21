@@ -11,6 +11,7 @@ import ipaddress as ip
 from lanrith.compiler import intent
 from lanrith.compiler.firewall import access
 from lanrith.compiler.network import selectors
+from lanrith.compiler.network import uplink as wan_config
 from lanrith.compiler.routing import routing
 from lanrith.compiler.translation import translation
 from lanrith.contracts.release.release import canonical, require
@@ -41,7 +42,7 @@ def attachment(value: dict, address: str) -> str:
             if address in parsed:
                 candidates.append((parsed.prefixlen, network['name']))
     if not candidates:
-        return value['hardware']['interfaces'][value['uplink']['interface']]['name']
+        return wan_config.links(value).logical
     length = max(length for length, _ in candidates)
     matches = {name for size, name in candidates if size == length}
     require(len(matches) == 1, 'Ambiguous NAT46 destination attachment.')
