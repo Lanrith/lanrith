@@ -1,33 +1,73 @@
 {
-  "base_sha": "2758b557117a31846f47bf255459586e767acd0b",
-  "candidate_id": "cc5eb8a2f62fa9516e33d9b7d81e9271bc7e68b91b5763fca8e1cd040987f9b4",
+  "base_sha": "c328276abf94432c5368fde343967fd33b69ebc2",
+  "candidate_id": "e6fde323f856f54c70e56bebbfd738c1300c024f4ea60989318bbf61a47ec752",
   "changes": {
     "build-inputs.json": {
-      "after_sha256": "8d276ae9bcd65830e9daef7a1ece92dc417b57ba4fb96ecc5d7eb6010df94013",
-      "before_sha256": "d585159b03b28373139f1624e132a206ea21a766f2af1bb0e2016b343e499e44"
+      "after_sha256": "f30ede805337e669d37bcdec72b412f1f8689786a61d34fb5179d9a05b83491e",
+      "before_sha256": "8d276ae9bcd65830e9daef7a1ece92dc417b57ba4fb96ecc5d7eb6010df94013"
     },
-    "security/policy.json": {
-      "after_sha256": "1cae379771316db56187c0a44f5f4a80b471130122977dfad896ff90f5d4066b",
-      "before_sha256": "d591f3edcd34572258b9096d45fd9d35820af67f4587aaa9231c2719922f1aa6"
+    "builders/build-inputs.lock": {
+      "after_sha256": "eba621aa9939db0f5b96a35df114dd2a3b846b155cfa01aef71b62269af97e97",
+      "before_sha256": "286d3309ccfb26392ca67644fafc639451a14770faaf606c4134762b79b5f0bd"
     }
   },
-  "created_at": "2026-12-21T16:04:02.506906+00:00",
+  "created_at": "2026-12-21T18:04:07.526982+00:00",
   "kind": "security-update-candidate",
   "policy_sha256": "f5004eb2aeec6de5878de328b99307c1f04444290cfbee9a29edab95cd75ea13",
-  "producer_sha": "2758b557117a31846f47bf255459586e767acd0b",
+  "producer_sha": "c328276abf94432c5368fde343967fd33b69ebc2",
   "reasons": [
     {
-      "ecosystem": "Lanrith",
-      "evidence_sha256": "5230e1ee5c62b6a7eae8521a8b512ff9cf922475781acb69d2e8a7efbeab05ee",
-      "fixed": "v0.1.24",
-      "id": "Lanrith/router-policy-agent@v0.1.24",
-      "installed": "v0.1.23",
-      "package": "router-policy-agent",
-      "source": "https://github.com/Lanrith/router-policy-agent/releases/tag/v0.1.24",
-      "type": "qualified-component-update"
+      "ecosystem": "Debian",
+      "evidence_sha256": "12afea9f1b4e58c18f12fc6fd543e1fd1962ae161ef179123f187a9d166bb616",
+      "fixed": "1.9.16p2-3+deb13u8",
+      "id": "CVE-2026-149763",
+      "installed": "1.9.16p2-3+deb13u5",
+      "package": "sudo",
+      "source": "https://security-tracker.debian.org/tracker/data/json",
+      "type": "debian-security-fix"
+    },
+    {
+      "ecosystem": "Debian",
+      "evidence_sha256": "eb65d5972c082671ba57494627eb7165e4ef6766d38a0c945b315b4bfd8712e3",
+      "fixed": "1.9.16p2-3+deb13u8",
+      "id": "CVE-2026-150135",
+      "installed": "1.9.16p2-3+deb13u5",
+      "package": "sudo",
+      "source": "https://security-tracker.debian.org/tracker/data/json",
+      "type": "debian-security-fix"
+    },
+    {
+      "ecosystem": "Debian",
+      "evidence_sha256": "3a92b848a6ded4b76c226af3d9a92521d1cab46b7cd0c3766ae77c8e51d9da69",
+      "fixed": "1.9.16p2-3+deb13u8",
+      "id": "CVE-2026-155025",
+      "installed": "1.9.16p2-3+deb13u5",
+      "package": "sudo",
+      "source": "https://security-tracker.debian.org/tracker/data/json",
+      "type": "debian-security-fix"
+    },
+    {
+      "ecosystem": "Debian",
+      "evidence_sha256": "735fb6a2b796e8921759a5f1a6f8864b0d7f987c62603750fcc5858517746121",
+      "fixed": "1.9.16p2-3+deb13u8",
+      "id": "CVE-2026-155918",
+      "installed": "1.9.16p2-3+deb13u5",
+      "package": "sudo",
+      "source": "https://security-tracker.debian.org/tracker/data/json",
+      "type": "debian-security-fix"
+    },
+    {
+      "ecosystem": "Debian",
+      "evidence_sha256": "175002d3dfc731bf7caa8e36e9d92f0bea58b2e6218f9241a519fa880f203c03",
+      "fixed": "1.9.16p2-3+deb13u8",
+      "id": "TEMP-0000000-E665C4",
+      "installed": "1.9.16p2-3+deb13u5",
+      "package": "sudo",
+      "source": "https://security-tracker.debian.org/tracker/data/json",
+      "type": "debian-security-fix"
     }
   ],
-  "remediation_id": "security-607c8a67f49b452580e9",
+  "remediation_id": "security-1dc2592b06c8f868eebe",
   "repository": "Lanrith/lanrith",
   "requires_human": false,
   "schema": 1
