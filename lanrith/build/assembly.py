@@ -1382,10 +1382,12 @@ def run(destination: Path) -> None:
     installed = json.loads(
         (destination / 'mkosi.extra/usr/share/lanrith/installed.json').read_bytes()
     )
-    # Only the admitted builder runs mkosi. Use the same offline decryptor as the installer.
-    helper = destination / 'mkosi.extra/usr/bin/lanrith-age'
-    shutil.copyfile(build_tool('lanrith-age'), helper)
-    helper.chmod(0o755)
+
+    # The provisioning image decrypts in its initrd. Only the installed OS runs upgrades.
+    if 'factory_payload' not in installed:
+        helper = destination / 'mkosi.extra/usr/bin/lanrith-age'
+        shutil.copyfile(build_tool('lanrith-age'), helper)
+        helper.chmod(0o755)
 
     if 'removable_shim_sha256' in installed['boot']:
         manager = boot_policy.MOK_MANAGER
