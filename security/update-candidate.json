@@ -1,43 +1,33 @@
 {
-  "base_sha": "0304b481af6283badfa0f90f04157fe1e020fd27",
-  "candidate_id": "b24192062829d88b27d3b46514cabc8f59cf34503c967426da932e8d9b07022e",
+  "base_sha": "2758b557117a31846f47bf255459586e767acd0b",
+  "candidate_id": "cc5eb8a2f62fa9516e33d9b7d81e9271bc7e68b91b5763fca8e1cd040987f9b4",
   "changes": {
     "build-inputs.json": {
-      "after_sha256": "d585159b03b28373139f1624e132a206ea21a766f2af1bb0e2016b343e499e44",
-      "before_sha256": "e0c227a291c9229360cbb4659a2e304884abfb1712ca441aa24ff26aae6137d4"
+      "after_sha256": "8d276ae9bcd65830e9daef7a1ece92dc417b57ba4fb96ecc5d7eb6010df94013",
+      "before_sha256": "d585159b03b28373139f1624e132a206ea21a766f2af1bb0e2016b343e499e44"
     },
     "security/policy.json": {
-      "after_sha256": "046f934193a996873a9aff28592602cd72596fc77d4395e7ae047d34ac4ee06e",
-      "before_sha256": "665b31eafb10c850353c8f3c041c8cd31d7e71a0279d6ef2dc71a769b2f7af0d"
+      "after_sha256": "1cae379771316db56187c0a44f5f4a80b471130122977dfad896ff90f5d4066b",
+      "before_sha256": "d591f3edcd34572258b9096d45fd9d35820af67f4587aaa9231c2719922f1aa6"
     }
   },
-  "created_at": "2026-12-20T21:44:23.549088+00:00",
+  "created_at": "2026-12-21T16:04:02.506906+00:00",
   "kind": "security-update-candidate",
   "policy_sha256": "f5004eb2aeec6de5878de328b99307c1f04444290cfbee9a29edab95cd75ea13",
-  "producer_sha": "0304b481af6283badfa0f90f04157fe1e020fd27",
+  "producer_sha": "2758b557117a31846f47bf255459586e767acd0b",
   "reasons": [
     {
       "ecosystem": "Lanrith",
-      "evidence_sha256": "2855bba433c5eff0b500b36a6be8df9d8b2ed37ca981579adb4a1393c3a0bca7",
-      "fixed": "v0.1.18",
-      "id": "Lanrith/discovery-bridge@v0.1.18",
-      "installed": "v0.1.17",
-      "package": "discovery-bridge",
-      "source": "https://github.com/Lanrith/discovery-bridge/releases/tag/v0.1.18",
-      "type": "qualified-component-update"
-    },
-    {
-      "ecosystem": "Lanrith",
-      "evidence_sha256": "b11093566f0f5c39da8343b9d4870ebc07309c9b43781d00122c7a5cf7d8d29c",
-      "fixed": "v0.1.23",
-      "id": "Lanrith/router-policy-agent@v0.1.23",
-      "installed": "v0.1.22",
+      "evidence_sha256": "5230e1ee5c62b6a7eae8521a8b512ff9cf922475781acb69d2e8a7efbeab05ee",
+      "fixed": "v0.1.24",
+      "id": "Lanrith/router-policy-agent@v0.1.24",
+      "installed": "v0.1.23",
       "package": "router-policy-agent",
-      "source": "https://github.com/Lanrith/router-policy-agent/releases/tag/v0.1.23",
+      "source": "https://github.com/Lanrith/router-policy-agent/releases/tag/v0.1.24",
       "type": "qualified-component-update"
     }
   ],
-  "remediation_id": "security-ec00eb0b5737028e7c45",
+  "remediation_id": "security-607c8a67f49b452580e9",
   "repository": "Lanrith/lanrith",
   "requires_human": false,
   "schema": 1
