@@ -124,7 +124,8 @@ def _udp(address: str, port: int, *, allowed: bool = False, count: int = 1) -> N
     run('nsenter', '--net=/run/netns/nflog-client', '--', 'python3', '-I', '-c', code)
 
 
-def _metadata_firewall_rules(root: Path) -> tuple[dict, str, str]:
+def metadata_firewall_rules(root: Path) -> tuple[dict, str, str]:
+    """Build both packet-test rulesets for a ULA-only LAN and an upstream echo server."""
     value = minimal()
     value['services'] = {'dns': {'enabled': False}, 'ntp': {'enabled': False}}
     value['networks']['home'].pop('dhcp4')
@@ -135,7 +136,6 @@ def _metadata_firewall_rules(root: Path) -> tuple[dict, str, str]:
     value['uplink']['ipv6'] = {
         'address': '2001:db8:10::2/64',
         'gateway': '2001:db8:10::1',
-        'downstream_prefix': '2001:db8:10::/48',
     }
     value['access'] = {
         'default': 'deny',
@@ -466,7 +466,7 @@ def main() -> None:
     root = Path(tempfile.mkdtemp(prefix='firewall-metadata.', dir='/run'))
     root.chmod(0o750)
     os.chown(root, 2001, 2001)
-    value, baseline, observed = _metadata_firewall_rules(root)
+    value, baseline, observed = metadata_firewall_rules(root)
     children, spaces = [], []
 
     @contextmanager
