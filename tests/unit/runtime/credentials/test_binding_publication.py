@@ -38,6 +38,39 @@ class BindingPublicationTests(unittest.TestCase):
         )
         self.log = self.enterContext(redirect_stdout(io.StringIO()))
 
+    def test_collection_cadence_includes_work_and_backs_off_after_overrun(self) -> None:
+        """An expensive pass cannot spin or delay every subsequent renewal."""
+        refresh = self.enterContext(patch.object(runtime, 'refresh_bindings'))
+        self.enterContext(patch.object(runtime, 'private_directory'))
+        self.enterContext(patch.object(runtime, 'load_contract', return_value={}))
+        self.enterContext(patch.object(runtime.os, 'geteuid', return_value=0))
+        self.enterContext(
+            patch.object(runtime.time, 'monotonic', side_effect=[0, 2, 8, 40, 41, 42])
+        )
+        sleep = self.enterContext(
+            patch.object(runtime.time, 'sleep', side_effect=[None, None, StopIteration])
+        )
+
+        with self.assertRaises(StopIteration):
+            runtime.bindings_loop(worker=True)
+
+        self.assertEqual([call.args[0] for call in sleep.call_args_list], [6, 1, 7])
+        self.assertEqual(refresh.call_count, 3)
+        refresh.assert_called_with({}, worker=True)
+
+    def test_interim_renewal_precedes_kernel_expiry_at_all_poll_offsets(self) -> None:
+        """Allow two seconds each for late evidence, publication and helper work."""
+        period = runtime.BINDING_REFRESH_SECONDS
+        for phase in range(period):
+            for poll in range(10):
+                for previous in range(0, 600, 60):
+                    evidence = previous + 60 + 2
+                    published = evidence + (phase - evidence) % period + 2
+                    applied = published + (poll - published) % 10 + 2
+                    expiry = previous + runtime.BINDING_LIFETIME_SECONDS - 2.25
+
+                    self.assertLess(applied, expiry)
+
     def test_atomic_status_during_collection_failure_and_recovery(self) -> None:
         """Publish status atomically as collection fails and recovers."""
 
