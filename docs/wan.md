@@ -42,6 +42,7 @@ uplink:
 | `pppoe` | Selects PPPoE over the Ethernet port or VLAN. Requires two distinct credential references. |
 | `ipv4` | `dhcp` by default on Ethernet, `ipcp` by default on PPPoE. Both accept `static` or `disabled`. |
 | `ipv6` | `ra` by default, or `dhcp`, `static` or `disabled`. |
+| `dhcpv6_duid` | Optional DHCPv6 client identifier type. Use `uuid` for DUID-UUID or `vendor` for DUID-EN. Omit to keep networkd's default. |
 | `mtu` | Effective IP MTU. Defaults to the hardware MTU for Ethernet and 1492 for PPPoE. The minimum is 1280 with IPv6 and 576 for IPv4 only. |
 | `mru` | PPP receive limit. Defaults to the PPP MTU. |
 | `masquerade` | IPv4 source NAT, enabled by default. Forwarding still needs an access rule. |
@@ -100,6 +101,7 @@ uplink:
     password_credential: pppoe_password
   ipv4: ipcp
   ipv6: ra
+  dhcpv6_duid: uuid
   prefix_delegation: {hint: 48}
   masquerade: true
   upload_mbps: 100
@@ -144,9 +146,27 @@ delegation yields 65,536 /64s. The ULA addresses remain independent.
 | Assessment, VLAN 98 | `0x1098` | `2001:db8:200:1098::/64` |
 | Managed services | `0xfe02` | `2001:db8:200:fe02::/64` |
 
+If the ISP always delegates the same /48 over DHCPv6, replace the length-only
+hint with its exact allocation. For example, these settings request and
+require the example /48 while learning the separate WAN /64 through SLAAC.
+
+```yaml
+  ipv6: ra
+  dhcpv6_duid: uuid
+  prefix_delegation:
+    expected_prefix: '2001:db8:200::/48'
+```
+
+The router sends the prefix as a hint and requires a matching live lease.
+When the lease expires, differs or contains additional prefixes, the router
+withholds delegated forwarding, LAN prefix announcements and the provider
+service mapping. The WAN can still negotiate its own addresses.
+Keep each access rule and monitoring client on its assigned /64 or a
+narrower scope. Explicit clients on a delegated /64 require a live lease.
+
 If the ISP permanently routes the /48 without negotiating DHCPv6-PD, replace
-`prefix_delegation` with these entries under `uplink`. Leave `ipv6: ra` in
-place for the WAN /64. Routed delivery needs no proxy NDP.
+`prefix_delegation` with these entries under `uplink` and remove `dhcpv6_duid`.
+Leave `ipv6: ra` in place for the WAN /64. Routed delivery needs no proxy NDP.
 
 ```yaml
   downstream_prefix: '2001:db8:200::/48'
@@ -172,6 +192,12 @@ WAN addressing and a downstream allocation are independent.
 - `prefix_delegation.hint` optionally requests a length from 1 to 128.
   The ISP can return a different size. Omit the entire `prefix_delegation`
   mapping to disable DHCPv6-PD.
+- `prefix_delegation.expected_prefix` requires one specific global IPv6
+  allocation. It supplies the hint length. An explicit `hint` must agree.
+- `dhcpv6_duid` applies when requesting an address, a prefix or both.
+  With `uuid`, networkd uses the system's product UUID or a UUID derived
+  from the machine ID. Changing the client identifier can change the lease.
+  See [networkd DUID settings](https://manpages.debian.org/trixie/systemd/networkd.conf.5.en.html).
 - `downstream_prefix` selects fixed global unicast space. Use `delivery: routed`
   (the default) or [on-link delivery](configuration.md#link-readiness-and-ipv6-client-routes).
   A fixed allocation and DHCPv6-PD are mutually exclusive.

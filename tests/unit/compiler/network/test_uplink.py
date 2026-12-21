@@ -57,14 +57,84 @@ class UplinkTests(unittest.TestCase):
             self.assertIn('RouterLifetimeSec=0', network)
             self.assertIn(f'Address=fd42:1234:5678:{lan["id"]:x}::1/64', network)
             self.assertIn(f'ip6 saddr @{lan["set"]}', files['etc/nftables.conf'])
+            self.assertIn(
+                f'oifname "{lan["interface"]}" ip6 daddr 2000::/3 ip6 daddr != @{lan["set"]} drop',
+                files['etc/nftables.conf'],
+            )
         self.assertIn('IPv6AcceptRA=yes', files[WAN])
         self.assertIn('IPv6ProxyNDP=no', files[WAN])
         self.assertIn('UseAddress=no\nUseDelegatedPrefix=yes', files[WAN])
+        self.assertIn('DUIDType=uuid', files[WAN].split('[DHCPv6]\n')[1])
         self.assertIn('PrefixDelegationHint=::/48', files[WAN])
         self.assertIn('Bandwidth=100M', files[WAN])
         self.assertNotIn('ppp-wan', files[WAITER])
         self.assertNotIn('lanrith-pppoe.service', runtime_plan.required_units(value))
         self.assertIn('lanrith-wan.service', runtime_plan.required_units(value))
+
+    def test_expected_prefix_still_requires_a_dhcpv6_lease(self) -> None:
+        """Request the known network and leave both its LANs and service mirror dynamic."""
+        raw = pppoe()
+        raw['uplink']['prefix_delegation'] = {'expected_prefix': '2001:db8:0200::/48'}
+
+        value = render.normalize(raw)
+        files = render.render(value)
+        policy = json.loads(files['usr/share/lanrith/wan.json'])
+
+        self.assertEqual(render.normalize(value), value)
+        self.assertEqual(value['uplink']['prefix_delegation']['hint'], SERVICE_PREFIX_BITS)
+        self.assertEqual(policy['expected_prefix'], '2001:db8:200::/48')
+        self.assertIn('PrefixDelegationHint=2001:db8:200::/48', files[WAN])
+        self.assertIn('UseAddress=no\nUseDelegatedPrefix=yes', files[WAN])
+        lan = files['etc/systemd/network/40-trusted.network']
+        self.assertIn('DHCPPrefixDelegation=yes', lan)
+        self.assertIn('Announce=no', lan)
+        self.assertNotIn('2001:db8:200:', lan)
+        self.assertEqual(len(intent.service_networks(value)), 2)
+
+    def test_reject_invalid_or_conflicting_expected_prefix(self) -> None:
+        """Keep the assigned provider allocation separate from other routed destinations."""
+        for delegation in (
+            {'expected_prefix': '192.0.2.0/24'},
+            {'expected_prefix': 'fd42:1234:5678::/48'},
+            {'expected_prefix': '2001:db8:200::1/48'},
+            {'expected_prefix': '2001:db8:200::/56'},
+            {'expected_prefix': '2001:db8:200::/48', 'hint': 56},
+            {'expected_prefix': None},
+        ):
+            raw = pppoe()
+            raw['uplink']['prefix_delegation'] = delegation
+            with self.subTest(delegation=delegation), self.assertRaises(ReleaseError):
+                render.normalize(raw)
+
+        raw = pppoe()
+        raw['uplink']['prefix_delegation'] = {'expected_prefix': '2001:db8:200::/48'}
+        raw['routing'] = {
+            'static_routes': [{'network': 'trusted', 'to': '2001:db8:200:9::/64', 'on_link': True}]
+        }
+
+        with self.assertRaisesRegex(ReleaseError, 'Expected delegation overlaps'):
+            render.normalize(raw)
+
+    def test_delegated_destination_scope_keeps_declared_routes(self) -> None:
+        """Make expired /64s unreachable without blocking independent routed allocations."""
+        raw = pppoe()
+        raw['routing'] = {
+            'static_routes': [
+                {'network': 'trusted', 'to': '2001:db8:9::/64', 'on_link': True},
+                {'network': 'trusted', 'to': 'fd42:1234:9999::/64', 'on_link': True},
+            ]
+        }
+
+        rules = render.render(raw)['etc/nftables.conf']
+
+        guard = (
+            'oifname "lan-vlan1" ip6 daddr 2000::/3 ip6 daddr != @wan_pd_1001 '
+            'ip6 daddr != { 2001:db8:9::/64 } drop'
+        )
+        self.assertLess(rules.index(guard), rules.index('goto tp_access'))
+        self.assertIn(
+            'oifname "lan-vlan11" ip6 daddr 2000::/3 ip6 daddr != @wan_pd_1011 drop', rules
+        )
 
     def test_tagged_dhcp_and_cloned_mac(self) -> None:
         """Keep the parent unnumbered and pin the original selector before changing the MAC."""
@@ -81,6 +151,7 @@ class UplinkTests(unittest.TestCase):
         self.assertIn('DHCP=yes', files[WAN])
         self.assertIn('UseAutonomousPrefix=no', files[WAN])
         self.assertIn('UseAddress=yes\nUseDelegatedPrefix=yes', files[WAN])
+        self.assertNotIn('DUIDType=', files[WAN])
         self.assertNotIn(UNIT, files)
         self.assertIn('SubnetId=0x11', files['etc/systemd/network/40-guest.network'])
         self.assertNotIn('DHCPPrefixDelegation', files['etc/systemd/network/40-security.network'])
@@ -92,15 +163,30 @@ class UplinkTests(unittest.TestCase):
     def test_dhcpv6_without_delegation(self) -> None:
         """Request just IA_NA while using RA for upstream routes."""
         raw = minimal()
-        raw['uplink'].update(ipv4='disabled', ipv6='dhcp')
+        raw['uplink'].update(ipv4='disabled', ipv6='dhcp', dhcpv6_duid='vendor')
 
         files = render.render(raw)
 
         self.assertIn('DHCP=ipv6', files[WAN])
         self.assertIn('UseAddress=yes\nUseDelegatedPrefix=no', files[WAN])
+        self.assertIn('DUIDType=vendor', files[WAN])
         self.assertNotIn('wan_pd_', files['etc/nftables.conf'])
         self.assertNotIn('usr/share/lanrith/wan.json', files)
         self.assertNotIn('iifname "wan" udp sport 67', files['etc/nftables.conf'])
+
+    def test_dhcpv6_identifier_requires_a_lease_request(self) -> None:
+        """Keep DUID selection scoped to DHCPv6 and reject arbitrary networkd directives."""
+        raw = minimal()
+        raw['uplink']['dhcpv6_duid'] = 'uuid'
+
+        with self.assertRaisesRegex(ReleaseError, 'dhcpv6_duid'):
+            render.normalize(raw)
+
+        raw['uplink']['ipv6'] = 'dhcp'
+        for duid in ('uuid\nUseDNS=yes', 'unknown', True, None, ['uuid']):
+            raw['uplink']['dhcpv6_duid'] = duid
+            with self.subTest(duid=duid), self.assertRaisesRegex(ReleaseError, 'dhcpv6_duid'):
+                render.normalize(raw)
 
     def test_vlan_pppoe_mtu_and_readiness(self) -> None:
         """Carry a 1500-byte IP packet over a tagged 1508-byte PPPoE bearer."""
@@ -155,6 +241,7 @@ class UplinkTests(unittest.TestCase):
         self.assertNotIn('iifname "ppp-wan" udp sport 67', files['etc/nftables.conf'])
         raw['uplink'].update(ipv4='ipcp', ipv6='disabled')
         del raw['uplink']['prefix_delegation']
+        del raw['uplink']['dhcpv6_duid']
         for lan in raw['networks'].values():
             lan['ipv6']['gua'] = False
 

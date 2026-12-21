@@ -22,6 +22,7 @@ uplink:
     password_credential: pppoe_password
   ipv4: ipcp
   ipv6: ra
+  dhcpv6_duid: uuid
   prefix_delegation: {hint: 48}
   masquerade: true
   upload_mbps: 100

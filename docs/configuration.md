@@ -278,16 +278,12 @@ VLAN, current session and fresh reachable neighbour evidence. An advertised
 prefix or an unreported privacy address grants no access. Withdrawn evidence
 revokes affected grants and connection state.
 
-`validate` and `render` can prepare version-two profiles. Image assembly
-requires both `live-wan-v2` and `ipv6-ownership-v1` in the authenticated
-policy packages. Check the selected release in
-[build-inputs.json](../build-inputs.json). The v0.1.23 packages support
-only version one, so assembly rejects dynamic directory profiles with
-that release. WANs without directory policy can use all connection types
-independently of the agent version.
-
-The [policy agent contract](https://github.com/Lanrith/router-policy-agent/pull/49)
-describes address ownership and expiry.
+Image assembly for version-two profiles requires both `live-wan-v2` and
+`ipv6-ownership-v1` in the authenticated policy packages. The release
+selected in [build-inputs.json](../build-inputs.json) provides both.
+The [policy agent contract](https://github.com/Lanrith/router-policy-agent/blob/v0.1.24/docs/live-wan.md)
+describes address ownership and expiry. WANs without directory policy
+can use all connection types independently of the agent version.
 
 #### Controller access before enrollment
 

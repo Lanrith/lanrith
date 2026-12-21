@@ -342,6 +342,7 @@ def normalize(value: dict) -> dict:
     intent.validate_allocations(value)
     validate_groups(value)
     routing.validate(value)
+    live.validate(value)
     identity = value.get('identity', {})
     intent.fields(identity, {'directories', 'radius', 'policy'})
     directory_config.validate(identity)

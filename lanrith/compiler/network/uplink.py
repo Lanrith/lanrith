@@ -169,6 +169,7 @@ def validate(value: dict, names: set[str]) -> list[ip.IPv4Interface | ip.IPv6Int
             'private_services',
             'required_for_online',
             'prefix_delegation',
+            'dhcpv6_duid',
             'vlan',
             'mac_address',
             'mtu',
@@ -187,6 +188,12 @@ def validate(value: dict, names: set[str]) -> list[ip.IPv4Interface | ip.IPv6Int
         and wan.get('ipv6', 'ra') in ('ra', 'dhcp', 'static', 'disabled'),
         'Unsupported uplink address mode.',
     )
+    if 'dhcpv6_duid' in wan:
+        require(
+            dhcp6(wan) and wan['dhcpv6_duid'] in ('uuid', 'vendor'),
+            'dhcpv6_duid requires a DHCPv6 address or prefix request and must be uuid or vendor.',
+        )
+
     addresses = [
         ip.ip_interface(a)
         for a in intent.sequence(wan.get('addresses', []), MAX_INTERFACE_ADDRESSES)
