@@ -42,6 +42,7 @@ uplink:
 | `pppoe` | Selects PPPoE over the Ethernet port or VLAN. Requires two distinct credential references. |
 | `ipv4` | `dhcp` by default on Ethernet, `ipcp` by default on PPPoE. Both accept `static` or `disabled`. |
 | `ipv6` | `ra` by default, or `dhcp`, `static` or `disabled`. |
+| `dhcpv6_duid` | Optional DHCPv6 client identifier type. Use `uuid` for DUID-UUID or `vendor` for DUID-EN. Omit to keep networkd's default. |
 | `mtu` | Effective IP MTU. Defaults to the hardware MTU for Ethernet and 1492 for PPPoE. The minimum is 1280 with IPv6 and 576 for IPv4 only. |
 | `mru` | PPP receive limit. Defaults to the PPP MTU. |
 | `masquerade` | IPv4 source NAT, enabled by default. Forwarding still needs an access rule. |
@@ -100,6 +101,7 @@ uplink:
     password_credential: pppoe_password
   ipv4: ipcp
   ipv6: ra
+  dhcpv6_duid: uuid
   prefix_delegation: {hint: 48}
   masquerade: true
   upload_mbps: 100
@@ -145,8 +147,8 @@ delegation yields 65,536 /64s. The ULA addresses remain independent.
 | Managed services | `0xfe02` | `2001:db8:200:fe02::/64` |
 
 If the ISP permanently routes the /48 without negotiating DHCPv6-PD, replace
-`prefix_delegation` with these entries under `uplink`. Leave `ipv6: ra` in
-place for the WAN /64. Routed delivery needs no proxy NDP.
+`prefix_delegation` with these entries under `uplink` and remove `dhcpv6_duid`.
+Leave `ipv6: ra` in place for the WAN /64. Routed delivery needs no proxy NDP.
 
 ```yaml
   downstream_prefix: '2001:db8:200::/48'
@@ -158,6 +160,13 @@ rules, monitoring allowlists and service records. Those values stay literal
 when the prefix changes. Preserve site-specific restrictions and the
 [Untrusted directory policy](configuration.md#directory-policy-on-a-changing-wan)
 when merging the example.
+
+For a LAN whose only global IPv6 space is its delegated /64, a selector
+such as `{network: trusted, addresses: '2000::/3'}` tracks that network's
+global clients. The firewall checks the live /64 on both ingress and
+forwarding to the LAN. This selector also matches any other global space
+declared on that attachment, including routes. Review those scopes before
+using it. Keep single-host grants and monitoring clients on stable addresses.
 
 ## Choose downstream address space
 
@@ -172,6 +181,10 @@ WAN addressing and a downstream allocation are independent.
 - `prefix_delegation.hint` optionally requests a length from 1 to 128.
   The ISP can return a different size. Omit the entire `prefix_delegation`
   mapping to disable DHCPv6-PD.
+- `dhcpv6_duid` applies when requesting an address, a prefix or both.
+  With `uuid`, networkd uses the system's product UUID or a UUID derived
+  from the machine ID. Changing the client identifier can change the lease.
+  See [networkd DUID settings](https://manpages.debian.org/trixie/systemd/networkd.conf.5.en.html).
 - `downstream_prefix` selects fixed global unicast space. Use `delivery: routed`
   (the default) or [on-link delivery](configuration.md#link-readiness-and-ipv6-client-routes).
   A fixed allocation and DHCPv6-PD are mutually exclusive.

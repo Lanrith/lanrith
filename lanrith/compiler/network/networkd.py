@@ -379,6 +379,8 @@ def _lease_settings(wan: dict) -> str:
             f'UseAddress={"yes" if wan.get("ipv6") == "dhcp" else "no"}\n'
             f'UseDelegatedPrefix={"yes" if "prefix_delegation" in wan else "no"}\n'
         )
+        if 'dhcpv6_duid' in wan:
+            text += f'DUIDType={wan["dhcpv6_duid"]}\n'
         if hint := wan.get('prefix_delegation', {}).get('hint'):
             text += f'PrefixDelegationHint=::/{hint}\n'
 

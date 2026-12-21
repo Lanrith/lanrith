@@ -90,6 +90,7 @@ uplink:
   # mru: 1492
   # ipv4: ipcp
   # ipv6: ra
+  # dhcpv6_duid: uuid
   # prefix_delegation: {hint: 48}  # Use {} to request a prefix without a hint.
 
 networks:

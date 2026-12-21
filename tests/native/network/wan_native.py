@@ -4,6 +4,7 @@ import argparse
 import ipaddress as ip
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -81,6 +82,8 @@ def configuration(case: str) -> dict:
         wan['ipv6'] = 'dhcp' if case in ('dhcp', 'pppoe-dhcp', 'ipv6') else 'ra'
     if case == 'pppoe':
         value['networks']['home']['ntp_intercept'] = True
+    if case == 'pppoe-dhcp':
+        wan['dhcpv6_duid'] = 'uuid'
     if case in IPV6_ONLY:
         wan.update(ipv4='disabled', masquerade=False)
         value['services'] = {'ntp': {'enabled': False}}
@@ -314,6 +317,12 @@ def state() -> dict:
     return json.loads(STATE.read_bytes())
 
 
+def check_duid_uuid() -> None:
+    """Verify that the provider received DUID type 4 followed by a 16-byte UUID."""
+    log = run('journalctl', '-b', '-u', 'test-kea.service', '--no-pager')
+    check_fixture(re.search(r'duid=\[00:04(?::[0-9a-fA-F]{2}){16}\]', log) is not None)
+
+
 def check_wan(case: str, interface: str) -> None:
     """Verify selected acquisition, effective link properties and active shaping."""
     wait_for(lambda: Path('/sys/class/net', interface).is_dir(), 'effective WAN')
@@ -501,6 +510,7 @@ def check_six_lans(value: dict) -> None:
     }
     wait_for(lambda: state()['ipv6'], 'independent WAN ND prefix')
     wait_for(lambda: state()['delegated'] == expected, 'all six LAN assignments')
+    check_duid_uuid()
     before = state()
     check_fixture(before['delegated'] == expected)
     check_fixture(before['pools'] == ['2001:db8:200::/48'])
@@ -540,6 +550,8 @@ def check_traffic(case: str) -> None:
     """Test the connected subscriber and loss of the provider where applicable."""
     interface = 'ppp-wan' if case in PPPOE else 'wan-vlan101'
     check_wan(case, interface)
+    if case == 'pppoe-dhcp':
+        check_duid_uuid()
     if case == 'single':
         run('systemctl', 'is-active', '--quiet', 'lanrith-wan.service')
         run(

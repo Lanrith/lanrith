@@ -11,7 +11,7 @@ from lanrith.compiler.extensions import extension_network
 from lanrith.compiler.firewall import access
 from lanrith.compiler.firewall.sets import addresses, prefixes, values
 from lanrith.compiler.metrics import metrics
-from lanrith.compiler.network import live, networkd, service_plane
+from lanrith.compiler.network import live, networkd, selectors, service_plane
 from lanrith.compiler.network import uplink as wan_config
 from lanrith.compiler.routing import routing
 from lanrith.compiler.snmp import snmp
@@ -591,14 +591,41 @@ class _Firewall:
         lines.append(' }')
         return lines
 
+    def delegated_destination_guard(self, key: str, sources: list[str]) -> str:
+        """Block stale or misrouted global destinations before evaluating owner rules."""
+        lan = self.networks[key]
+        targets = [ipaddress.IPv6Network(prefix) for prefix in sources]
+        targets.extend(
+            prefix
+            for route in self.value.get('routing', {}).get('static_routes', [])
+            if route['network'] == key
+            for prefix in selectors.prefixes(self.value, route['to'])
+            if prefix.version == intent.IPV6
+        )
+        fixed = [
+            prefix
+            for prefix in ipaddress.collapse_addresses(targets)
+            if prefix.overlaps(networkd.GLOBAL_UNICAST)
+        ]
+        guard = (
+            f'  oifname "{lan["name"]}" ip6 daddr {networkd.GLOBAL_UNICAST} '
+            f'ip6 daddr != @{wan_config.prefix_set(lan)}'
+        )
+        if fixed:
+            guard += ' ip6 daddr != ' + values(fixed)
+        return guard + ' drop'
+
     def ipv6_forward_limits(self) -> list[str]:
-        """Limit upstream IPv6 forwarding to routed sources and declared destinations."""
+        """Limit native IPv6 forwarding to active delegations and declared routes."""
         lines: list[str] = []
         # Topology limits native IPv6 transit even when an access rule covers both families.
-        for network in self.networks.values():
+        for key, network in self.networks.items():
             sources = prefixes(network, 6, self.value)
             if not sources or not network.get('forwarding', True):
                 continue
+            if 'gua_subnet_id' in network:
+                lines.append(self.delegated_destination_guard(key, sources))
+
             guard = f'  iifname "{network["name"]}" oifname "{self.wan}" meta nfproto ipv6'
             if networkd.routed(self.value, network) and 'gua_subnet_id' in network:
                 guard += f' ip6 saddr != @{wan_config.prefix_set(network)}'
