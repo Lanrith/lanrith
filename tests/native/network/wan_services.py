@@ -59,13 +59,42 @@ def exchange(namespace: str, source: str, peer: str, listener: str, target: str)
         return response
 
 
-def verify(state: dict, source: str, router: str, peer: str, upstream: str) -> None:
-    """Route DNS through a dedicated service /64 or the narrower lease's fallback."""
+def start() -> None:
+    """Set up the service firewall with the DNS and NTP listener identities."""
     for user in ('unbound', '_chrony'):
         run('useradd', '-Mr', user)
     service_runtime.start(json.loads(Path('/usr/share/lanrith/service-plane.json').read_bytes()))
     namespaced(SERVICES, 'sysctl', '-qw', 'net.ipv4.ip_unprivileged_port_start=53')
 
+
+def verify_managed_clients() -> None:
+    """Exercise delegated DNS and NTP replies through the managed VLAN egress guard."""
+    run('useradd', '-Mr', 'freerad')
+    start()
+    source = '2001:db8:200:1022::24'
+    subscriber = ('ip', '-n', 'subscriber')
+    run(*subscriber, 'link', 'add', 'link', 'eth0', 'name', 'test22', 'type', 'vlan', 'id', '22')
+    run(*subscriber, 'link', 'set', 'test22', 'up')
+    run(*subscriber, 'addr', 'add', source + '/64', 'dev', 'test22', 'nodad')
+    run(
+        *subscriber,
+        '-6',
+        'route',
+        'replace',
+        'fd42:1234:5678:fe02::/64',
+        'via',
+        '2001:db8:200:1022::1',
+        'dev',
+        'test22',
+    )
+
+    for address in (DNS, NTP):
+        check_fixture(exchange('subscriber', source, SERVICES, address, address) == GATEWAY)
+
+
+def verify(state: dict, source: str, router: str, peer: str, upstream: str) -> None:
+    """Route DNS through a dedicated service /64 or the narrower lease's fallback."""
+    start()
     translated = state['service_sources'][DNS]
     if state['service_targets']:
         check_fixture(translated == '2001:db8:200:fe02::10')

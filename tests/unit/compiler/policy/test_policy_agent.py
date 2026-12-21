@@ -415,6 +415,31 @@ class PolicyAgentContractTests(unittest.TestCase):
         self.assertNotIn('fd42:1234:5678:400::/56', scopes['dns'])
         self.assertNotIn('fd42:1234:5678:500::/64', scopes['dns'])
 
+    def test_delegation_preserves_explicit_bgp_dns_on_the_same_interface(self) -> None:
+        """Route approved VPN replies before checking the LAN's changing global prefix."""
+        raw = declaration()
+        routes = routing_declaration()
+        raw['groups'].update(routes['groups'], vpn=['2001:db8:abcd::/48'])
+        raw['routing'] = routes['routing']
+        raw['networks']['home']['vlan'] = 1
+        raw['networks']['home']['ipv6']['gua'] = True
+        raw['uplink'].update(ipv6='ra', prefix_delegation={'hint': 48})
+
+        files = config.render(raw)
+
+        host = files['etc/nftables.conf']
+        for protocol in ('tcp', 'udp'):
+            with self.subTest(protocol=protocol):
+                source = f'ip6 saddr {{ fd42:1234:5678:fe02::10 }} {protocol} sport 53'
+                fixed = 'oifname "lan.1" ip6 daddr { 2001:db8:abcd::/48 } ' + source
+                dynamic = 'oifname "lan.1" ip6 daddr 2000::/3 ' + source
+                self.assertLess(host.index(fixed + ' iifname'), host.index(dynamic + ' drop'))
+                self.assertEqual(host.count(dynamic + ' drop'), 1)
+
+        self.assertNotIn(
+            'ip6 daddr { 2001:db8:abcd::/48 } ip6 saddr { fd42:1234:5678:fe02::40 }', host
+        )
+
     def test_core_dependency_contract_pins_source_nat_and_disabled_uplink_families(self) -> None:
         """Bind source NAT and disabled uplink families in the core dependency contract."""
         raw = declaration()

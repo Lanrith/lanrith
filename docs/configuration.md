@@ -263,6 +263,32 @@ to addresses and MACs in the loaded policy history. Before history is restored,
 only static configuration can classify a device on another network. Put
 networks that must always require a binding in the explicit list.
 
+#### Directory policy on a changing WAN
+
+Directory policy with PPPoE, delegated prefixes or translated dynamic sources
+uses network model version 2. The compiler fixes the interface names, subnet
+IDs and firewall program. The monitor refreshes only the declared WAN sets
+and service maps. The helper checks fresh address and prefix evidence before
+applying grants. Fixed Ethernet and directly routed Ethernet without dynamic
+source translation keep the existing version-one contract.
+
+For a managed IPv6 client, the RADIUS accounting session must report each
+exact `Framed-IPv6-Address`. The collector verifies the authenticated MAC,
+VLAN, current session and fresh reachable neighbour evidence. An advertised
+prefix or an unreported privacy address grants no access. Withdrawn evidence
+revokes affected grants and connection state.
+
+`validate` and `render` can prepare version-two profiles. Image assembly
+requires both `live-wan-v2` and `ipv6-ownership-v1` in the authenticated
+policy packages. Check the selected release in
+[build-inputs.json](../build-inputs.json). The v0.1.23 packages support
+only version one, so assembly rejects dynamic directory profiles with
+that release. WANs without directory policy can use all connection types
+independently of the agent version.
+
+The [policy agent contract](https://github.com/Lanrith/router-policy-agent/pull/49)
+describes address ownership and expiry.
+
 #### Controller access before enrollment
 
 An owner can allow specific controllers to initiate TCP connections to an
@@ -966,28 +992,6 @@ supplies qualified evidence, and only then can the helper report readiness.
 An `unobserved` observation reply does not establish readiness. A development
 candidate passing the native harness does not qualify the pinned component
 release or the owner's complete image.
-
-### Directory policy on a changing WAN
-
-Directory policy with PPPoE, delegated prefixes or translated dynamic sources
-uses network model version 2. The compiler fixes the interface names, subnet
-IDs and firewall program. The monitor refreshes only the declared WAN sets
-and service maps. The helper checks fresh address and prefix evidence before
-applying grants. Fixed Ethernet and directly routed Ethernet without dynamic
-source translation keep the existing version-one contract.
-
-For a managed IPv6 client, the RADIUS accounting session must report each
-exact `Framed-IPv6-Address`. The collector verifies the authenticated MAC,
-VLAN, current session and fresh reachable neighbour evidence. An advertised
-prefix or an unreported privacy address grants no access. Withdrawn evidence
-revokes affected grants and connection state.
-
-`validate` and `render` can prepare the version-two model. Image assembly
-requires authenticated helper and collector packages declaring `live-wan-v2`
-and `ipv6-ownership-v1`. Assembly stops if either capability is
-missing. The [policy agent contract](https://github.com/Lanrith/router-policy-agent/pull/49)
-describes how the helper verifies address ownership and expiry.
-WAN profiles without directory policy do not require this component.
 
 An optional `replaces` list explicitly admits replacement of compiler-generated
 firewall, networkd, Kea, Unbound, Chrony or routing-sysctl files. This is for

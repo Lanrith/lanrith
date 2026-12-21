@@ -435,6 +435,7 @@ class ClientFlow(NamedTuple):
 
 def client_flows(value: dict, plane: dict) -> Iterator[ClientFlow]:
     """Resolve each host forwarding grant and its reverse path from the same scope."""
+    delegated: dict[ClientFlow, None] = {}
     for feature, port in (
         ('dns', '53'),
         ('ntp', '123'),
@@ -472,7 +473,12 @@ def client_flows(value: dict, plane: dict) -> Iterator[ClientFlow]:
                         and network.get(feature)
                         and 'gua_subnet_id' in network
                     ):
-                        yield flow._replace(clients='@' + wan_config.prefix_set(network))
+                        dynamic = flow._replace(clients='@' + wan_config.prefix_set(network))
+                        delegated[dynamic] = None
+
+    # Several BGP groups can share one delegated LAN. Emit its reply guard once,
+    # after all explicit scopes, because the guard matches all global unicast.
+    yield from delegated
 
 
 def _service_input_rules(value: dict, plane: dict) -> list[str]:

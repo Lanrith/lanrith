@@ -45,7 +45,9 @@ tests/native/network/wan-vm.sh six-lans dhcp pppoe-static
 The suite exercises the rendered networkd files, PPP authentication, cloned
 MAC, VLAN, routing, shaping, subscriber packets, service translation and
 spoof rejection. It checks withdrawal on outage, renewal with a different
-prefix, expiry, PPP redial and the distinct /64 ND and /48 PD lifetimes.
+prefix, expiry and PPP redial. The six-LAN case lets the WAN /64 expire,
+checks DNS and NTP from a managed VLAN while the /48 renews, then restores
+the WAN address and lets only the delegated prefix expire.
 The guest uses synthetic credentials and current test packages. A signed
 image still needs separate checks with its exact binary inventory, subscriber
 hardware and authenticated [policy component](https://github.com/Lanrith/router-policy-agent).

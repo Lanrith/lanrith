@@ -283,11 +283,12 @@ def upstream(case: str, interface: str) -> None:
     run('ip', '-n', 'isp', 'addr', 'add', UPSTREAM + '/64', 'dev', interface, 'nodad')
     if case in DELEGATIONS:
         ipv6_peer(case, interface, '2001:db8:200::')
-        prefix = (
-            ''
-            if case == 'single'
-            else ('prefix 2001:db8:100:1::/64 { AdvOnLink on; AdvAutonomous on; };')
-        )
+        prefix = ''
+        if case != 'single':
+            lifetime = 'AdvPreferredLifetime 35; AdvValidLifetime 45;' if case == 'six-lans' else ''
+            prefix = (
+                'prefix 2001:db8:100:1::/64 { AdvOnLink on; AdvAutonomous on; ' + lifetime + ' };'
+            )
         Path('/run/radvd.conf').write_text(
             f'interface {interface} {{ AdvSendAdvert on; MaxRtrAdvInterval 10; '
             'MinRtrAdvInterval 4; ' + prefix + ' };\n'
@@ -467,15 +468,41 @@ def check_outage(case: str) -> None:
     check_fixture('Traceback' not in log and 'Failed with result' not in log)
 
 
+def check_nd_expiry(before: dict) -> None:
+    """Let the ISP SLAAC address expire while Kea continues renewing the routed block."""
+
+    def delegated_only() -> bool:
+        # Check one complete publication. The networkd and kernel updates
+        # arrive independently, including during DHCPv6 renewals.
+        current = state()
+        stable = ('ipv4', 'ifindex', 'defaults', 'pools', 'delegated', 'service_targets')
+        return not current['ipv6'] and all(current[key] == before[key] for key in stable)
+
+    run('systemctl', 'kill', '--signal=STOP', 'test-ra')
+    try:
+        wait_for(
+            lambda: before['ipv6'][0] not in addresses('ppp-wan'),
+            'independent WAN address expiry',
+            timeout=75,
+        )
+        wait_for(delegated_only, 'renewed delegation without a WAN address', timeout=15)
+        wan_services.verify_managed_clients()
+    finally:
+        run('systemctl', 'kill', '--signal=CONT', 'test-ra')
+
+    wait_for(lambda: state()['generation'] == before['generation'], 'restored WAN and delegation')
+
+
 def check_six_lans(value: dict) -> None:
     """Check the six real VLAN devices with the directory floor and independent ND and PD."""
     expected = {
         lan['name']: [f'2001:db8:200:{lan["gua_subnet_id"]:x}::/64']
         for lan in value['networks'].values()
     }
-    wait_for(lambda: state()['delegated'] == expected, 'all six LAN assignments')
     wait_for(lambda: state()['ipv6'], 'independent WAN ND prefix')
+    wait_for(lambda: state()['delegated'] == expected, 'all six LAN assignments')
     before = state()
+    check_fixture(before['delegated'] == expected)
     check_fixture(before['pools'] == ['2001:db8:200::/48'])
     check_fixture(before['ipv6'][0].startswith('2001:db8:100:1:'))
     check_fixture(before['service_targets']['2001:db8:200:fe02::10'] == wan_services.DNS)
@@ -484,6 +511,7 @@ def check_six_lans(value: dict) -> None:
     run('nft', '-f', '/run/guards.nft')
     active = run('nft', 'list', 'set', 'inet', 'lanrith', 'wan_pd_1022')
     check_fixture('2001:db8:200:1022::/64' in active)
+    check_nd_expiry(before)
 
     run('systemctl', 'stop', 'test-kea')
     wait_for(lambda: not state()['pools'], 'independent PD expiry', timeout=90)
