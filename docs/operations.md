@@ -143,6 +143,66 @@ forwarding test so a cached answer cannot hide an outage.
 Keep the accepted fallback available. Investigate any failed client probe
 before a hardware rollout.
 
+## WAN checks and recovery
+
+Start with the [WAN configuration](wan.md). Check the hardware port, then
+the optional `wan-vlan<ID>`, then the IP interface. A PPPoE connection puts
+addresses, routes and CAKE on `ppp-wan`. An Ethernet connection uses the
+VLAN device when tagged and otherwise the port itself. For PPPoE run
+
+```sh
+networkctl list
+networkctl status ppp-wan
+ip -details link show ppp-wan
+ip -4 route show default
+ip -6 route show default
+tc qdisc show dev ppp-wan
+systemctl status lanrith-pppoe.service
+```
+
+If PPP cannot connect, check the original hardware selector, ISP VLAN,
+registered MAC and at least eight bytes of MTU headroom on the port. The
+service retries after disconnect. The daemon's streams are suppressed to
+avoid logging authentication data. Check service restart counts and peer
+status without enabling PPP debug logs or printing the credential file.
+A changed login requires a new image. Keep the old account usable until
+the rollback window closes where the ISP permits it.
+
+For prefix delegation and directory profiles using live WAN state, check
+the monitor, selected provider lease and firewall together.
+
+```sh
+systemctl status lanrith-wan.service
+journalctl -b -u lanrith-wan.service -u systemd-networkd.service
+cat /run/lanrith-wan/state.json
+nft list set inet lanrith wan_pd_owned
+nft list set inet lanrith wan_pd_1022
+nft list map inet lanrith wan_pd_out
+```
+
+The last three objects require delegation. `wan_pd_1022` is the example
+Untrusted LAN's provider ID in hex. The outbound map is present when
+managed services use IPv6. Treat the status file as private network
+information. Its deadline uses microseconds since boot. The monitor
+normally refreshes every three seconds. Timed firewall entries expire
+after ten seconds without refresh.
+
+Compare `ipv6` with the ISP WAN address and `pools` with its separately
+routed prefixes. For a prefix-only uplink, `ipv6` may be empty. Check that
+`delegated` lists the expected /64 for each enabled LAN. A missing entry can
+mean an undersized or overlapping allocation, an expired lease, missing
+carrier or a gateway still undergoing duplicate-address detection. Check
+the LAN with `networkctl status`. Keep the service subnet ID reserved.
+Changing `gua_subnet_id` preserves the LAN's ULA when moving to a smaller
+allocation.
+
+On upstream loss, check that LAN ULAs remain reachable and the default
+router lifetime returns to zero. On recovery, solicit a fresh RA and test
+a new connection from an allowed client. Verify managed IPv6 clients
+against their current RADIUS session, exact reported address and reachable
+neighbour on the correct VLAN. Avoid manually adding live set entries or
+clearing unrelated connections.
+
 ## Service credential provisioning
 
 A basic Lanrith installation needs no service credentials. Supply a credential
@@ -197,7 +257,7 @@ raw copy or decrypt the archive. Retire plaintext staging copies and snapshots
 under the owner's retention policy.
 
 Private assembly writes the FRR and FreeRADIUS configurations and BIND's TSIG
-include. Alloy receives its password through systemd. The directory reader
+include. Alloy and PPPoE receive their private inputs through systemd. The directory reader
 reads its private image configuration, and SNMP opens its image credential
 while retaining its engine identity and boot counter on encrypted state.
 Assembly rejects a missing or malformed active input before signing.

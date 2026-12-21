@@ -21,6 +21,22 @@ class PolicyDependencyTests(unittest.TestCase):
             path.write_text('synthetic executable')
         self.python = self.root / 'usr/bin/python3'
 
+    def test_live_wan_requires_a_qualified_component_pair(self) -> None:
+        """Reject an older helper or a substituted ownership collector."""
+        self.python.symlink_to('python3.13')
+        manifest = self.root / 'usr/share/lanrith/wan.json'
+        manifest.parent.mkdir(parents=True)
+        manifest.write_text('{}')
+
+        with self.assertRaisesRegex(ValueError, 'live-wan-v2'):
+            policy_compiler_dependencies(self.root)
+
+        marker = self.root / 'usr/share/router-policy-agent/live-wan-v2'
+        marker.parent.mkdir()
+        marker.symlink_to(manifest)
+        with self.assertRaisesRegex(ValueError, 'Unsafe policy'):
+            policy_compiler_dependencies(self.root)
+
     def test_distribution_link_and_regular_interpreter_are_supported(self) -> None:
         """Distribution link and regular interpreter are supported."""
         self.python.symlink_to('python3.13')

@@ -14,6 +14,7 @@ from typing import NamedTuple, Self
 from lanrith.compiler import intent
 from lanrith.compiler.firewall import access
 from lanrith.compiler.network import selectors, service_plane
+from lanrith.compiler.network import uplink as wan_config
 from lanrith.compiler.routing import routing
 from lanrith.compiler.translation import translation
 from lanrith.contracts.release.release import canonical, require
@@ -70,7 +71,7 @@ def route_scopes(value: dict, family: int) -> list:
     Import pools bind dynamic BGP reachability to its configured attachment.
     Withdrawal must not make an internal destination eligible for WAN transit.
     """
-    wan = value['hardware']['interfaces'][value['uplink']['interface']]['name']
+    wan = wan_config.links(value).logical
     routes = []
     for key, network in value['networks'].items():
         prefixes = client_prefixes(value, key)
@@ -119,7 +120,7 @@ class Compiler:
         self.allocations = translation.allocate(value, retained_allocations)
         self.physical = sorted(
             {
-                value['hardware']['interfaces'][value['uplink']['interface']]['name'],
+                wan_config.links(value).logical,
                 *(n['name'] for n in value['networks'].values()),
             }
         )
@@ -410,6 +411,19 @@ def _translation_sets(compiler: Compiler) -> list[str]:
                 + (f'elements = {{ {entries} }}; ' if entries else '')
                 + '}'
             )
+            if family == intent.IPV6 and 'prefix_delegation' in compiler.value['uplink']:
+                for direction, device, address in (
+                    ('source', 'iifname', 'saddr'),
+                    ('target', 'oifname', 'daddr'),
+                ):
+                    lines.append(f' chain tp_pd_{direction} {{')
+                    lines.extend(
+                        f'  {device} {quote(lan["name"])} ip6 {address} '
+                        f'@{wan_config.prefix_set(lan)} return'
+                        for lan in compiler.value['networks'].values()
+                        if 'gua_subnet_id' in lan
+                    )
+                    lines.extend(['  drop', ' }'])
         if family not in transit_families:
             continue
         # The partition is data shared by all components. Each physical
@@ -442,16 +456,19 @@ def _boundary_rules(compiler: Compiler) -> list[str]:
         device = quote(component['interface'])
         family = 6 if component['component'] == 'nat64' else 4
         spelling = 'ip' if family == intent.IPV4 else 'ip6'
+        delegated = family == intent.IPV6 and 'prefix_delegation' in compiler.value['uplink']
+        source = 'jump tp_pd_source' if delegated else 'drop'
+        target = 'jump tp_pd_target' if delegated else 'drop'
         # An alias/prefix is a LAN client facility. Neither WAN nor management
         # traffic becomes a translator client through a wildcard owner rule.
         lines += [
             (
                 f'  oifname {device} meta nfproto ipv{family} iifname '
-                f'. {spelling} saddr != @tp_clients{family} drop'
+                f'. {spelling} saddr != @tp_clients{family} {source}'
             ),
             (
                 f'  iifname {device} meta nfproto ipv{family} oifname '
-                f'. {spelling} daddr != @tp_clients{family} drop'
+                f'. {spelling} daddr != @tp_clients{family} {target}'
             ),
         ]
         if component['component'] == 'nat64':
@@ -836,6 +853,27 @@ def _connection_guards(connections: Iterable[ReservedConnection]) -> list[str]:
     return lines
 
 
+def _target_guards(value: dict, key: str, family: int) -> list[str]:
+    """Apply the same destination boundary before forwarding and on Ethernet egress."""
+    network = value['networks'][key]
+    device = quote(network['name'])
+    spelling = 'ip' if family == intent.IPV4 else 'ip6'
+    prefixes = [
+        *[ip.ip_interface(a).network for a in network['addresses']],
+        *[ip.ip_network(a) for a in network.get('additional_subnets', [])],
+        *[ip.ip_network(a) for a in routing.routed_sources(value, key)],
+    ]
+    # Cover every possible delegated address even before the first lease
+    # or identity update. The binding must still name the exact address.
+    if 'gua_subnet_id' in network:
+        prefixes.append(ip.IPv6Network('2000::/3'))
+    return [
+        f'  oifname {device} {spelling} daddr {prefix} jump tp_target{family}'
+        for prefix in prefixes
+        if prefix.version == family
+    ]
+
+
 def identity_definitions(value: dict, connections: Iterable[ReservedConnection] = ()) -> list:
     """Build the binding guards evaluated before owner and directory permissions.
 
@@ -847,7 +885,7 @@ def identity_definitions(value: dict, connections: Iterable[ReservedConnection] 
         return []
     physical = sorted(
         {
-            value['hardware']['interfaces'][value['uplink']['interface']]['name'],
+            wan_config.links(value).logical,
             *(n['name'] for n in value['networks'].values()),
         }
     )
@@ -913,17 +951,7 @@ def identity_definitions(value: dict, connections: Iterable[ReservedConnection] 
             network = value['networks'][key]
             device = quote(network['name'])
             lines.append(f'  meta nfproto ipv{family} iifname {device} jump tp_source{family}')
-            # Match the declared destination space even before it first appears
-            # in history, including physical return legs of either translator.
-            for prefix in [
-                *[ip.ip_interface(a).network for a in network['addresses']],
-                *[ip.ip_network(a) for a in network.get('additional_subnets', [])],
-                *[ip.ip_network(a) for a in routing.routed_sources(value, key)],
-            ]:
-                if prefix.version == family:
-                    lines.append(
-                        f'  oifname {device} {spelling} daddr {prefix} jump tp_target{family}'
-                    )
+            lines.extend(_target_guards(value, key, family))
     return [*lines, ' }']
 
 
@@ -937,11 +965,17 @@ def _service_replies(value: dict, plane: dict) -> list[tuple[str, str]]:
         # Reverse DNAT restores the address that an intercepted NTP client
         # originally queried. Conntrack still records the real time service.
         source = '' if flow.intercepted else f'{flow.family} saddr {flow.listeners} '
+        # A netdev chain cannot read the host's inet sets. Require the
+        # exact current LAN prefix with conntrack in the postrouting guard.
+        delegated = flow.clients.startswith('@')
+        destination = '2000::/3' if delegated else flow.clients
         wire = (
-            f'oifname {quote(flow.interface)} {flow.family} daddr {flow.clients} '
+            f'oifname {quote(flow.interface)} {flow.family} daddr {destination} '
             f'{source}{flow.protocol} sport {flow.ports}'
         )
         responder = f'ct reply {flow.family} saddr {flow.listeners} ct reply proto-src {flow.ports}'
+        if delegated:
+            responder += f' ip6 daddr {flow.clients}'
         replies.append((wire, responder))
     return replies
 
@@ -994,18 +1028,15 @@ def _egress_identity_rules(value: dict, connections: list[ReservedConnection]) -
         if family == intent.IPV4:
             lines.extend(f'  {c.wire()} ether daddr {c.mac} return' for c in connections)
         for key in value['identity']['policy']['networks']:
-            network = value['networks'][key]
-            for prefix in [
-                *[ip.ip_interface(a).network for a in network['addresses']],
-                *[ip.ip_network(a) for a in network.get('additional_subnets', [])],
-                *[ip.ip_network(a) for a in routing.routed_sources(value, key)],
-            ]:
-                if prefix.version == family:
-                    lines.append(
-                        f'  oifname {quote(network["name"])} {spelling} '
-                        f'daddr {prefix} jump tp_target{family}'
-                    )
+            lines.extend(_target_guards(value, key, family))
     return lines
+
+
+def guard_interfaces(value: dict) -> list[str]:
+    """Attach Ethernet hooks to links that survive PPP reconnects."""
+    links = wan_config.links(value)
+    wan = links.physical if 'pppoe' in value['uplink'] else links.logical
+    return sorted({wan, *(lan['name'] for lan in value['networks'].values())})
 
 
 def identity_egress(value: dict) -> str:
@@ -1018,7 +1049,7 @@ def identity_egress(value: dict) -> str:
     if not identity_enabled(value):
         return '# No directory identity egress hooks.\n'
     compiler = Compiler(value)
-    physical = compiler.physical
+    physical = guard_interfaces(value)
     lines = [
         'table netdev lanrith_identity {',
         ' set tp_history_mac { type ether_addr; size 4096; }',

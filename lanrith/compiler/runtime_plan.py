@@ -10,7 +10,8 @@ from lanrith.compiler.dns import authoritative, authoritative_migration, dns64
 from lanrith.compiler.fancontrol import fancontrol_config
 from lanrith.compiler.hardware import hardware_config
 from lanrith.compiler.journal import journal
-from lanrith.compiler.network import networkd, selectors, service_plane
+from lanrith.compiler.network import live, networkd, pppoe, selectors
+from lanrith.compiler.network import uplink as wan_config
 from lanrith.compiler.ntp import upstreams
 from lanrith.compiler.validation import enabled
 from lanrith.contracts.release.release import canonical, require
@@ -22,19 +23,6 @@ if TYPE_CHECKING:
 def require_runtime(value: dict, target_facts: dict | None = None) -> None:
     """Keep contracts from being mistaken for admitted runtime implementations."""
     missing = []
-    if value.get('identity', {}).get('policy', {}).get('enabled', False):
-        # The pinned helper rejects an empty post-NAT source projection. Do
-        # not let validate/render claim that such a profile can be assembled.
-        dynamic_clients = any(not path['addresses'] for path in intent.uplink_nat(value))
-        dynamic_services = any(
-            path['masquerade'] and not path.get('translated_addresses')
-            for path in service_plane.egress(value)
-        )
-        if dynamic_clients or dynamic_services:
-            missing.append(
-                'directory policy with dynamic uplink source translation '
-                '(select static addresses for translated uplink families)'
-            )
     if value.get('routing', {}).get('asymmetric_replies') and not value.get('identity', {}).get(
         'policy', {}
     ).get('enabled', False):
@@ -107,6 +95,18 @@ def _observability_units(value: dict) -> list[str]:
     return units
 
 
+def _wan_units(value: dict) -> list[str]:
+    wan = value['uplink']
+    units = []
+    if live.active(value):
+        units.append(live.UNIT)
+    if wan.get('required_for_online'):
+        units.append('systemd-networkd-wait-online.service')
+        if 'pppoe' in wan:
+            units.append(pppoe.UNIT)
+    return units
+
+
 def required_units(
     value: dict, *, target_facts: dict | None = None, integrations: Iterable[str] = ()
 ) -> list:
@@ -121,8 +121,7 @@ def required_units(
     receiver = journal.settings(value).get('syslog_receiver_unit')
     if receiver:
         units.append(receiver)
-    if value['uplink'].get('required_for_online'):
-        units.append('systemd-networkd-wait-online.service')
+    units.extend(_wan_units(value))
     units += [
         f'lanrith-pref64-{name}.service'
         for name in {n['pref64'] for n in value['networks'].values() if 'pref64' in n}
@@ -179,6 +178,31 @@ def advisory_timers(value: dict) -> list:
     return sorted(timers)
 
 
+def enabled_units(value: dict, required: Iterable[str]) -> list[str]:
+    """Include optional daemons and timers in activation and monitoring."""
+    units = set(required) | set(advisory_timers(value))
+    if 'pppoe' in value['uplink']:
+        units.add(pppoe.UNIT)
+    return sorted(units)
+
+
+def _uplink_routes(wan: dict, *, required: bool) -> list[dict]:
+    routes = []
+    for family in (4, 6):
+        destination = '0.0.0.0/0' if family == intent.IPV4 else '::/0'
+        gateway = next(
+            (g for g in wan.get('gateways', []) if ipaddress.ip_address(g).version == family), None
+        )
+        mode = wan.get(f'ipv{family}', 'dhcp' if family == intent.IPV4 else 'ra')
+        if 'pppoe' in wan and family == intent.IPV4 and mode != 'disabled':
+            routes.append({'to': destination})
+        elif gateway:
+            routes.append({'to': destination, 'via': gateway})
+        elif required and (mode in ('dhcp', 'ipcp', 'ra') or ('pppoe' in wan and mode == 'static')):
+            routes.append({'to': destination})
+    return routes
+
+
 def network_requirements(value: dict) -> list:
     """Derive the interfaces and address families required for readiness."""
     interfaces = []
@@ -202,32 +226,16 @@ def network_requirements(value: dict) -> list:
     required = wan.get('required_for_online', False)
     if required or wan.get('addresses'):
         item = {
-            'name': value['hardware']['interfaces'][wan['interface']]['name'],
+            'name': wan_config.links(value).logical,
             'addresses': wan.get('addresses', []),
         }
         if required:
             item['routable_families'] = [
-                int(family[-1]) for family in networkd.required_uplink_families(wan)
+                int(family[-1]) for family in networkd.required_addresses(wan)
             ]
         else:
             item['optional'] = True
-        routes = []
-        for family in (4, 6):
-            destination = '0.0.0.0/0' if family == intent.IPV4 else '::/0'
-            gateway = next(
-                (g for g in wan.get('gateways', []) if ipaddress.ip_address(g).version == family),
-                None,
-            )
-            if gateway:
-                routes.append({'to': destination, 'via': gateway})
-            elif required and wan.get(
-                'ipv' + str(family), 'dhcp' if family == intent.IPV4 else 'ra'
-            ) in (
-                'dhcp',
-                'ra',
-            ):
-                routes.append({'to': destination})
-        item['routes'] = routes
+        item['routes'] = _uplink_routes(wan, required=required)
         interfaces.append(item)
     return interfaces
 

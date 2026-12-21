@@ -571,7 +571,7 @@ class _Workspace:
         required = runtime_plan.required_units(
             self.value, target_facts=self.target_facts, integrations=observed_units
         )
-        enabled = sorted(set(required) | set(runtime_plan.advisory_timers(self.value)))
+        enabled = runtime_plan.enabled_units(self.value, required)
         (self.metadata / 'health.json').write_bytes(
             release.canonical(
                 runtime_plan.health(

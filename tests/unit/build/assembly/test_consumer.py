@@ -12,7 +12,8 @@ from pathlib import Path
 from subprocess import CompletedProcess
 from unittest.mock import patch
 
-from lanrith.build import local
+from lanrith.build import credential_image, local
+from lanrith.compiler import render
 from lanrith.contracts.release import release
 
 
@@ -63,6 +64,59 @@ class ConsumerSigningTests(unittest.TestCase):
         self.assertFalse(
             json.loads((root / 'signing-admission.json').read_bytes())['private_repository']
         )
+
+    def _service_names(self, value: dict) -> list[str]:
+        inventory = credential_image.inventory(value, {})
+        return self.consumer.service_environment(
+            credential_image.selected_sources(value, inventory)
+        )
+
+    def test_pppoe_signing_selects_only_its_two_declared_secrets(self) -> None:
+        """Keep values out of the request and consume them in stable signing slot order."""
+        value = render.load(Path(__file__).resolve().parents[4] / 'examples/pppoe.yaml')
+        value['credentials']['unused'] = '${LANRITH_SERVICE_UNUSED}'
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        inputs = {'OWNER_SERVICE_0': 'test #password', 'OWNER_SERVICE_1': 'synthetic-login'}
+
+        names = self._service_names(value)
+        self.assertEqual(
+            names, ['LANRITH_SERVICE_PPPOE_PASSWORD', 'LANRITH_SERVICE_PPPOE_USERNAME']
+        )
+        with patch.dict(os.environ, inputs, clear=True):
+            digest = self.consumer.stage_credentials(value, root, root, names)
+            self.assertFalse(os.environ)
+
+        expected = {'pppoe_username': b'synthetic-login', 'pppoe_password': b'test #password'}
+        staged = root / 'credentials.json'
+        self.assertEqual(credential_image.load(staged, value, {}), expected)
+        self.assertEqual(digest, credential_image.digest(expected))
+        self.assertEqual(staged.stat().st_mode & 0o777, 0o600)
+
+    def test_hosted_pppoe_rejects_ambiguous_or_incomplete_secrets(self) -> None:
+        """Reject missing, mixed and reordered inputs before writing a private bundle."""
+        value = render.load(Path(__file__).resolve().parents[4] / 'examples/pppoe.yaml')
+        names = self._service_names(value)
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        inputs = {'OWNER_SERVICE_0': 'synthetic-password'}
+
+        for selected, environment in (
+            (names, inputs),
+            (list(reversed(names)), inputs),
+            (names, {**inputs, 'LANRITH_SERVICE_CREDENTIALS': 'legacy'}),
+            (names, {**inputs, 'OWNER_SERVICE_1': 'invalid\nlogin'}),
+        ):
+            with (
+                self.subTest(names=selected, keys=list(environment)),
+                patch.dict(os.environ, environment, clear=True),
+                self.assertRaises(release.ReleaseError) as failure,
+            ):
+                self.consumer.stage_credentials(value, root, root, selected)
+            self.assertNotIn('synthetic-password', str(failure.exception))
+            self.assertFalse(any(root.iterdir()))
+
+        value['credentials']['pppoe_username'] = {'file': '/run/private/user'}
+        with self.assertRaisesRegex(release.ReleaseError, 'one source mode'):
+            self._service_names(value)
 
     def test_failed_container_restores_cleanup_ownership_and_keeps_original_error(self) -> None:
         """Failed container restores cleanup ownership and keeps original error."""

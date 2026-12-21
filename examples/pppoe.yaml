@@ -1,0 +1,83 @@
+# Synthetic six-VLAN PPPoE topology. Replace the selectors, machine ID and administrator key.
+# The ISP advertises a WAN /64 via ND and delegates a separate routed /48 via DHCPv6.
+schema: 1
+hostname: example-pppoe
+hardware:
+  machine_id: 0123456789abcdef0123456789abcdef
+  interfaces:
+    wan:
+      name: wan0
+      match: {mac: '02:00:00:00:01:01'}
+      mtu: 1500
+    lan: {match: {mac: '02:00:00:00:01:02'}}
+
+uplink:
+  interface: wan
+  # vlan: 101
+  # mac_address: '02:00:00:00:02:01'
+  mtu: 1492
+  mru: 1492
+  pppoe:
+    username_credential: pppoe_username
+    password_credential: pppoe_password
+  ipv4: ipcp
+  ipv6: ra
+  prefix_delegation: {hint: 48}
+  masquerade: true
+  upload_mbps: 100
+
+credentials:
+  pppoe_username: "${LANRITH_SERVICE_PPPOE_USERNAME}"
+  pppoe_password: "${LANRITH_SERVICE_PPPOE_PASSWORD}"
+
+addressing:
+  ula_prefix: 'fd42:1234:5678::/48'
+networks:
+  trusted:
+    interface: lan
+    name: lan-vlan1
+    vlan: 1
+    ipv4: 192.168.10.0/24
+    ipv6: {subnet_id: 0x1001, ra: true, gua: true}
+  guest:
+    interface: lan
+    name: lan-vlan11
+    vlan: 11
+    ipv4: 192.168.11.0/24
+    ipv6: {subnet_id: 0x1011, ra: true, gua: true}
+  untrusted:
+    interface: lan
+    name: lan-vlan22
+    vlan: 22
+    ipv4: 192.168.22.0/24
+    dhcp4: {pool: [192.168.22.100, 192.168.22.150]}
+    ipv6: {subnet_id: 0x1022, ra: true, gua: true}
+  infra:
+    interface: lan
+    name: lan-vlan23
+    vlan: 23
+    ipv4: 192.168.23.0/24
+    ipv6: {subnet_id: 0x1023, ra: true, gua: true}
+  security:
+    interface: lan
+    name: lan-vlan55
+    vlan: 55
+    ipv4: 192.168.55.0/24
+    ipv6: {subnet_id: 0x1055, ra: true, gua: true}
+  assessment:
+    interface: lan
+    name: lan-vlan98
+    vlan: 98
+    ipv4: 192.168.98.0/24
+    ipv6: {subnet_id: 0x1098, ra: true, gua: true}
+
+# Example access only. Retain the site's directory policy and explicit restrictions.
+access:
+  default: deny
+  rules:
+    - {action: allow, from: trusted, to: uplink}
+    - {action: allow, from: guest, to: uplink}
+administration:
+  networks: [trusted]
+  authorized_keys:
+    - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFhpcHJoRXhhbXBsZU9ubHlOb3RBVXNlcklkZW50aXR5

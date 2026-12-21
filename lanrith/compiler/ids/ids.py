@@ -5,6 +5,7 @@ import ipaddress as ip
 import yaml
 
 from lanrith.compiler import intent
+from lanrith.compiler.network import uplink as wan_config
 from lanrith.compiler.routing import routing
 from lanrith.compiler.validation import service_fields
 from lanrith.contracts.release.release import require
@@ -32,7 +33,8 @@ def render(value: dict) -> dict:
     """Generate sensor settings and units for the selected WAN interface."""
     if not active(value):
         return {}
-    wan = value['hardware']['interfaces'][value['uplink']['interface']]['name']
+    # Decode PPPoE on its stable Ethernet carrier. Exclude discovery and authentication.
+    wan = wan_config.links(value).bearer
     observability = value['observability']
     forward_alerts = observability['ids'].get('forward_alerts', False)
     monitor = observability.get('metrics', {}).get('enabled', False)
@@ -73,6 +75,7 @@ def render(value: dict) -> dict:
         'af-packet': [
             {
                 'interface': wan,
+                **({'bpf-filter': 'pppoes and (ip or ip6)'} if 'pppoe' in value['uplink'] else {}),
                 'threads': 1,
                 'cluster-id': 99,
                 'cluster-type': 'cluster_flow',

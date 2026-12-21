@@ -18,12 +18,11 @@ import tests.unit.build.qualification.test_admission as admission_tests
 import tests.unit.build.qualification.test_qualification as qualification_tests
 from lanrith.build.qualification import admission
 from lanrith.build.qualification import firewall_qualification as gate
-from lanrith.compiler import render as config
 from lanrith.compiler.firewall import observations
 from lanrith.contracts.release.release import ReleaseError, canonical, file_record
 from tests.native.firewall import firewall_userspace
+from tests.native.firewall.firewall_metadata_native import metadata_firewall_rules
 from tests.support.firewall.firewall_fixture import report, sources
-from tests.support.network.intent import minimal
 
 LIBRARY = 'usr/lib/x86_64-linux-gnu/libnftables.so.1.1.0'
 NOW = admission_tests.NOW
@@ -182,11 +181,13 @@ class FirewallEvidenceTests(unittest.TestCase):
 
     def test_qualification_covers_all_generated_observer_files(self) -> None:
         """Bind every generated observer file to the native qualification report."""
-        baseline = config.render(minimal())[observations.RULESET]
+        with tempfile.TemporaryDirectory() as directory:
+            _, baseline, instrumented = metadata_firewall_rules(Path(directory))
         observer = {'user': 'example-agent', 'uid': 1801, 'gid': 1801}
 
         files = observations.render(observer, baseline)
 
+        self.assertEqual(files[observations.RULESET], instrumented)
         self.assertLessEqual(set(files), gate.ASSEMBLY)
 
     def test_producer_requires_current_complete_cleaned_and_exact_subject_evidence(self) -> None:

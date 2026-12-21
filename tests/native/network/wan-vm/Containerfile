@@ -1,0 +1,13 @@
+ARG DEBIAN_IMAGE
+FROM $DEBIAN_IMAGE
+
+# Synthetic ISP, subscriber and router share this disposable, NIC-less kernel.
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        systemd-sysv dbus udev kmod initramfs-tools linux-image-amd64 \
+        iproute2 iputils-ping nftables conntrack procps ppp pppoe \
+        dnsmasq-base radvd kea-dhcp6-server python3 python3-yaml \
+    && apt-get clean \
+    && systemctl disable kea-dhcp6-server radvd \
+    && systemctl enable systemd-networkd
+
+COPY wan-tests.service /etc/systemd/system/wan-tests.service

@@ -247,10 +247,11 @@ def qualification(owner: Path, output: Path) -> None:
         not any(
             value
             for name, value in os.environ.items()
-            if name.startswith('LANRITH_')
+            if name.startswith(('LANRITH_', 'OWNER_SERVICE_'))
             and (
-                name.endswith(('_KEY', '_CERTIFICATE', '_PASSPHRASE_HASH'))
-                or name in {'LANRITH_SERVICE_CREDENTIALS', 'LANRITH_RELEASE_PASSPHRASE'}
+                name.startswith(('LANRITH_SERVICE_', 'OWNER_SERVICE_'))
+                or name.endswith(('_KEY', '_CERTIFICATE', '_PASSPHRASE_HASH'))
+                or name == 'LANRITH_RELEASE_PASSPHRASE'
             )
         ),
         'The isolated canary must not receive deployment credentials.',

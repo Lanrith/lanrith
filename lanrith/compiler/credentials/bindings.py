@@ -48,7 +48,8 @@ def credential_references(value: dict) -> set:
         value.get('observability', {}).get('logs', {}),
         value.get('observability', {}).get('snmp', {}),
     ]
-    return {entry['credential'] for entry in entries if 'credential' in entry}
+    references = {entry['credential'] for entry in entries if 'credential' in entry}
+    return references | set(value.get('uplink', {}).get('pppoe', {}).values())
 
 
 def path(value: str) -> str:

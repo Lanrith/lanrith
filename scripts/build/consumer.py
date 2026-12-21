@@ -200,6 +200,20 @@ def protections(repository: str) -> dict:
     }
 
 
+def service_environment(selected: dict) -> list[str]:
+    """Select and order named environment secrets from the active inventory."""
+    names = sorted({source['env'] for source in selected.values() if 'env' in source})
+    if names:
+        release.require(
+            all('env' in source for source in selected.values()),
+            'Hosted service credentials must use one source mode.',
+        )
+        release.require(
+            len(names) <= MAX_ENV_SECRETS, 'Too many GitHub environment secret bindings.'
+        )
+    return names
+
+
 def preflight(owner: Path, bundle: Path) -> dict:
     """Bind the owner inputs and admitted base bundle to an assembly request."""
     profile = signing_profile()
@@ -220,15 +234,7 @@ def preflight(owner: Path, bundle: Path) -> dict:
     if (owner / 'trust/pcr.crt').exists():
         release.public_key(owner / 'trust/pcr.crt')
         result['pcr_certificate_sha256'] = release.file_record(owner / 'trust/pcr.crt')['sha256']
-    names = sorted({source['env'] for source in selected.values() if 'env' in source})
-    if names:
-        release.require(
-            all('env' in source for source in selected.values()),
-            'Hosted service credentials must use one source mode.',
-        )
-        release.require(
-            len(names) <= MAX_ENV_SECRETS, 'Too many GitHub environment secret bindings.'
-        )
+    if names := service_environment(selected):
         result['service_environment'] = names
     if owner_records:
         result['owner_inputs'] = owner_records
@@ -321,8 +327,16 @@ def _stage_signing_material(private: Path, owner: Path, actual: dict) -> dict:
     return boot_options
 
 
-def _stage_credentials(value: dict, owner: Path, private: Path, names: list[str]) -> str:
+def stage_credentials(value: dict, owner: Path, private: Path, names: list[str]) -> str:
+    """Check the admitted slot order again before resolving private values."""
     pins = integration_pins(owner, value)
+    active = credential_image.inventory(value, pins)
+    selected = credential_image.selected_sources(value, active)
+    release.require(
+        names == service_environment(selected),
+        'Service secret selection changed after admission.',
+    )
+
     supplied = os.environ.pop('LANRITH_SERVICE_CREDENTIALS', '')
     if names:
         release.require(not supplied, 'Remove the legacy bundle before using named secrets.')
@@ -412,7 +426,7 @@ def assemble(owner: Path, bundle: Path, request: str | Path, output: Path) -> No
         password = stage_release_password(private, receipt)
         boot_options = _stage_signing_material(private, owner, actual)
         value = config.load(owner / 'config.yaml')
-        credential_digest = _stage_credentials(
+        credential_digest = stage_credentials(
             value, owner, private, actual.get('service_environment', [])
         )
         floor = value.get('release', {}).get('sequence_floor', 0)

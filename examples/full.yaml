@@ -58,9 +58,11 @@ addressing:
 
 uplink:
   interface: wan
-  # Directory policy with this NAT setup needs static WAN addresses. minimal.yaml shows DHCP and IPv6 RA.
-  ipv4: static                     # Also accepts dhcp or disabled.
-  ipv6: static                     # Also accepts ra or disabled.
+  # vlan: 101                      # Optional ISP tag, independent of the LAN trunk.
+  # mac_address: '02:00:00:00:02:01'  # Keep the original hardware selector.
+  # mtu: 1500                      # Effective Ethernet MTU.
+  ipv4: static                     # Also accepts dhcp (Ethernet), ipcp (PPP) or disabled.
+  ipv6: static                     # Also accepts ra, dhcp or disabled.
   addresses: [192.0.2.2/24, '2001:db8:100::2/64']
   gateways: [192.0.2.1, '2001:db8:100::1']
   downstream_prefix: '2001:db8:200::/48'
@@ -76,6 +78,19 @@ uplink:
   #   downstream_prefix: '2001:db8:200::/48'
   #   delivery: routed
   # upload_mbps: 100               # Replaces upload_shaping.
+  # required_for_online: true      # Require WAN at boot. Defaults to false.
+  #
+  # PPPoE alternative, replacing both static families, addresses, gateways,
+  # downstream_prefix and delivery. See pppoe.yaml for the credentials mapping.
+  # Directory policy on this WAN needs the live WAN component described in docs/wan.md.
+  # pppoe:
+  #   username_credential: pppoe_username
+  #   password_credential: pppoe_password
+  # mtu: 1492
+  # mru: 1492
+  # ipv4: ipcp
+  # ipv6: ra
+  # prefix_delegation: {hint: 48}  # Use {} to request a prefix without a hint.
 
 networks:
   home:
@@ -85,6 +100,8 @@ networks:
     role: lan
     ipv4: {subnet: 10.20.10.0/24, address: 10.20.10.1}
     ipv6: {subnet_id: 0x10, ra: true, gua: true}  # Subnet 10 (hex) of the ULA and provider /48s.
+    # ipv6: {subnet_id: 0x10, gua_subnet_id: 0x20}  # Different provider subnet.
+    # ipv6: {subnet_id: 0x10, gua: false}           # Keep only the local ULA.
     additional_subnets: [10.20.11.0/24]           # Adds an on-link gateway at 10.20.11.1.
     routed_prefixes: [10.20.30.0/24]               # See the matching route under routing.static_routes.
     forwarding: true

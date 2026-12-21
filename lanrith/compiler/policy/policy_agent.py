@@ -14,7 +14,8 @@ from lanrith.compiler.dhcp import dhcp4, subnets
 from lanrith.compiler.directory import directory_config
 from lanrith.compiler.firewall import access
 from lanrith.compiler.metrics import metrics
-from lanrith.compiler.network import selectors, service_plane
+from lanrith.compiler.network import live, selectors, service_plane
+from lanrith.compiler.network import uplink as wan_config
 from lanrith.compiler.policy.runtime_contract import validate as validate_runtime_contract
 from lanrith.compiler.radius.radius import directory_admission
 from lanrith.compiler.routing import routing
@@ -180,9 +181,7 @@ def nat64_egress(value: dict) -> list:
     if uplink.get('ipv4', 'dhcp') != 'disabled':
         outputs.append(
             {
-                'destination_interface': value['hardware']['interfaces'][uplink['interface']][
-                    'name'
-                ],
+                'destination_interface': wan_config.links(value).logical,
                 'destinations': ['0.0.0.0/0'],
                 'addresses': [
                     str(address)
@@ -419,9 +418,7 @@ def _baseline(value: dict, retained_allocations: dict | None, access_backend: st
         'network_model': {
             'schema_version': 1,
             'managed_networks': managed,
-            'uplink_interface': value['hardware']['interfaces'][value['uplink']['interface']][
-                'name'
-            ],
+            'uplink_interface': wan_config.links(value).logical,
             'rules': rules,
             'core_services': core_services(value),
             'core_egress': core_egress,
@@ -432,6 +429,8 @@ def _baseline(value: dict, retained_allocations: dict | None, access_backend: st
             else [],
         },
     }
+    if access_backend == 'tun' and policy.get('enabled') and live.active(value):
+        result['network_model'].update(schema_version=2, live_wan=live.policy_contract(value))
     if n46:
         result['network_model']['nat46_prefix'] = n46['prefix']
     require(
@@ -520,7 +519,7 @@ def runtime_contract(value: dict, *, access_backend: str = 'tun') -> dict:
     require(access_backend in ('legacy', 'tun'), 'Unknown policy compiler.')
     if access_backend == 'tun':
         contract['backend'] = 'tun'
-        contract['guard_interfaces'] = tun_policy.Compiler(value).physical
+        contract['guard_interfaces'] = tun_policy.guard_interfaces(value)
     return contract
 
 
@@ -658,6 +657,7 @@ def render(value: dict, *, observer: dict | None = None, access_backend: str = '
         '[Unit]\nDescription=Enforce image-bounded directory policy\n'
         'Wants=lanrith-policy-reader.service\n'
         'Wants=time-sync.target\nAfter=time-sync.target\n'
+        + ('Wants=lanrith-wan.service\nAfter=lanrith-wan.service\n' if live.active(value) else '')
         + observation_order
         + 'Requires=lanrith-policy-bootstrap.service lanrith-policy-bindings.service '
         'lanrith-policy-helper-requests.socket lanrith-policy-helper-status.socket\n'

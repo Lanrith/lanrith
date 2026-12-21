@@ -196,8 +196,31 @@ def remove_vpp_hugepage_default(root: Path) -> None:
             path.write_text(after)
 
 
+def _policy_capability(root: Path, name: str) -> None:
+    marker = root / 'usr/share/router-policy-agent' / name
+    expected = (name + '\n').encode()
+    if not marker.exists():
+        msg = f'Dynamic WAN policy requires an authenticated policy package with {name}.'
+        raise ValueError(msg)
+
+    info = marker.lstat()
+    if (
+        not stat.S_ISREG(info.st_mode)
+        or info.st_uid != 0
+        or info.st_mode & 0o022
+        or info.st_size != len(expected)
+        or marker.read_bytes() != expected
+    ):
+        msg = 'Unsafe policy component capability marker.'
+        raise ValueError(msg)
+
+
 def policy_compiler_dependencies(root: Path) -> None:
     """Allow Debian's versioned interpreter link within the image's bin directory."""
+    if (root / 'usr/share/lanrith/wan.json').is_file():
+        _policy_capability(root, 'live-wan-v2')
+        _policy_capability(root, 'ipv6-ownership-v1')
+
     for relative in ('usr/bin/router-policy-profile', 'usr/sbin/nft', 'usr/bin/python3'):
         path = root / relative
         if relative == 'usr/bin/python3' and path.is_symlink():
@@ -1062,6 +1085,22 @@ def install_vpp_network(root: Path, render: Callable[[str], dict]) -> bool:
     return True
 
 
+def _network_inventory(
+    root: Path, inventory: tuple[list[str], list[str]]
+) -> tuple[list[str], list[str]]:
+    runtime_files, omitted = inventory
+    if any(
+        (root / 'usr/share/lanrith' / name).is_file()
+        for name in ('service-plane.json', 'vpp-service-plane.json')
+    ):
+        return inventory
+
+    unused = {'service_runtime.py', 'runtime/network/service_runtime.py'}
+    if 'runtime/network/wan_runtime.py' not in runtime_files:
+        unused.add('runtime/network/__init__.py')
+    return sorted(set(runtime_files) - unused), sorted(set(omitted) | unused)
+
+
 def finalize_image(
     verify_runtime: Callable[[Path, set[str]], None],
     apply_root_access: Callable[[Path, str, str], None],
@@ -1076,18 +1115,7 @@ def finalize_image(
     (root / 'usr/lib/tmpfiles.d/76-router-policy-enrollment.conf').unlink(missing_ok=True)
     (root / 'usr/lib/systemd/system/lanrith-dns-migrate.service').unlink(missing_ok=True)
     library = root / 'usr/lib/lanrith/lanrith'
-    runtime_files, omitted = inventory
-    if not any(
-        (root / 'usr/share/lanrith' / name).is_file()
-        for name in ('service-plane.json', 'vpp-service-plane.json')
-    ):
-        unused = {
-            'service_runtime.py',
-            'runtime/network/service_runtime.py',
-            'runtime/network/__init__.py',
-        }
-        omitted = sorted(set(omitted) | unused)
-        runtime_files = sorted(set(runtime_files) - unused)
+    runtime_files, omitted = _network_inventory(root, inventory)
     _remove_inactive_profile_units(
         root, runtime_files, vpp=(root / 'usr/share/lanrith/vpp-service-plane.json').is_file()
     )
