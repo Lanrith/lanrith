@@ -230,13 +230,14 @@ class AssemblyTests(unittest.TestCase):
                 'runtime/boot/tpm_migration.py',
                 'runtime/boot/measured_boot.py',
                 'runtime/factory/installer.py',
+                'runtime/factory/boot_default.py',
             ):
                 relative = Path('usr/lib/lanrith/lanrith') / module
                 for overlay in (output / 'mkosi.extra', output / 'mkosi.images/initrd/mkosi.extra'):
                     self.assertFalse((overlay / relative).exists())
                 self.assertEqual(
                     (output / 'provisioning.extra' / relative).is_file(),
-                    module.endswith(('installer.py', 'measured_boot.py')),
+                    module.endswith(('installer.py', 'boot_default.py', 'measured_boot.py')),
                 )
 
     def test_watchdog_policy_survives_initrd_handover_and_explicit_disable(self) -> None:

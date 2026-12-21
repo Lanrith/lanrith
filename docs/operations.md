@@ -422,7 +422,22 @@ than once, check the cabling, hardware and selectors, then choose **Rescan**.
 Without a TPM, the generated recovery key also unlocks encrypted state at boot. To
 use a separate passphrase, choose **Boot passphrase** in the disk menu. **Back** lets
 you change it before erasing the disk. Select the target disk and review its identity
-and capacity. **Back** is selected initially. Select **Erase and install** to start writing.
+and capacity. **Back** is selected initially. Select **Erase and install** to confirm the disk.
+
+When reinstalling over an older deployment, systemd-boot can retain a
+firmware preference even after erasing the SSD. The installer asks separately
+before changing that preference. Check the old entry, replacement and target
+disk. **Cancel** stops before any disk writes. **Clear after install** removes
+only the reviewed preference, after disk read-back, state enrollment and a
+second check of the signed boot image on the selected EFI partition.
+The first boot must still pass the normal health checks for acceptance.
+
+If the preference points elsewhere, another installation disk is attached,
+or a trial or one-shot is pending, resolve the conflict before proceeding.
+If a firmware write fails, verify the selected disk and boot preference
+before retrying. Keep the recovery key and the verified backup available.
+No boot order, Secure Boot key or one-shot setting is changed.
+
 After read-back, save the displayed offline recovery key and choose **I saved the key**.
 Remove the USB after power-off. A fresh install erases the selected disk and its local state.
 

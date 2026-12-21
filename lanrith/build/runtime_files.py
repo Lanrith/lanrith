@@ -79,6 +79,7 @@ FACTORY_MODULES = (
     'contracts/release/image_contract.py',
     'runtime/boot/device.py',
     'runtime/boot/measured_boot.py',
+    'runtime/factory/boot_default.py',
     'runtime/factory/deadline.py',
     'runtime/factory/factory_console.py',
     'runtime/factory/installer.py',

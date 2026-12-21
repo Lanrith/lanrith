@@ -27,7 +27,7 @@ from lanrith.contracts.release.release import (
 )
 from lanrith.runtime.boot import measured_boot
 from lanrith.runtime.boot.device import secure_boot, verified_root
-from lanrith.runtime.factory import payload
+from lanrith.runtime.factory import boot_default, payload
 from lanrith.runtime.factory.deadline import (
     BOOT_SECONDS,
     OPERATOR_SECONDS,
@@ -395,6 +395,18 @@ def check_tpm_capability(policy: dict) -> None:
         )
 
 
+def _confirm_default(reset: boot_default.Reinstall, manifest: dict, console: Consoles) -> str:
+    uki = next(item for item in manifest['artifacts'] if item['role'] == 'uki')
+    require(uki['name'] == reset.replacement, 'Unexpected factory boot entry.')
+
+    console.write(reset.message() + '\n')
+    require(
+        console.input('Type CLEAR-OLD-DEFAULT to continue: ') == 'CLEAR-OLD-DEFAULT',
+        'Installation cancelled before writing.',
+    )
+    return uki['sha256']
+
+
 def install_media(installed: dict, disk: str, media: Sequence[dict], console: Consoles) -> None:
     """Authenticate the factory payload and install it on the confirmed target disk."""
     require(
@@ -446,6 +458,9 @@ def install_media(installed: dict, disk: str, media: Sequence[dict], console: Co
             )
             with input_deadline():
                 chosen = target(installed, disk, console)
+                reset = boot_default.review(disk, chosen, installed)
+                if reset:
+                    digest = _confirm_default(reset, manifest, console)
             extend_startup(budget)
             console.write('Writing the verified image to ' + chosen + '. Do not remove power.\n')
             command(
@@ -460,6 +475,9 @@ def install_media(installed: dict, disk: str, media: Sequence[dict], console: Co
             extend_startup(OPERATOR_SECONDS + PARTITION_SECONDS)
             with input_deadline():
                 console.private(lambda: provision_state(installed, chosen))
+            if reset:
+                extend_startup(BOOT_SECONDS)
+                boot_default.reconcile(reset, digest)
         finally:
             command(['umount', str(mount)])
     command(['sync'])
@@ -766,6 +784,43 @@ def verify_factory_files(binding: dict, media: Path, ui: Wizard) -> None:
             completed += record['size']
 
 
+def review_default(
+    ui: Wizard, boot: str, row: dict, installed: dict
+) -> boot_default.Reinstall | None:
+    """Require separate physical consent to clear an obsolete boot preference."""
+    reset = boot_default.review(boot, row['name'], installed)
+    if reset:
+        require(
+            reset.generation == (row['maj:min'], int(row['diskseq'])), 'Installation disk changed.'
+        )
+        require(
+            ui.dialog(
+                'Previous boot default',
+                '--defaultno',
+                '--yes-button',
+                'Clear after install',
+                '--no-button',
+                'Cancel',
+                '--yesno',
+                reset.message(),
+                '14',
+                '74',
+            )
+            is not None,
+            'Installation cancelled before writing.',
+        )
+    return reset
+
+
+def _installation_digest(installed: dict, media: Path, password: str | None) -> str:
+    # TPM installations already extracted this authenticated UKI.
+    uki = media.parent / 'installed.efi'
+    if 'tpm_policy' not in installed:
+        with payload.contents(media / 'uki', password) as source, uki.open('xb') as target:
+            shutil.copyfileobj(source, target)
+    return file_record(uki)['sha256']
+
+
 def guided_install(bootstrap: dict, boot: str, partition: str, console: Consoles) -> None:
     """Run the guided factory flow with the payload bound to the verified root."""
     with tempfile.TemporaryDirectory(dir='/run') as temporary, console.screens() as terminals:
@@ -794,6 +849,9 @@ def guided_install(bootstrap: dict, boot: str, partition: str, console: Consoles
             _, row, secret = choose_disk(
                 ui, installed, boot, max(minimum_size(installed), profile['disk']['size'])
             )
+            reset = review_default(ui, boot, row, installed)
+            if reset:
+                digest = _installation_digest(installed, media, password)
             (console.owner,) = ui.terminals
             stage = 'writing and verifying the selected disk'
             try:
@@ -808,6 +866,10 @@ def guided_install(bootstrap: dict, boot: str, partition: str, console: Consoles
                     console.private(
                         lambda: provision_state(installed, row['name'], secret, definitions)
                     )
+                if reset:
+                    stage = 'checking the installed EFI entry and clearing the old boot default'
+                    extend_startup(BOOT_SECONDS)
+                    boot_default.reconcile(reset, digest)
             except (OSError, ValueError, subprocess.SubprocessError):
                 console.write(
                     f'Installation interrupted while {stage}. '

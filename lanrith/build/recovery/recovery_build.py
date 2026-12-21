@@ -349,6 +349,7 @@ def prepare(
     # The recovery initrd has no callable destructive installer entry point.
     (root / 'usr/bin/lanrith-factory').unlink()
     (library / 'runtime/factory/installer.py').unlink(missing_ok=True)
+    (library / 'runtime/factory/boot_default.py').unlink(missing_ok=True)
     (library / 'runtime/boot/tpm_enrollment.py').unlink(missing_ok=True)
     (units / 'lanrith-initrd-failure.service').unlink(missing_ok=True)
     return value
