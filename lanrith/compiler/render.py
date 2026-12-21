@@ -346,6 +346,8 @@ def normalize(value: dict) -> dict:
     intent.fields(identity, {'directories', 'radius', 'policy'})
     directory_config.validate(identity)
     policy_agent.validate_identity(value)
+    if any(rule.get('allow_unbound_destination') for rule in value['access'].get('rules', [])):
+        tun_policy.reserved_connections(tun_policy.Compiler(value))
     radius.validate(value)
 
     resolver.validate(value)

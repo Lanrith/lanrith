@@ -171,6 +171,13 @@ def render(
     # The default and all deployed builds use client-facing TUN enforcement.
     # Explicit legacy rendering remains available for migration comparisons.
     require(access_backend in ('legacy', 'tun'), 'Unknown access compiler.')
+    require(
+        access_backend == 'tun'
+        or not any(
+            r.get('allow_unbound_destination') for r in value.get('access', {}).get('rules', [])
+        ),
+        'Unbound destinations require the TUN firewall.',
+    )
     firewall = _Firewall(value, access_backend)
     definitions, public_guard = firewall.translator_definitions(retained_allocations)
     directory_output, directory_source = directory_config.firewall_rules(value)

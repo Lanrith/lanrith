@@ -243,11 +243,51 @@ default drop while the policy helper starts, waits for time or stops.
 An allow rule with `authorization: directory` still requires a live grant.
 The router drops a match with a missing grant even if a broader allow follows.
 
-Networks listed in `identity.policy.networks` still require a current binding
-for transit, including transit allowed by an owner rule. The same check applies
+Networks listed in `identity.policy.networks` require a current binding
+for transit by default, including transit allowed by an owner rule. The same check applies
 to addresses and MACs in the loaded policy history. Before history is restored,
 only static configuration can classify a device on another network. Put
 networks that must always require a binding in the explicit list.
+
+#### Controller access before enrollment
+
+An owner can allow specific controllers to initiate TCP connections to an
+unenrolled device on a managed network. For example, a sensor at
+`192.168.22.11` must have a DHCPv4 reservation with its MAC address in
+`networks.devices.dhcp4.reservations`. Place this entry in `access.rules`
+after any applicable denials and before broader permissions.
+
+```yaml
+- name: Read the reserved sensor
+  action: allow
+  authorization: owner
+  allow_unbound_destination: true
+  from: {network: home, addresses: 192.168.10.12}
+  to: {network: devices, addresses: 192.168.22.11}
+  protocol: tcp
+  ports: [6053]
+```
+
+The option defaults to false. Each controller must be an individual address
+on a named unmanaged network. An IPv6 controller needs a stable internal
+NAT64 mapping. Each destination must be an individual reserved IPv4 host.
+The TUN firewall checks the original controller, the device's MAC and
+address, the specified destination ports and the established reply direction.
+The rule grants no permission for a device to initiate connections.
+Normal rule order, source validation and explicit denials still apply.
+
+Once a device's MAC or IP is in loaded policy history, it requires a current
+binding even on this path. Revoking the binding closes the connection.
+Before history loads, the static reservation and controller rule can operate
+alone. Omit this option if the device must always require a binding.
+
+For managed devices, the collector starts a pass every eight seconds under
+normal load. With 60-second accounting updates, a ten-second helper poll and
+2.25 seconds reserved for firewall commit, this leaves 9.75 seconds of the
+90-second evidence lifetime for processing and jitter. Slow or missing
+updates can still expire. Refreshing a snapshot never extends the evidence.
+
+#### Local services
 
 Clients can use the router's enabled DHCPv4, DNS and NTP services before
 directory policy starts, without a managed identity and after a binding

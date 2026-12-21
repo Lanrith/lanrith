@@ -277,6 +277,9 @@ def _access_rules(value: dict) -> list[dict]:
             <= {
                 'action',
                 'authorization',
+                # The immutable TUN program checks a reservation locally.
+                # This never delegates an unbound permission to the helper.
+                'allow_unbound_destination',
                 'from',
                 'to',
                 'protocol',
