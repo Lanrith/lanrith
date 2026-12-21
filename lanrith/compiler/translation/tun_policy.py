@@ -9,7 +9,7 @@ replies. The other family supplies guarded transit through the trusted daemon.
 import hashlib
 import ipaddress as ip
 from collections.abc import Iterable
-from typing import Self
+from typing import NamedTuple, Self
 
 from lanrith.compiler import intent
 from lanrith.compiler.firewall import access
@@ -550,7 +550,13 @@ def definitions(value: dict, retained_allocations: dict | None = None) -> list[s
     isolation before calling forward(). Runtime writers update only set data.
     """
     compiler = Compiler(value, retained_allocations).compile()
-    lines = compiler.declarations() + identity_definitions(value) + asymmetric_definitions(value)
+    connections = reserved_connections(compiler)
+    lines = (
+        compiler.declarations()
+        + identity_definitions(value, connections)
+        + asymmetric_definitions(value)
+    )
+    lines.extend(_reserved_postrouting(connections))
     lines.extend(_translation_sets(compiler))
     lines += [
         ' chain tp_fresh {',
@@ -671,7 +677,166 @@ def asymmetric_definitions(value: dict) -> list:
     ]
 
 
-def identity_definitions(value: dict) -> list:
+class ReservedConnection(NamedTuple):
+    """The IPv4 leg of a controller request to a reserved device."""
+
+    ingress: str
+    sources: str
+    egress: str
+    address: str
+    mac: str
+    ports: str
+    gateway: str | None
+
+    def request(self) -> str:
+        """Check the controller before source NAT and the exact destination."""
+        return (
+            f'iifname {self.ingress} ip saddr {self.sources} oifname {self.egress} '
+            f'ip daddr {self.address} tcp dport {self.ports} ct direction original '
+            'ct state { new, established }'
+        )
+
+    def reply(self) -> str:
+        """Limit replies to the reverse of a connection admitted on this leg."""
+        mark = TRANSIT if self.gateway else OWNER
+        return (
+            f'iifname {self.egress} ether saddr {self.mac} ip saddr {self.address} '
+            f'oifname {self.ingress} ip daddr {self.sources} tcp sport {self.ports} '
+            f'ct state established ct direction reply ct mark {mark} '
+            f'ct original ip saddr {self.sources} ct original ip daddr {self.address} '
+            f'ct original proto-dst {self.ports}'
+        )
+
+    def wire(self) -> str:
+        """Match the final destination and source after any masquerade."""
+        return (
+            f'oifname {self.egress} ip saddr {self.gateway or self.sources} '
+            f'ip daddr {self.address} tcp dport {self.ports}'
+        )
+
+
+def _controller_sources(compiler: Compiler, rule: dict, managed: list) -> dict:
+    sources = {}
+    for entry in rule['from']:
+        network = entry.get('network')
+        require(
+            network in compiler.value['networks']
+            and network not in managed
+            and entry.get('addresses')
+            and 'mac' not in entry,
+            'An unbound destination requires named, unmanaged controller hosts.',
+        )
+        link = compiler.value['networks'][network]['name']
+        for raw in entry['addresses']:
+            prefix = ip.ip_network(raw)
+            host = prefix.network_address
+            require(
+                prefix.num_addresses == 1
+                and {name for subnet, name in compiler.clients[host.version] if host in subnet}
+                == {link},
+                'Controller addresses must be individual hosts on their declared network.',
+            )
+            if host.version == intent.IPV6:
+                mapped = compiler.allocations['active'].get(str(host))
+                require(mapped, 'The controller requires a stable internal NAT64 mapping.')
+                sources.setdefault('nat64-internal', set()).add(mapped)
+            else:
+                sources.setdefault(link, set()).add(str(host))
+    return sources
+
+
+def _reserved_devices(value: dict, rule: dict, managed: list) -> list:
+    devices = []
+    for entry in rule['to']:
+        key = entry.get('network')
+        require(
+            key in managed and entry.get('addresses'), 'Select individual managed destinations.'
+        )
+        network = value['networks'][key]
+        reservations = {
+            row['address']: row['mac'] for row in network.get('dhcp4', {}).get('reservations', [])
+        }
+        for raw in entry['addresses']:
+            prefix = ip.ip_network(raw)
+            address = str(prefix.network_address)
+            require(
+                prefix.num_addresses == 1
+                and address in reservations
+                and network.get('forwarding', True),
+                'An unbound destination must be an IPv4 DHCP reservation on the selected network.',
+            )
+            gateway = next(ip.ip_interface(a).ip for a in network['addresses'] if ':' not in a)
+            devices.append((network['name'], address, reservations[address], str(gateway)))
+    return devices
+
+
+def reserved_connections(compiler: Compiler) -> list[ReservedConnection]:
+    """Project a narrow owner permission onto the device side of the connection."""
+    value = compiler.value
+    if not any(
+        r.get('allow_unbound_destination') for r in value.get('access', {}).get('rules', [])
+    ):
+        return []
+
+    require(identity_enabled(value), 'Unbound destinations require an enabled identity policy.')
+    managed = value['identity']['policy']['networks']
+    connections = []
+    for rule in intent.access(value)['rules']:
+        if not rule.get('allow_unbound_destination'):
+            continue
+        require(
+            rule['action'] == 'allow'
+            and rule['authorization'] == 'owner'
+            and rule['protocol'] == 'tcp'
+            and rule.get('ports')
+            and not {'states', 'direction', 'family', 'tcp_flags'} & rule.keys(),
+            'Only owner TCP allows with explicit ports can permit unbound destinations.',
+        )
+        ports = '{ ' + ', '.join(map(str, sorted(rule['ports']))) + ' }'
+        sources = _controller_sources(compiler, rule, managed)
+        for link, address, mac, gateway in _reserved_devices(value, rule, managed):
+            for ingress, hosts in sources.items():
+                connections.append(
+                    ReservedConnection(
+                        quote(ingress),
+                        '{ ' + ', '.join(sorted(hosts)) + ' }',
+                        quote(link),
+                        address,
+                        mac,
+                        ports,
+                        gateway if ingress == 'nat64-internal' else None,
+                    )
+                )
+    return connections
+
+
+def _reserved_postrouting(connections: list[ReservedConnection]) -> list[str]:
+    # Netdev sees only the final wire addresses. Prove the original controller
+    # here, after masquerade, before allowing a gateway-sourced packet through.
+    translated = [c for c in connections if c.gateway]
+    if not translated:
+        return []
+    return [
+        ' chain tp_reserved_requests { type filter hook postrouting priority 101; policy accept;',
+        *[
+            f'  {c.wire()} iifname {c.ingress} ct direction original ct mark {TRANSIT} '
+            f'ct original ip saddr {c.sources} ct original ip daddr {c.address} '
+            f'ct original proto-dst {c.ports} return'
+            for c in translated
+        ],
+        *[f'  {c.wire()} jump tp_target4' for c in translated],
+        ' }',
+    ]
+
+
+def _connection_guards(connections: Iterable[ReservedConnection]) -> list[str]:
+    lines = []
+    for connection in connections:
+        lines.extend((f'  {connection.request()} return', f'  {connection.reply()} return'))
+    return lines
+
+
+def identity_definitions(value: dict, connections: Iterable[ReservedConnection] = ()) -> list:
     """Build the binding guards evaluated before owner and directory permissions.
 
     Bindings apply at physical ingress/egress, where the real device address
@@ -740,6 +905,10 @@ def identity_definitions(value: dict) -> list:
             f'  iifname {physical_set} {spelling} saddr @tp_history{family} jump tp_source{family}',
             f'  oifname {physical_set} {spelling} daddr @tp_history{family} jump tp_target{family}',
         ]
+        # Never bypass a loaded identity or revocation. A return skips only
+        # the network-wide binding requirement, never the ordered ACL.
+        if family == intent.IPV4:
+            lines.extend(_connection_guards(connections))
         for key in managed:
             network = value['networks'][key]
             device = quote(network['name'])
@@ -801,7 +970,7 @@ def service_reply_guard(value: dict, plane: dict) -> list[str]:
     return [*lines, ' }']
 
 
-def _egress_identity_rules(value: dict) -> list[str]:
+def _egress_identity_rules(value: dict, connections: list[ReservedConnection]) -> list[str]:
     lines = []
     for network in value['networks'].values():
         for address in intent.gateway_addresses(network):
@@ -822,6 +991,8 @@ def _egress_identity_rules(value: dict) -> list[str]:
             f'  ether type {spelling} ether daddr @tp_history_mac jump tp_target{family}',
             f'  {spelling} daddr @tp_history{family} jump tp_target{family}',
         ]
+        if family == intent.IPV4:
+            lines.extend(f'  {c.wire()} ether daddr {c.mac} return' for c in connections)
         for key in value['identity']['policy']['networks']:
             network = value['networks'][key]
             for prefix in [
@@ -846,7 +1017,8 @@ def identity_egress(value: dict) -> str:
     """
     if not identity_enabled(value):
         return '# No directory identity egress hooks.\n'
-    physical = Compiler(value).physical
+    compiler = Compiler(value)
+    physical = compiler.physical
     lines = [
         'table netdev lanrith_identity {',
         ' set tp_history_mac { type ether_addr; size 4096; }',
@@ -873,7 +1045,7 @@ def identity_egress(value: dict) -> str:
             'nd-neighbor-solicit, nd-neighbor-advert } return'
         ),
     ]
-    lines.extend(_egress_identity_rules(value))
+    lines.extend(_egress_identity_rules(value, reserved_connections(compiler)))
     lines += [' }']
     for index, interface in enumerate(physical):
         lines += [

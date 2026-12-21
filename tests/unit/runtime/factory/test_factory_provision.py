@@ -209,6 +209,11 @@ class MediaTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
         release = self.root / 'release'
+        self.enterContext(
+            patch.object(
+                installer.boot_default, 'DEFAULT_VARIABLE', self.root / 'LoaderEntryDefault-test'
+            )
+        )
         release.mkdir()
         self.raw = release / 'synthetic.raw'
         self.raw.write_bytes(b'abcd' * (256 * 1024))

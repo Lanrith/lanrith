@@ -30,6 +30,9 @@ from lanrith.runtime.records import PolicyRuntimeError, decode, exact, read
 PRIVATE_FILE_MODE = 0o600
 MAX_CREDENTIAL_BYTES = 4096
 BINDING_LIFETIME_SECONDS = 90
+# A 60s accounting interim leaves 30s for collection, the helper's 10s
+# poll, kernel commit (2.25s) and jitter. Keep the source expiry unchanged.
+BINDING_REFRESH_SECONDS = 8
 COHORT_SCHEMA_VERSION = 2
 MAX_NFT_LISTING_BYTES = 4096
 
@@ -433,9 +436,9 @@ def reset_bindings() -> None:
 
 
 def bindings_loop(
-    contract_path: Path = CONTRACT, interval: int = 30, *, worker: bool = False
+    contract_path: Path = CONTRACT, interval: int = BINDING_REFRESH_SECONDS, *, worker: bool = False
 ) -> None:
-    """Refresh directory bindings at the configured interval."""
+    """Schedule from the start of each pass without queuing missed collections."""
     if os.geteuid() != 0:
         msg = 'Policy binding refresh requires root.'
         raise PolicyRuntimeError(msg)
@@ -443,11 +446,10 @@ def bindings_loop(
     private_directory(BINDINGS)
     private_directory(COLLECTOR)
     while True:
+        started = time.monotonic()
         refresh_bindings(contract, worker=worker)
-        time.sleep(interval)
-
-    # This does not authorize a flow. The helper independently checks the full
-    # kernel clock reading, policy generation and fresh grants before admission.
+        remaining = interval - (time.monotonic() - started)
+        time.sleep(max(1, remaining))
 
 
 def main(arguments: Sequence[str] | None = None) -> int:

@@ -14,8 +14,89 @@ from tests.support.policy.policy_agent import declaration as directory_declarati
 from tests.support.translation.nat46 import declaration as nat46_declaration
 
 
+def controller_declaration() -> dict:
+    """Build one managed reservation behind an explicit controller rule."""
+    raw = directory_declaration()
+    raw['networks']['home']['vlan'] = 1
+    raw['translation'] = {'nat64': {'enabled': True}}
+    raw['networks']['devices']['dhcp4'] = {
+        'pools': ['192.168.22.100-192.168.22.150'],
+        'reservations': [{'mac': '02:00:00:00:00:11', 'address': '192.168.22.11'}],
+    }
+    raw['access']['rules'][1].update(
+        {
+            'protocol': 'tcp',
+            'to': {'network': 'devices', 'addresses': '192.168.22.11'},
+            'allow_unbound_destination': True,
+        }
+    )
+    return raw
+
+
 class TunPolicyTests(unittest.TestCase):
     """Preserve the interface, address and transport scope of translated permissions."""
+
+    def test_unbound_controller_retains_history_and_checks_both_legs(self) -> None:
+        """The physical guards enforce the retained mappings and reservation."""
+        raw = controller_declaration()
+        retained = {'fd42:1234:5678:10::84': '10.255.223.89'}
+
+        files = config.render(raw, retained_allocations=retained)
+        program = files['etc/nftables.conf']
+        identity = program.split(' chain tp_identity {')[1].split('\n }')[0]
+        wire = files['usr/lib/lanrith-build/policy-egress.nft']
+
+        self.assertLess(identity.index('@tp_history4'), identity.index('tcp dport { 6053 }'))
+        self.assertIn('iifname "nat64-internal" ip saddr { ', identity)
+        self.assertIn('10.255.223.89', identity)
+        self.assertIn('ip daddr 192.168.22.11 tcp dport { 6053 } ct direction original', identity)
+        self.assertIn('ether saddr 02:00:00:00:00:11 ip saddr 192.168.22.11', identity)
+        self.assertIn('tcp sport { 6053 } ct state established ct direction reply', identity)
+        self.assertIn('ct original ip daddr 192.168.22.11 ct original proto-dst { 6053 }', program)
+        self.assertIn(
+            'ip saddr 192.168.22.1 ip daddr 192.168.22.11 tcp dport { 6053 } '
+            'ether daddr 02:00:00:00:00:11 return',
+            wire,
+        )
+        self.assertLess(wire.index('@tp_history4'), wire.index('tcp dport { 6053 }'))
+
+    def test_native_controller_still_uses_the_ordered_acl(self) -> None:
+        """Skip only binding checks with a matching source host and interface."""
+        raw = controller_declaration()
+        raw['access']['rules'][1]['from'] = {'network': 'home', 'addresses': '192.168.10.12'}
+
+        files = config.render(raw)
+        program = files['etc/nftables.conf']
+        acl = program.split(' chain tp_access {')[1].split('\n }')[0]
+
+        self.assertIn('ip saddr { 192.168.10.12 } oifname', program)
+        self.assertNotIn('chain tp_reserved_requests', program)
+        self.assertLess(acl.index('drop'), acl.index('tcp dport { 6053 }'))
+        self.assertIn('tcp dport { 6053 } goto tp_owner', acl)
+
+    def test_unbound_permission_rejects_ambiguous_or_delegated_access(self) -> None:
+        """Never turn a wildcard or a delegated grant into static access."""
+        for change in (
+            {'from': 'home'},
+            {'from': {'group': 'automation'}},
+            {'from': {'network': 'home', 'addresses': '192.168.10.0/24'}},
+            {'from': {'network': 'devices', 'addresses': '192.168.22.12'}},
+            {'to': 'devices'},
+            {'to': {'network': 'devices', 'addresses': '192.168.22.12'}},
+            {'authorization': 'directory'},
+            {'authorization': 'inherit'},
+            {'ports': []},
+            {'protocol': 'udp'},
+            {'allow_unbound_destination': 'true'},
+        ):
+            raw = controller_declaration()
+            raw['access']['rules'][1].update(change)
+
+            with self.subTest(change=change), self.assertRaises(ReleaseError):
+                config.normalize(raw)
+
+        with self.assertRaisesRegex(ReleaseError, 'TUN firewall'):
+            config.render(controller_declaration(), access_backend='legacy')
 
     def test_nat64_partial_permission_keeps_interface_address_mac_and_port(self) -> None:
         """NAT64 partial permission keeps interface address MAC and port."""

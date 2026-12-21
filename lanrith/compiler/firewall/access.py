@@ -157,6 +157,7 @@ def _validate_rule(rule: dict, names: set[str]) -> None:
             'name',
             'description',
             'authorization',
+            'allow_unbound_destination',
         },
         {'action', 'from', 'to'},
     )
@@ -177,6 +178,10 @@ def _validate_rule(rule: dict, names: set[str]) -> None:
         'Unknown access authorization mode.',
     )
     require(rule['action'] in ('allow', 'deny'), 'Access action must be allow or deny.')
+    require(
+        isinstance(rule.get('allow_unbound_destination', False), bool),
+        'allow_unbound_destination must be a boolean.',
+    )
 
 
 def _families(rule: dict, protocol: str) -> set[int]:

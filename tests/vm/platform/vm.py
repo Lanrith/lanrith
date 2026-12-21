@@ -628,6 +628,7 @@ def _contract_error_literals(buffer: bytes) -> set[str]:
     literals = set()
     for module in (
         'lanrith/runtime/factory/installer.py',
+        'lanrith/runtime/factory/boot_default.py',
         'lanrith/runtime/factory/wizard.py',
         'lanrith/runtime/factory/payload.py',
         'lanrith/runtime/update/update.py',
