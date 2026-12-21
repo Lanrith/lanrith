@@ -21,10 +21,10 @@ from lanrith.build import build_inputs, credential_image, owner_inputs
 from lanrith.build.media import distribution
 from lanrith.build.owner_inputs import integration_pins
 from lanrith.build.qualification import admission
-from lanrith.build.release import archive as handoff
 from lanrith.build.release import trust
 from lanrith.build.release.signing import SIGNING_TMPFS
 from lanrith.compiler import render as config
+from lanrith.contracts.release import archive as handoff
 from lanrith.contracts.release import release
 
 if TYPE_CHECKING:

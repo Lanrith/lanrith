@@ -29,7 +29,7 @@ from lanrith.build.packages import (
     published,
     remediation,
 )
-from lanrith.build.release import archive as handoff
+from lanrith.contracts.release import archive as handoff
 from lanrith.contracts.release.release import ReleaseError, canonical, file_record, require
 
 if TYPE_CHECKING:

@@ -1,6 +1,6 @@
 # Reduce the Python deployed on Lanrith routers
 
-The runtime tree contains **64 implementations and 15 package initializers**. The portable update path adds a shared slot verifier to the router and a failure handler to the installed initrd. [File-by-file review](runtime-file-review.md) · [Replacement trials](runtime-trial-results.md) · [Image selection](../lanrith/build/runtime_files.py)
+The runtime tree contains **67 implementations and 15 package initializers**. The portable update path adds a shared slot verifier to the router and a failure handler to the installed initrd. [File-by-file review](runtime-file-review.md) · [Replacement trials](runtime-trial-results.md) · [Image selection](../lanrith/build/runtime_files.py)
 
 ## What ships
 
@@ -31,6 +31,11 @@ On the minimal router, the service namespace uses `service_runtime.py start` and
 the SSH identity service runs OpenSSH’s `ssh-keygen` on first use. For the default
 retain policy, `ensure-ssh-host-key` runs only when a pending rotation needs recovery.
 The seed service runs packaged `bootctl` in a private mount namespace. Counted boot blessing and the acceptance receipt use `lanrith-runtime`.
+The operator runs `lanrith-image inspect` or `lanrith-image upgrade` to verify
+a release in the private upload directory. The installed image includes the
+bounded archive reader and the same streaming age helper as the installer.
+Only the authenticated manifest digest crosses the trigger socket.
+
 The image completion service uses `lanrith-image`. A required watchdog profile
 adds a PID 1 ownership check. Credentialed policy adds retained-state enrollment
 and live binding collection. The DNS observation decoder starts on socket activity.
@@ -70,7 +75,7 @@ The source tree also has 15 package initializers. The retired boot and enrollmen
 | Package root | `records.py` |
 | `host_access/` | `ensure_ssh_host_key.py` |
 | `network/` | `service_runtime.py` |
-| `update/` | `image_operation.py`, `operations.py`, `slot_state.py`, `staging.py`, `state_contract.py`, `update.py` |
+| `update/` | `upgrade.py`, `image_operation.py`, `operations.py`, `slot_state.py`, `staging.py`, `state_contract.py`, `update.py` |
 
 From the checkout, these commands enumerate the two sets using the same rule.
 Set `overlay` to the generated assembly's `mkosi.extra` directory.

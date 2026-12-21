@@ -10,8 +10,7 @@ from pathlib import Path
 from typing import BinaryIO
 
 from lanrith.build.media.media import command
-from lanrith.build.release import archive
-from lanrith.contracts.release import release
+from lanrith.contracts.release import archive, release
 
 MAX_PARTS = 9999
 MAX_INDEX = 1024**2

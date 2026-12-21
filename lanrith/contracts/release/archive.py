@@ -4,9 +4,10 @@ import gzip
 import os
 import re
 import tarfile
+import zlib
 from collections.abc import Callable
 from pathlib import Path
-from typing import NamedTuple
+from typing import BinaryIO, NamedTuple
 
 from lanrith.contracts.release.release import ReleaseError, require
 
@@ -126,7 +127,7 @@ def _extract_file(stream: gzip.GzipFile, target: Path, member: tarfile.TarInfo) 
 
 
 def extract(
-    source: Path,
+    source: Path | BinaryIO,
     destination: Path,
     *,
     limits: ArchiveLimits,
@@ -202,7 +203,7 @@ def extract(
                     if limits.admit_file is not None:
                         limits.admit_file(name, member.size)
                     _extract_file(stream, target, member)
-    except (OSError, EOFError, UnicodeError, tarfile.TarError) as error:
+    except (OSError, EOFError, UnicodeError, tarfile.TarError, zlib.error) as error:
         msg = 'Invalid handoff archive.'
         raise ReleaseError(msg) from error
     return seen

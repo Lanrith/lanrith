@@ -62,8 +62,9 @@ an owner's existing key-management process.
 
 The owner build produces a flashable UEFI installer and a signed A/B update. Local builds
 accept `--protect` or `--release-passphrase-file`. Hosted public owner builds require a
-release passphrase. Use the Python workstation helper to verify downloads, join split images,
-and unlock updates. [Installation and update instructions](docs/operations.md#prepare-an-installer-or-update)
+release passphrase. Upload the update file to `/var/tmp/lanrith-update/` and run
+`lanrith-image upgrade` on the router as the SSH operator. You can skip intermediate
+releases when the installed and new deployments are compatible. [Installation and update instructions](docs/operations.md#prepare-an-installer-or-update)
 
 ## Releases and security
 

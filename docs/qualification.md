@@ -19,7 +19,7 @@ The runtime Python review lists the modules in each image role, the native servi
 | Factory | Wrong trust, mismatched payload, ambiguous/mounted target and interrupted installation rejection; read-back |
 | Network | Two unrelated synthetic topologies; explicit administration, default deny, DHCP/RA/DNS, optional services off |
 | Advanced integration | Routing, translation, policy enforcement, discovery, directory, telemetry and acceleration tests for enabled profiles |
-| Updates | Valid upgrade, inactive-slot protection, tamper/replay rejection, interrupted staging and UKI-last publication |
+| Updates | Single-file encrypted upgrade from 7 to 10 using the same signed payload as 9 to 10, automatic fallback from unhealthy 14 to 10, inactive-slot protection, tamper/replay rejection, interrupted staging and UKI-last publication |
 | Acceptance | Fresh counted boot, health, stable entry, explicit default promotion and automatic failed-candidate fallback |
 | State | Leases, journals, enrollment, default-generated SSH identity and owner-specific state survive upgrade and rollback. Each slot supplies its own configured service credentials. |
 | Resource and fault handling | Full blocks and inodes, bounded memory/tasks/descriptors and network-state tables, malformed state, service restarts, and backward/forward clock changes |

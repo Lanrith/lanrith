@@ -316,6 +316,11 @@ class UpdatePlanTests(unittest.TestCase):
     )
     def test_native_sysupdate_preserves_the_protected_slot(self) -> None:
         """Write a counted UKI and three inactive partitions on a disposable GPT file."""
+        for sequence in (9, 12):
+            with self.subTest(sequence=sequence):
+                self._check_native_transfer(sequence)
+
+    def _check_native_transfer(self, sequence: int) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             upload, esp, definitions = root / 'upload', root / 'esp', root / 'definitions'
@@ -351,11 +356,11 @@ class UpdatePlanTests(unittest.TestCase):
                 (definitions / name).write_text(contents)
                 (definitions / name).chmod(0o444)
             for index, role in enumerate(roles, 1):
-                (upload / f'lanrith_9_{UUID(int=index)}.{role}.raw').write_bytes(
+                (upload / f'lanrith_{sequence}_{UUID(int=index)}.{role}.raw').write_bytes(
                     role.encode() * 128
                 )
             (entries / 'lanrith_8.efi').write_bytes(b'accepted')
-            (upload / 'lanrith_9.efi').write_bytes(b'candidate')
+            (upload / f'lanrith_{sequence}.efi').write_bytes(b'candidate')
 
             update.command(
                 [
@@ -364,7 +369,7 @@ class UpdatePlanTests(unittest.TestCase):
                     '--transfer-source=' + str(upload),
                     '--verify=no',
                     'update',
-                    '9',
+                    str(sequence),
                 ],
                 esp=esp,
             )
@@ -376,13 +381,13 @@ class UpdatePlanTests(unittest.TestCase):
                     old, new = after['partitions'][2 * index : 2 * index + 2]
                     stream.seek(old['start'] * 512)
                     self.assertEqual(stream.read(len(old['name'])), old['name'].encode())
-                    self.assertEqual(new['name'], 'l_9_' + role.replace('-', '_'))
+                    self.assertEqual(new['name'], f'l_{sequence}_' + role.replace('-', '_'))
                     self.assertEqual(UUID(new['uuid']), UUID(int=index + 1))
                     stream.seek(new['start'] * 512)
                     payload = role.encode() * 128
                     self.assertEqual(stream.read(len(payload)), payload)
             self.assertEqual((entries / 'lanrith_8.efi').read_bytes(), b'accepted')
-            self.assertEqual((entries / 'lanrith_9+3-0.efi').read_bytes(), b'candidate')
+            self.assertEqual((entries / f'lanrith_{sequence}+3-0.efi').read_bytes(), b'candidate')
             self.assertEqual({p.name: p.read_text() for p in definitions.iterdir()}, compiled)
 
     def test_missing_command_reports_only_the_tool_name(self) -> None:

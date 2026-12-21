@@ -515,6 +515,7 @@ class _Workspace:
     def write_image_identity(self, installed: dict, machine_id: str) -> None:
         self.metadata.mkdir(parents=True, exist_ok=True)
         (self.metadata / 'installed.json').write_bytes(release.canonical(installed))
+        (self.metadata / 'installed.json').chmod(0o644)
         (self.overlay / 'etc/machine-id').write_text(machine_id + '\n')
         (self.destination / 'mkosi.machine-id').write_text(machine_id + '\n')
 
@@ -727,6 +728,7 @@ class _Workspace:
             )
             release.public_key(self.certificate)
             shutil.copyfile(self.certificate, self.metadata / 'owner.crt')
+            (self.metadata / 'owner.crt').chmod(0o644)
         boot = self.value['hardware']['boot']
         if self.certificate is not None:
             require(boot.get('secure_boot', True), 'Signed release cannot disable Secure Boot.')
@@ -1380,6 +1382,11 @@ def run(destination: Path) -> None:
     installed = json.loads(
         (destination / 'mkosi.extra/usr/share/lanrith/installed.json').read_bytes()
     )
+    # Only the admitted builder runs mkosi. Use the same offline decryptor as the installer.
+    helper = destination / 'mkosi.extra/usr/bin/lanrith-age'
+    shutil.copyfile(build_tool('lanrith-age'), helper)
+    helper.chmod(0o755)
+
     if 'removable_shim_sha256' in installed['boot']:
         manager = boot_policy.MOK_MANAGER
         require(manager.is_file(), 'The admitted builder lacks the signed MOK enrollment manager.')

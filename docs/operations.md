@@ -89,9 +89,10 @@ Staging also requires the running slot to be the explicitly accepted persistent
 default. Accept a healthy candidate before staging another update, so its
 previously accepted fallback cannot be overwritten prematurely.
 
-After an independently authorized reboot, verify the boot observation,
+The operator upgrade command requests a reboot and automatic health-based
+acceptance. For manual staging, reboot separately and verify the boot observation,
 Secure Boot, dm-verity, encrypted state, selected interfaces, required services
-and recovery enrollment. Only then accept the deployment as default. A failed
+and recovery enrollment before accepting the deployment as default. A failed
 candidate must return automatically to the previously accepted entry. Keep the
 matching factory image, public trust, recovery key and previous configuration
 offline. Exercise recovery with populated state before a production cutover.
@@ -442,6 +443,53 @@ bundle.
 
 ## Prepare an installer or update
 
+### Upgrade from one file
+
+Download `update.tar.gz.age` from the owner's release. For an unprotected
+release use `update.tar.gz`. Each contains a full system, its signed manifest
+and signature. You can jump directly to a higher compatible deployment, even
+when both use the same platform version. A jump from 4 to 12 keeps 4 as the
+fallback until 12 passes its boot checks. Machine identity, signing trust,
+partition capacity and state compatibility in both directions still apply.
+
+Copy the file as the configured operator, replacing `admin@router` with your
+SSH destination. Keep only one update in the upload directory.
+
+```sh
+scp update.tar.gz.age admin@router:/var/tmp/lanrith-update/
+ssh -t admin@router lanrith-image upgrade
+```
+
+Enter the release passphrase at the hidden prompt, check the displayed image
+and deployment numbers, then confirm the reboot. The router uses its installed
+owner certificate. The operator streams decryption into a private directory,
+authenticates the manifest before unpacking system files and verifies their
+hashes. The privileged service independently verifies its own copy, checks
+the accepted boot and retained state, and stages the inactive slot. The
+operator removes the uploaded file on receipt of a successful reboot request.
+An SSH disconnect can interrupt cleanup. Check the result before retrying.
+
+After reconnecting, run `lanrith-image status`. Check that
+`accepted.deployment_sequence` is the intended deployment and
+`operation.phase` is `accepted`. A `fallback` result means the previous
+deployment is running. Investigate a failed or pending operation before
+starting another one.
+
+- Run `lanrith-image inspect` for verification without staging or reboot.
+  Inspection leaves the original upload in place. The final disk, health
+  and retained-state checks run only during the upgrade.
+- For automation, `--yes` approves the reboot. Use `--passphrase-stdin`
+  with a private pipe for a protected update. Keep the passphrase out of
+  shell arguments, logs and the upload directory.
+- For split assets, concatenate all parts of the **update** in numeric order
+  into one `update.lanrith` file before copying it. This name also works
+  for a complete update. The installer image is for USB provisioning.
+- If the installed `lanrith-image --help` lacks `upgrade`, use the
+  workstation process below once to install a compatible release containing
+  the new command.
+
+### Prepare USB media or update an older router
+
 Download the release assets to one directory. Obtain the owner's boot certificate from your
 existing trust store. The Python helper ships in the platform's verified `tools.tar.gz`
 and runs directly from a matching Lanrith checkout. On Linux, macOS or Windows,
@@ -457,9 +505,17 @@ python3 scripts/release/lanrith_release.py prepare-update downloads --certificat
 Use a new output path. The helper verifies the signed distribution and joins split parts in
 order. For an update it prompts privately if needed, verifies the inner manifest and checks
 every payload file. For a custom image identity, add `--image-id NAME` to `prepare-update`.
-Upload the contents of `verified-update` to your normal A/B staging directory. Treat this
-decrypted directory as private. Booting or staging the installed router uses its existing
-credentials.
+Treat the decrypted directory as private. For an older router supporting the
+digest-based operator interface, use the SHA-256 of the verified manifest as
+the upload directory name. The last command requests a reboot.
+
+```sh
+digest=$(sha256sum verified-update/release.json | cut -d ' ' -f 1)
+scp -r verified-update "admin@router:/var/tmp/lanrith-update/$digest" &&
+  ssh admin@router "lanrith-image trigger $digest"
+```
+
+### Write the installer
 
 Write the verified `installer.img` to USB with a raw-image writer. On Linux, Lanrith's
 optional writer checks the USB target before erasure and reads the written image back.

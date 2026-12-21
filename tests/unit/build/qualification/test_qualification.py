@@ -666,6 +666,8 @@ class QualificationTests(unittest.TestCase):
             'subject',
             'stale',
             'missing-failure-path',
+            'protected-single-file-upgrade',
+            'skipped-release-automatic-fallback',
             'missing-automatic-observation',
             'missing-provisioning-failure-boundary',
             'missing-firewall-failure-boundary',
@@ -676,6 +678,11 @@ class QualificationTests(unittest.TestCase):
                     native['filesystem_sha256'] = 'f' * 64
                 elif alteration == 'stale':
                     native['assessed_at'] = (now - dt.timedelta(hours=7)).isoformat()
+                elif alteration in (
+                    'protected-single-file-upgrade',
+                    'skipped-release-automatic-fallback',
+                ):
+                    native['profiles'][0]['checks'].remove(alteration)
                 elif alteration == 'missing-failure-path':
                     native['profiles'][0]['checks'].remove('interrupted-staging')
                 elif alteration == 'missing-provisioning-failure-boundary':

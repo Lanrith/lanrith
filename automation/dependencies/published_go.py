@@ -21,7 +21,7 @@ from automation.common import (
     version,
 )
 from lanrith.build.packages import go_security
-from lanrith.build.release import archive
+from lanrith.contracts.release import archive
 from lanrith.contracts.release.release import ReleaseError
 
 
