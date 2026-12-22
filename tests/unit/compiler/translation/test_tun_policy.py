@@ -7,6 +7,7 @@ import unittest
 from lanrith.compiler import intent
 from lanrith.compiler import render as config
 from lanrith.compiler.firewall import firewall
+from lanrith.compiler.policy import policy_agent
 from lanrith.compiler.translation import tun_policy
 from lanrith.contracts.release.release import ReleaseError
 from tests.native.translation.nat64_native import declaration as nat64_declaration
@@ -266,6 +267,44 @@ class TunPolicyTests(unittest.TestCase):
             f'chain tp_directory {{ ct mark set {tun_policy.DIRECTORY} goto tp_fresh;', code
         )
         self.assertIn('ct original proto-dst @tp_grants6 accept\n  drop\n }', code)
+
+    def test_directory_grants_follow_every_static_rule(self) -> None:
+        """Keep explicit deny and owner decisions ahead of both grant directions."""
+        raw = directory_declaration()
+        raw['access']['rules'] = raw['access']['rules'][:2]
+        value = config.normalize(raw)
+
+        baseline = policy_agent.baseline(value)['network_model']['rules']
+        packet_rules = tun_policy.compile_policy(value)['rules']
+        static = intent.access(value)['rules']
+
+        self.assertEqual(len(static), 3)
+        self.assertEqual(baseline[0]['action'], 'deny')
+        self.assertEqual([rule['authorization'] for rule in baseline[1:3]], ['owner', 'owner'])
+        self.assertEqual(len(baseline), 7)
+        for rule in baseline[3:]:
+            self.assertEqual(rule['authorization'], 'directory')
+            self.assertIn(rule['protocol'], ('tcp', 'udp'))
+            self.assertIn([{'interface': 'lan.22'}], [rule['from'], rule['to']])
+            self.assertEqual(
+                {endpoint['interface'] for endpoint in rule['from'] + rule['to']},
+                {'lan', 'lan.22'},
+            )
+
+        self.assertTrue(packet_rules[0].endswith('drop'))
+        self.assertTrue(packet_rules[-9].endswith('goto tp_owner'))
+        self.assertTrue(all(line.endswith('goto tp_directory') for line in packet_rules[-8:]))
+
+    def test_directory_fallback_requires_managed_networks(self) -> None:
+        """Leave unmanaged forwarding on the original default drop."""
+        value = config.normalize(directory_declaration())
+        for policy in (
+            {'enabled': False, 'networks': ['devices']},
+            {'enabled': True, 'networks': []},
+        ):
+            value['identity']['policy'] = policy
+
+            self.assertEqual(intent.tun_access_rules(value), intent.access(value)['rules'])
 
     def test_rule_names_and_descriptions_leave_enforcement_unchanged(self) -> None:
         """Rule names and descriptions leave enforcement unchanged."""

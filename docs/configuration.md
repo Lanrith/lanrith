@@ -257,6 +257,18 @@ default drop while the policy helper starts, waits for time or stops.
 An allow rule with `authorization: directory` still requires a live grant.
 The router drops a match with a missing grant even if a broader allow follows.
 
+With the TUN firewall, the first matching static rule decides. After all static
+rules miss, TCP and UDP traffic between routed LANs can use a current directory
+grant if at least one endpoint belongs to a managed network. The grant must
+match the bound device, peer, direction, protocol and destination port.
+No separate access rule is required. Protected networks, delegation limits
+and identity checks still apply. A missing or expired grant drops the packet.
+WAN access still requires an ordered permission.
+
+Review existing directory groups before upgrading. A valid grant that previously
+had no matching access rule can now permit LAN traffic. Put explicit denials
+in the static rules for any traffic that must remain blocked.
+
 Networks listed in `identity.policy.networks` require a current binding
 for transit by default, including transit allowed by an owner rule. The same check applies
 to addresses and MACs in the loaded policy history. Before history is restored,

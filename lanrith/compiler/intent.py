@@ -843,6 +843,35 @@ def access(value: dict) -> dict:
     return result
 
 
+def tun_access_rules(value: dict) -> list[dict]:
+    """Consult fresh directory grants only after all configured rules miss."""
+    rules = access(value)['rules']
+    policy = value.get('identity', {}).get('policy', {})
+    if not policy.get('enabled') or not policy.get('networks'):
+        return rules
+
+    managed = expand(value, policy['networks'])
+    routed = expand(
+        value,
+        [key for key, network in value['networks'].items() if network.get('forwarding', True)],
+    )
+
+    # Both compilers consume this same suffix. Limit it to routed LAN peers
+    # and the transports the directory can grant. WAN access stays explicit.
+    for sources, targets in ((routed, managed), (managed, routed)):
+        for protocol in ('tcp', 'udp'):
+            rules.append(
+                {
+                    'action': 'allow',
+                    'authorization': 'directory',
+                    'from': sources,
+                    'to': targets,
+                    'protocol': protocol,
+                }
+            )
+    return rules
+
+
 def validate_allocations(value: dict) -> None:
     """Check for conflicting network allocations and unreachable or reserved NAT46 targets."""
     connected = [

@@ -268,9 +268,14 @@ def _network_zones(value: dict) -> tuple[list[dict], list[str], list[str]]:
     return zones, router, management
 
 
-def _access_rules(value: dict) -> list[dict]:
+def _access_rules(value: dict, access_backend: str) -> list[dict]:
+    ordered = (
+        intent.tun_access_rules(value)
+        if access_backend in ('tun', 'bounded')
+        else intent.access(value)['rules']
+    )
     rules = []
-    for rule in intent.access(value)['rules']:
+    for rule in ordered:
         # The helper compiles connection initiations, not arbitrary packet-state
         # predicates. Reject unsupported predicates instead of discarding them.
         require(
@@ -331,7 +336,7 @@ def _baseline(value: dict, retained_allocations: dict | None, access_backend: st
     policy = value.get('identity', {}).get('policy', {})
     managed = policy.get('networks', []) if policy.get('enabled', False) else []
     zones, router, management = _network_zones(value)
-    rules = _access_rules(value)
+    rules = _access_rules(value, access_backend)
 
     limits = value.get('access', {}).get('delegation_limits', {})
     protected = [

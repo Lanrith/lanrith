@@ -315,7 +315,7 @@ class PolicyAgentContractTests(unittest.TestCase):
         )
         rules = result['network_model']['rules']
 
-        self.assertEqual(len(rules), 5)
+        self.assertEqual(len(rules), 9)
         self.assertEqual(rules[0]['action'], 'deny')
         self.assertEqual(rules[1]['authorization'], 'owner')
         self.assertEqual(rules[1]['protocol'], 'tcp')
@@ -331,6 +331,7 @@ class PolicyAgentContractTests(unittest.TestCase):
         self.assertEqual(rules[2]['protocol'], 'udp')
         self.assertEqual(rules[3]['authorization'], 'directory')
         self.assertEqual(rules[4]['authorization'], 'inherit')
+        self.assertTrue(all(rule['authorization'] == 'directory' for rule in rules[5:]))
         # The runtime is compiled from the same model. Use an all-tagged trunk
         # for the render fixture; the baseline-only fixture above deliberately
         # retains its legacy untagged attachment.
