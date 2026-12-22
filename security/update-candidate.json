@@ -1,33 +1,33 @@
 {
-  "base_sha": "d0540f621a5c1a597dfd51d12e8bd76fd20153a0",
-  "candidate_id": "1351c629022ba249e64de7d04123d10bdc298519a6b4c32695539ca275ab2fd0",
+  "base_sha": "b0070c045b51ad6a29a4325a7db5af90cd52158f",
+  "candidate_id": "92b88fa3fda69fae50b30171823ca3f40595292d37d913f2fb422620620f97a4",
   "changes": {
     "build-inputs.json": {
-      "after_sha256": "4f0e09f70c0aa3d6add878e50022e9195f554b2d5a27e926c19f4e5c3494e33b",
-      "before_sha256": "f30ede805337e669d37bcdec72b412f1f8689786a61d34fb5179d9a05b83491e"
+      "after_sha256": "d2302c73b2d567d1811bd531a1059b5478e35717f13be20c27f64b86febf87a4",
+      "before_sha256": "4f0e09f70c0aa3d6add878e50022e9195f554b2d5a27e926c19f4e5c3494e33b"
     },
     "security/policy.json": {
-      "after_sha256": "e03fae034a350c5bf42d465a0c68a111f4b825b34f665b67c3811a9166c7e802",
-      "before_sha256": "1cae379771316db56187c0a44f5f4a80b471130122977dfad896ff90f5d4066b"
+      "after_sha256": "e99ed00a105da63e6f547b7a049d7c716a3dc8fd6af5f0245a99f1f53872a57f",
+      "before_sha256": "e03fae034a350c5bf42d465a0c68a111f4b825b34f665b67c3811a9166c7e802"
     }
   },
-  "created_at": "2026-12-22T16:48:33.686321+00:00",
+  "created_at": "2026-12-22T19:07:55.519342+00:00",
   "kind": "security-update-candidate",
   "policy_sha256": "f5004eb2aeec6de5878de328b99307c1f04444290cfbee9a29edab95cd75ea13",
-  "producer_sha": "d0540f621a5c1a597dfd51d12e8bd76fd20153a0",
+  "producer_sha": "b0070c045b51ad6a29a4325a7db5af90cd52158f",
   "reasons": [
     {
       "ecosystem": "Lanrith",
-      "evidence_sha256": "07f52527baa256c782854798ed379438667f6c236a9c5071f64f52bcbca31c5f",
-      "fixed": "v0.1.25",
-      "id": "Lanrith/router-policy-agent@v0.1.25",
-      "installed": "v0.1.24",
+      "evidence_sha256": "d14178341f37284c2624c5eb5f8b50710e67185c86a4eef4ac7cb665eaa3a4d7",
+      "fixed": "v0.1.26",
+      "id": "Lanrith/router-policy-agent@v0.1.26",
+      "installed": "v0.1.25",
       "package": "router-policy-agent",
-      "source": "https://github.com/Lanrith/router-policy-agent/releases/tag/v0.1.25",
+      "source": "https://github.com/Lanrith/router-policy-agent/releases/tag/v0.1.26",
       "type": "qualified-component-update"
     }
   ],
-  "remediation_id": "security-8750f416c40f97a6d83b",
+  "remediation_id": "security-15d723c91a4e28ea4099",
   "repository": "Lanrith/lanrith",
   "requires_human": false,
   "schema": 1
