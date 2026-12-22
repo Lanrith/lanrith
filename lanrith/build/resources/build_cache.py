@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import BinaryIO
 
 from lanrith.build.executables import build_tool
-from lanrith.build.release import archive
+from lanrith.contracts.release import archive
 from lanrith.contracts.release.release import (
     ReleaseError,
     canonical,

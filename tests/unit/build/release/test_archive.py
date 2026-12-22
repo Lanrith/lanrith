@@ -8,7 +8,7 @@ import unittest
 from collections.abc import Iterable
 from pathlib import Path
 
-from lanrith.build.release import archive
+from lanrith.contracts.release import archive
 from lanrith.contracts.release.release import ReleaseError
 
 

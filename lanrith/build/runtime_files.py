@@ -26,6 +26,9 @@ BASE_MODULES = (
 
 STEADY_MODULES = (
     *BASE_MODULES,
+    'contracts/release/archive.py',
+    'runtime/factory/payload.py',
+    'runtime/update/upgrade.py',
     'contracts/directory/directory_settings.py',
     'contracts/firewall/nflog.py',
     'contracts/metrics/ports.py',

@@ -32,7 +32,7 @@ from lanrith.contracts.release.release import (
     require,
     unique,
 )
-from lanrith.runtime.update import operations, state_contract, update
+from lanrith.runtime.update import operations, state_contract, update, upgrade
 from lanrith.runtime.update.slot_state import save as atomic
 from lanrith.runtime.update.staging import promote_locked, stage_locked
 from lanrith.runtime.update.update import (
@@ -776,54 +776,91 @@ def _serve_request() -> int:
     return 0
 
 
-def main(arguments: Sequence[str] | None = None, *, fallback: Callable | None = None) -> int:
-    """Submit the requested image operation and report its public result."""
+def exchange(selected: dict) -> dict:
+    """Submit a fixed operation and return only a successful executor result."""
+    encoded = canonical(selected)
+    request(encoded)
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+        connection.settimeout(1200)
+        connection.connect(SOCKET)
+        connection.sendall(encoded)
+        with connection.makefile('rb') as stream:
+            response = stream.readline(32769)
+        require(0 < len(response) <= MAX_RESPONSE_BYTES, 'Invalid image executor response.')
+        result = json.loads(response, object_pairs_hook=unique)
+        if result.get('ok') is not True:
+            message = result.get('error')
+            require(
+                isinstance(message, str)
+                and 0 < len(message) <= MAX_MESSAGE_LENGTH
+                and all(' ' <= c <= '~' for c in message),
+                'Invalid image executor response.',
+            )
+            raise ReleaseError(message)
+        return result['result']
+
+
+def _arguments(arguments: Sequence[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='action', required=True)
-    commands.add_parser('status')
+    commands.add_parser('status', help='show the accepted deployment and last operation')
+    for action, description in (
+        ('inspect', 'verify the uploaded update without staging or rebooting'),
+        ('upgrade', 'verify the uploaded update and request an A/B upgrade and reboot'),
+    ):
+        parser_action = commands.add_parser(action, help=description)
+        parser_action.add_argument(
+            '--passphrase-stdin',
+            action='store_true',
+            help='read one release passphrase from a private pipe',
+        )
+        if action == 'upgrade':
+            parser_action.add_argument(
+                '--yes', action='store_true', help='approve installation and reboot'
+            )
+
     commands.add_parser('trigger').add_argument('digest')
     commands.add_parser('serve', help=argparse.SUPPRESS)
     commands.add_parser('complete', help=argparse.SUPPRESS)
     commands.add_parser('fallback', help=argparse.SUPPRESS)
     commands.add_parser('cancel-request', help=argparse.SUPPRESS)
-    args = parser.parse_args(arguments)
+    return parser.parse_args(arguments)
+
+
+def _service_action(action: str, fallback: Callable | None) -> None:
+    require(os.geteuid() == 0, 'Image completion requires system service authority.')
+    if action == 'complete':
+        complete(fallback=fallback)
+    elif action == 'fallback' and os.environ.get('SERVICE_RESULT') != 'success':
+        fallback_boot(fallback=fallback)
+    elif action == 'cancel-request':
+        cancel_request()
+
+
+def main(arguments: Sequence[str] | None = None, *, fallback: Callable | None = None) -> int:
+    """Submit the requested image operation and report its public result."""
+    args = _arguments(arguments)
     try:
+        if args.action in ('inspect', 'upgrade'):
+            upgrade.run(policy(), args, exchange)
+            return 0
         if args.action == 'serve':
             return _serve_request()
         if args.action in ('complete', 'fallback', 'cancel-request'):
-            require(os.geteuid() == 0, 'Image completion requires system service authority.')
-            if args.action == 'complete':
-                complete(fallback=fallback)
-            elif args.action == 'fallback' and os.environ.get('SERVICE_RESULT') != 'success':
-                fallback_boot(fallback=fallback)
-            elif args.action == 'cancel-request':
-                cancel_request()
+            _service_action(args.action, fallback)
         else:
             selected = {'schema': 1, 'action': args.action}
             if args.action == 'trigger':
                 selected['digest'] = args.digest
-            encoded = canonical(selected)
-            request(encoded)
-            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
-                connection.settimeout(1200)
-                connection.connect(SOCKET)
-                connection.sendall(encoded)
-                with connection.makefile('rb') as stream:
-                    response = stream.readline(32769)
-                require(0 < len(response) <= MAX_RESPONSE_BYTES, 'Invalid image executor response.')
-                result = json.loads(response, object_pairs_hook=unique)
-                if result.get('ok') is not True:
-                    message = result.get('error')
-                    require(
-                        isinstance(message, str)
-                        and 0 < len(message) <= MAX_MESSAGE_LENGTH
-                        and all(' ' <= c <= '~' for c in message),
-                        'Invalid image executor response.',
-                    )
-                    sys.stderr.write(message + '\n')
-                    return 1
-                sys.stdout.write(json.dumps(result['result'], sort_keys=True) + '\n')
-    except (OSError, ValueError, KeyError):
+            result = exchange(selected)
+            sys.stdout.write(json.dumps(result, sort_keys=True) + '\n')
+    except ReleaseError as error:
+        sys.stderr.write(str(error) + '\n')
+        return 1
+    except (EOFError, KeyboardInterrupt):
+        sys.stderr.write('Interrupted. Check lanrith-image status before retrying.\n')
+        return 1
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError):
         sys.stderr.write(
             'Image operation failed; inspect operator status and system diagnostics.\n'
         )

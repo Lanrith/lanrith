@@ -19,10 +19,10 @@ from lanrith.build import build_inputs, credential_image, owner_inputs
 from lanrith.build.executables import build_tool
 from lanrith.build.media import distribution
 from lanrith.build.qualification import admission
-from lanrith.build.release import archive, trust
+from lanrith.build.release import trust
 from lanrith.build.release.signing import SIGNING_TMPFS
 from lanrith.compiler import render as config
-from lanrith.contracts.release import release
+from lanrith.contracts.release import archive, release
 
 
 @contextmanager

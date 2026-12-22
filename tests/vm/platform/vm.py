@@ -56,6 +56,8 @@ EXPANDED_PARTITIONS = 8
 SECTOR_BYTES = 512
 INITIAL_SEQUENCE = 9
 UPDATED_SEQUENCE = 10
+EARLY_SEQUENCE = 7
+FAILED_SEQUENCE = 14
 MAX_STAGING_SECONDS = 900
 EXPECTED_MATCHING_ENTRIES = 2
 MAX_DIAGNOSTIC_BYTES = 65_536
@@ -2745,32 +2747,103 @@ done""",
     )
 
 
-def _check_skipped_upgrade(inputs: ImageBuild, candidate: Path, digest: str) -> None:
-    """Upload the same signed update to a different TPM, disk and earlier accepted release."""
+def _upload_bundle(guest: Guest, candidate: Path, work: Path) -> str:
+    """Verify one encrypted release as the operator without forwarding an SSH agent."""
+    password = secrets.token_hex(24)
+    with tempfile.TemporaryDirectory(dir=work) as staging:
+        bundle = update_archive(candidate, Path(staging), password)
+        with bundle.open('rb') as stream:
+            copied = subprocess.run(
+                guest.ssh_arguments('cat > /var/tmp/lanrith-update/update.tar.gz.age', agent=False),
+                check=False,
+                stdin=stream,
+                capture_output=True,
+                env=guest.environment,
+                timeout=600,
+            )
+            release.require(copied.returncode == 0, 'Single-file update upload failed.')
+
+    digest = release.file_record(candidate / 'release.json')['sha256']
+    for action in ('inspect', 'upgrade --yes'):
+        command = 'lanrith-image ' + action + ' --passphrase-stdin'
+        result = subprocess.run(
+            guest.ssh_arguments(command, agent=False),
+            input=password.encode() + b'\n',
+            capture_output=True,
+            check=False,
+            env=guest.environment,
+            timeout=1500,
+        )
+        release.require(
+            result.returncode in ((0,) if action == 'inspect' else (0, 255))
+            and digest.encode() in result.stdout
+            and password.encode() not in result.stdout + result.stderr,
+            'Single-file operator verification or upgrade failed.',
+        )
+
+    guest.wait_shutdown()
+    guest.close()
+    return digest
+
+
+def _verify_jump(guest: Guest, digest: str, *, fallback: bool) -> None:
+    status = json.loads(guest.ssh('lanrith-image status', agent=False).stdout)
+    record = status['operation']
+    release.require(
+        status['accepted']['deployment_sequence'] == UPDATED_SEQUENCE
+        and record['digest'] == digest
+        and record['candidate']['deployment_sequence']
+        == (FAILED_SEQUENCE if fallback else UPDATED_SEQUENCE)
+        and record['fallback']['deployment_sequence']
+        == (UPDATED_SEQUENCE if fallback else EARLY_SEQUENCE)
+        and record['phase'] == ('fallback' if fallback else 'accepted'),
+        'Skipped-release result differs from the submitted image or actual source deployment.',
+    )
+
+
+def _check_skipped_upgrade(inputs: ImageBuild, candidate: Path, digest: str, failed: Path) -> None:
+    """Test the same signed update on a second TPM, then fail a second multi-release jump."""
     with tempfile.TemporaryDirectory(dir=inputs.workspace) as temporary:
         work = Path(temporary)
         secret = inputs.signing_directory
         baseline = ImageBuild(inputs.configuration, inputs.base, inputs.initrd, work, secret)
-        assembly, identity, first = image(baseline, 7)
+        assembly, identity, first = image(baseline, EARLY_SEQUENCE)
         medium = factory_medium(assembly, identity, first, work, secret)
         disk = work / 'installed.raw'
         with disk.open('xb') as stream:
             stream.truncate(40 * 1024**3)
         guest = Guest(work / 'guest', secret, disk, hardware=GuestHardware(medium=medium))
         try:
-            _boot_factory_guest(guest, medium, manual=False, sequence=7)
+            _boot_factory_guest(guest, medium, manual=False, sequence=EARLY_SEQUENCE)
             state = _populate_installed_state(guest)
-            target = upload(guest, candidate, operator=True)
-            release.require(target.rsplit('/', 1)[1] == digest, 'Reused update digest changed.')
-            request = guest.ssh('lanrith-image trigger ' + digest, success=False, timeout=1200)
-            release.require(request.returncode in (0, 255), 'Skipped upgrade was refused.')
-            guest.wait_shutdown()
-            guest.close()
-            for _ in range(2):
+            submitted = _upload_bundle(guest, candidate, work)
+            release.require(submitted == digest, 'Reused update digest changed.')
+            for attempt in range(2):
                 boot(guest)
                 verify_accepted(guest, UPDATED_SEQUENCE)
+                _verify_jump(guest, digest, fallback=False)
                 check_state(guest, state, 'Skipped upgrade changed persistent state.')
-                guest.poweroff()
+                if attempt == 0:
+                    guest.poweroff()
+
+            # Do not reset the failed guest. Require its own readiness deadline
+            # to select the actual accepted source and request the recovery boot.
+            failed_digest = _upload_bundle(guest, failed, work)
+            guest.start()
+            guest.ready(healthy=False)
+            observed = json.loads(guest.ssh('lanrith-runtime status').stdout)
+            release.require(
+                observed['deployment_sequence'] == FAILED_SEQUENCE
+                and not (observed.get('boot') or {}).get('accepted'),
+                'The intended unhealthy candidate did not boot as a trial.',
+            )
+            guest.wait_shutdown(timeout=600)
+            guest.close()
+            boot(guest)
+            verify_accepted(guest, UPDATED_SEQUENCE)
+            _verify_jump(guest, failed_digest, fallback=True)
+            check_state(guest, state, 'Skipped-release fallback changed persistent state.')
+            guest.poweroff()
         finally:
             guest.close()
 
@@ -2780,7 +2853,7 @@ def _build_update_candidates(guest: Guest, inputs: ImageBuild) -> tuple[Path, st
     second_assembly, _, second = image(inputs, 10)
     shutil.rmtree(second_assembly)
     # The final fixture keeps SSH available and fails a required native oneshot.
-    third_assembly, _, third = image(inputs, 11, failed_oneshot=True)
+    third_assembly, _, third = image(inputs, FAILED_SEQUENCE, failed_oneshot=True)
     shutil.rmtree(third_assembly)
     with tempfile.TemporaryDirectory(dir=inputs.workspace) as temporary:
         staging = Path(temporary)
@@ -2810,7 +2883,7 @@ def _check_unaccepted_boot(guest: Guest, state: bytes, third_path: str) -> None:
         and b'Current committed boot acceptance is unavailable.' in rejected.stderr,
         'The next update was not refused for lack of committed boot acceptance.',
     )
-    root(guest, 'test ! -e /var/lib/lanrith/update-inbox/11')
+    root(guest, f'test ! -e /var/lib/lanrith/update-inbox/{FAILED_SEQUENCE}')
     sys.stdout.write('Native VM: unaccepted boot refused the next upload before admission.\n')
     sys.stdout.flush()
     guest.close()
@@ -2844,7 +2917,10 @@ def _check_update_replay(first: Path, guest: Guest, third_path: str, third: Path
 
 def _check_interrupted_staging(disk: Path, guest: Guest, third_path: str, state: bytes) -> dict:
     fault = interrupt_staging(
-        guest, disk, StagingSequences(sequence=11, accepted=10), upload_path=third_path
+        guest,
+        disk,
+        StagingSequences(sequence=FAILED_SEQUENCE, accepted=UPDATED_SEQUENCE),
+        upload_path=third_path,
     )
     boot(guest)
     release.require(
@@ -2859,7 +2935,9 @@ def _check_interrupted_staging(disk: Path, guest: Guest, third_path: str, state:
 def check_candidate_fallback(guest: Guest, third_path: str, state: bytes) -> None:
     """Boot the failed candidate and verify its accepted fallback before shutdown."""
     guest.ssh('rm -rf -- ' + shlex.quote(third_path))
-    guest.ssh('sudo lanrith-runtime stage /var/lib/lanrith/update-inbox/11', timeout=900)
+    guest.ssh(
+        f'sudo lanrith-runtime stage /var/lib/lanrith/update-inbox/{FAILED_SEQUENCE}', timeout=900
+    )
     guest.close()
     guest.start()
     guest.ready(healthy=False)
@@ -2944,7 +3022,9 @@ def qualify(inputs: ImageBuild, *, manual: bool = False) -> dict:
         fault = _check_interrupted_staging(disk, guest, third_path, state)
         # Resume from the authenticated inbox with the original upload removed.
         check_candidate_fallback(guest, third_path, state)
-        _check_skipped_upgrade(inputs, inputs.workspace / 'update-10', digest)
+        _check_skipped_upgrade(
+            inputs, inputs.workspace / f'update-{UPDATED_SEQUENCE}', digest, third
+        )
         return {
             'profile': 'tpm2-ab',
             'result': 'pass',
@@ -2953,6 +3033,8 @@ def qualify(inputs: ImageBuild, *, manual: bool = False) -> dict:
             'checks': [
                 'native-seed-refresh-and-private-write-window',
                 'shared-update-from-two-baselines',
+                'protected-single-file-upgrade',
+                'skipped-release-automatic-fallback',
                 'accepted-boot-readiness',
                 'factory-install-readback',
                 'secure-boot',

@@ -1,4 +1,4 @@
-"""Open the compressed objects bound to the verified factory boot environment."""
+"""Stream compressed factory and update payloads with authenticated decryption."""
 
 import gzip
 import subprocess
@@ -9,6 +9,8 @@ from typing import BinaryIO
 
 from lanrith.contracts.release.release import require
 
+AGE = '/usr/bin/lanrith-age'
+
 
 @contextmanager
 def contents(path: Path, password: str | None) -> Iterator[BinaryIO]:
@@ -17,8 +19,21 @@ def contents(path: Path, password: str | None) -> Iterator[BinaryIO]:
         with gzip.open(path, 'rb') as source:
             yield source
         return
+    with (
+        path.open('rb') as encrypted,
+        decrypted(encrypted, password) as compressed,
+        gzip.GzipFile(fileobj=compressed) as source,
+    ):
+        yield source
+
+
+@contextmanager
+def decrypted(source: BinaryIO, password: str) -> Iterator[BinaryIO]:
+    """Keep the input descriptor pinned and the passphrase off the command line."""
+    descriptor = source.fileno()
     with subprocess.Popen(
-        ['/usr/bin/lanrith-age', 'open', str(path), '-'],
+        [AGE, 'open', f'/proc/self/fd/{descriptor}', '-'],
+        pass_fds=(descriptor,),
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
@@ -26,8 +41,7 @@ def contents(path: Path, password: str | None) -> Iterator[BinaryIO]:
         try:
             child.stdin.write(password.encode())
             child.stdin.close()
-            with gzip.GzipFile(fileobj=child.stdout) as source:
-                yield source
+            yield child.stdout
             require(child.wait(timeout=30) == 0, 'Could not authenticate encrypted payload.')
         finally:
             if child.poll() is None:

@@ -25,6 +25,39 @@ from tests.support.legacy import early_failure
 class AssemblyTests(unittest.TestCase):
     """Check the generated image workspace, service selection and finalizer."""
 
+    def test_update_decryptor_is_only_added_to_the_installed_root(self) -> None:
+        """The provisioning overlay has no command directory and uses its own initrd."""
+        for factory in (True, False):
+            with self.subTest(factory=factory), tempfile.TemporaryDirectory() as temporary:
+                workspace = Path(temporary)
+                overlay = workspace / 'mkosi.extra'
+                metadata = overlay / 'usr/share/lanrith/installed.json'
+                metadata.parent.mkdir(parents=True)
+                helper = overlay / 'usr/bin/lanrith-age'
+                installed = {'boot': {}}
+                if factory:
+                    installed['factory_payload'] = {}
+                else:
+                    helper.parent.mkdir(parents=True)
+                metadata.write_text(json.dumps(installed))
+                source = workspace / 'lanrith-age'
+                source.write_bytes(b'builder decryptor')
+
+                with (
+                    patch.object(build, 'build_tool', side_effect=workspace.joinpath),
+                    patch.object(
+                        subprocess, 'run', return_value=subprocess.CompletedProcess([], 0)
+                    ),
+                    patch.object(build, 'normalize_factory_entry'),
+                ):
+                    build.run(workspace)
+
+                if factory:
+                    self.assertFalse(helper.parent.exists())
+                else:
+                    self.assertEqual(helper.read_bytes(), source.read_bytes())
+                    self.assertTrue(os.access(helper, os.X_OK))
+
     def test_discovery_unmasks_its_required_socket_only_when_selected(self) -> None:
         """Unmask the discovery socket only when discovery is enabled."""
         for enabled in (False, True):

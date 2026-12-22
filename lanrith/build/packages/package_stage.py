@@ -8,7 +8,7 @@ import tarfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from lanrith.build.release import archive
+from lanrith.contracts.release import archive
 from lanrith.contracts.release.release import canonical, file_record, read, require, unique
 
 OUTPUT_FILES = (
