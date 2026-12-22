@@ -336,8 +336,7 @@ class Compiler:
     def compile(self) -> Self:
         """Compile the declared access rules into tunnel policy."""
         # Validation is shared with the public contract; names are metadata.
-        normalized = intent.access(self.value)
-        for rule in normalized['rules']:
+        for rule in intent.tun_access_rules(self.value):
             sources = [self.endpoint(e, source=True) for e in rule['from']]
             targets = [self.endpoint(e, source=False) for e in rule['to']]
             access.render(
