@@ -20,6 +20,7 @@ SITE = Path('/usr/share/lanrith/policy-evidence-v1.json')
 NAS = Path('/run/lanrith-nas/ownership.json')
 MAX_DATA = 16 * 1024 * 1024
 MAX_LEASE_AGE = 1000
+SNAPSHOT_ATTEMPTS = 3
 TRACKING_FIELDS = 14
 MAX_STRATUM = 15
 FRESH_MS = 2000
@@ -36,22 +37,44 @@ ERRORS = (
 )
 
 
-def _safe(path: Path, uid: int) -> dict:
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    with os.fdopen(fd, 'rb') as stream:
-        meta = os.fstat(fd)
+def _metadata(fd: int, uid: int) -> os.stat_result:
+    meta = os.fstat(fd)
+    if (
+        not stat.S_ISREG(meta.st_mode)
+        or meta.st_uid != uid
+        or meta.st_mode & 0o027
+        or meta.st_nlink > 1
+        or meta.st_size > MAX_DATA
+    ):
+        raise ValueError
+    return meta
+
+
+def read_snapshot(path: Path, uid: int) -> dict:
+    """Reopen a replaced observation without consuming an unlinked or edited file."""
+    for attempt in range(SNAPSHOT_ATTEMPTS):
+        if attempt:
+            time.sleep(0.0001)
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, 'rb') as stream:
+            before = _metadata(fd, uid)
+            if not before.st_nlink:
+                continue
+            data = stream.read(MAX_DATA + 1)
+            after = _metadata(fd, uid)
+
+        if not after.st_nlink:
+            continue
         if (
-            not stat.S_ISREG(meta.st_mode)
-            or meta.st_uid != uid
-            or meta.st_mode & 0o027
-            or meta.st_nlink != 1
-            or meta.st_size > MAX_DATA
+            len(data) != before.st_size
+            or after.st_size != before.st_size
+            or after.st_mtime_ns != before.st_mtime_ns
+            or after.st_ctime_ns != before.st_ctime_ns
         ):
             raise ValueError
-        data = stream.read(MAX_DATA + 1)
-        if len(data) > MAX_DATA:
-            raise ValueError
         return json.loads(data, object_pairs_hook=unique)
+
+    raise ValueError
 
 
 def publish(name: str, data: dict, group: str | None = None) -> None:
@@ -118,7 +141,7 @@ def clock() -> dict:
 
 def _assigned() -> dict:
     try:
-        data = _safe(NAS, 0)
+        data = read_snapshot(NAS, 0)
     except FileNotFoundError:
         return {'assignments': [], 'addresses': []}
     if (
@@ -131,12 +154,19 @@ def _assigned() -> dict:
     return data
 
 
-def _dhcp(config: dict, sampled: int) -> list:
+def dhcp(config: dict) -> list:
+    """Measure freshness after reading, preserving each original lease timestamp."""
     if not config['subnets']:
         return []
     try:
-        value = _safe(leases.DIRECTORY / 'current', pwd.getpwnam('_kea').pw_uid)
-        if 0 <= sampled - value['sampled'] <= MAX_LEASE_AGE:
+        value = read_snapshot(leases.DIRECTORY / 'current', pwd.getpwnam('_kea').pw_uid)
+        now = time.time_ns() // 1_000_000
+        if (
+            type(value['sampled']) is int
+            and 0 <= now - value['sampled'] <= MAX_LEASE_AGE
+            and isinstance(value['addresses'], list)
+            and len(value['addresses']) <= LIMIT
+        ):
             return value['addresses']
     except ERRORS:
         return []
@@ -189,7 +219,7 @@ def collect(config: dict) -> tuple:
     assignments = _assigned()
     table = paths.routes()
     observed = paths.now()
-    rows = _dhcp(config, observed['utc_ms'])
+    rows = dhcp(config)
     rows.extend(assignments['addresses'])
     addresses = corroborate(config, rows, paths.neighbours(), observed['utc_ms'])
     latest = _assigned()
