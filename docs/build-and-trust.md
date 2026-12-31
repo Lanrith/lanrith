@@ -29,7 +29,7 @@ advanced integrations require their own qualification.
 After changing a release workflow, reassess its controls and update the hashes
 in `security/slsa-assessment.json`. A stale assessment blocks publication.
 
-GitHub Actions caches the mkosi and TAYGA builder images with BuildKit's inline
+GitHub Actions caches the mkosi builder image with BuildKit's inline
 cache metadata. It does not retain
 owner inputs, signing keys, test VMs, filesystem output or security reports.
 Each compressed cache handoff is limited to 5 GiB; cache storage remains subject
@@ -37,8 +37,8 @@ to GitHub's repository quota and eviction policy. No paid storage is enabled by
 the workflow. The first build and an evicted cache require a full build.
 
 The fresh package runner verifies the cache subjects against GitHub provenance for
-the exact hosted main producer. An identical mkosi or TAYGA input set can reuse
-its recorded image. A cold build reconstructs those two images. Each build
+the exact hosted main producer. An identical mkosi input set can reuse its
+recorded image. A cold build reconstructs the builder. Each build
 downloads the reviewed vendor artifacts and scans the binaries it will install.
 
 Package compilation runs without privileged containers on its own VM. It seals
@@ -69,7 +69,9 @@ The package stage installs Grafana's Alloy Debian release, FD.io's VPP Debian
 packages and the PAM-RSSH Trixie package. The exporters ship as upstream Linux
 amd64 archives. Packaging puts their published binaries, licenses and available
 notices at the paths used by the image. Debian's signed Trixie snapshots supply
-Unbound. TAYGA retains its local checksum fix. The package job publishes the check
+Unbound. All translators use the same upstream Linux amd64 TAYGA executable.
+The package stage verifies its digest and wraps it with the upstream license
+for installation at `/usr/lib/lanrith/tayga-internal`. The package job publishes the check
 name required by the PR base revision so a policy rename can qualify its own change.
 
 The reviewed artifact URLs, sizes and SHA-256 digests are in

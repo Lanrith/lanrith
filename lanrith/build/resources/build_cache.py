@@ -31,7 +31,7 @@ REPOSITORY = 'Lanrith/lanrith'
 WORKFLOW = REPOSITORY + '/.github/workflows/build-base.yml'
 PAYLOAD_LIMIT = 5 * 1024**3
 EXPANDED_LIMIT = 12 * 1024**3
-COMPONENTS = {'mkosi', 'tayga'}
+COMPONENTS = {'mkosi'}
 
 
 class LimitedWriter:

@@ -300,7 +300,7 @@ class BuildResourceTests(unittest.TestCase):
             patch.object(base.build_cache, 'record_image'),
             patch.object(base, 'run') as command,
         ):
-            base.image('mkosi', self.root, {})
+            base.image(self.root, {})
         argv = command.call_args.args
 
         self.assertEqual(argv[:2], ('docker', 'build'))
