@@ -175,6 +175,18 @@ def _result() -> str:
         }"""
 
 
+def _tunnel_set() -> str:
+    """Require the three attributes to share a tag, including the unused tag zero."""
+    # RFC 3580 section 3.31 and RFC 2868. The enclosing checks count
+    # occurrences across all tags, before selecting the coherent triple.
+    return ' ||\n              '.join(
+        f'(&proxy-reply:Tunnel-Type:{tag} && '
+        f'&proxy-reply:Tunnel-Medium-Type:{tag} && '
+        f'&proxy-reply:Tunnel-Private-Group-Id:{tag})'
+        for tag in range(32)
+    )
+
+
 def _post_proxy() -> str:
     return (
         """    post-proxy {
@@ -201,9 +213,13 @@ def _post_proxy() -> str:
             !&proxy-reply:Session-Timeout[1] &&
             ((!&proxy-reply:Tunnel-Type && !&proxy-reply:Tunnel-Medium-Type &&
               !&proxy-reply:Tunnel-Private-Group-Id) ||
-             (&proxy-reply:Tunnel-Type:0 == VLAN && !&proxy-reply:Tunnel-Type[1] &&
-            &proxy-reply:Tunnel-Medium-Type:0 == IEEE-802 && !&proxy-reply:Tunnel-Medium-Type[1] &&
-            &proxy-reply:Tunnel-Private-Group-Id:0 && !&proxy-reply:Tunnel-Private-Group-Id[1]))) {
+             (&proxy-reply:Tunnel-Type && &proxy-reply:Tunnel-Type == VLAN &&
+              &proxy-reply:Tunnel-Medium-Type && &proxy-reply:Tunnel-Medium-Type == IEEE-802 &&
+              !&proxy-reply:Tunnel-Type[1] && !&proxy-reply:Tunnel-Medium-Type[1] &&
+              !&proxy-reply:Tunnel-Private-Group-Id[1] &&
+              ("""
+        + _tunnel_set()
+        + """)))) {
             update control {
                 Tmp-String-3 := "accept"
             }
