@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import re
 import shutil
 import sys
@@ -150,6 +151,46 @@ def verify_console(path: Path, name: str, guest: dict) -> None:
     )
 
 
+def reviewed_sources(agent: Path) -> dict:
+    """Calculate the expected guest sources from the clean candidate checkout."""
+    sources = [
+        agent / 'Cargo.lock',
+        agent / 'Cargo.toml',
+        agent / 'rust-toolchain.toml',
+        *sorted((agent / 'crates').rglob('*.rs')),
+        *sorted((agent / 'crates').rglob('Cargo.toml')),
+    ]
+    return {
+        'workspace': {
+            str(path.relative_to(agent)): file_record(path)['sha256'] for path in sources
+        },
+        'guest': {
+            str(path.relative_to(agent)): file_record(path)['sha256']
+            for path in sorted((agent / 'qualification').rglob('*.py'))
+        },
+    }
+
+
+def verify_inputs(guest: dict, name: str, inputs: dict) -> None:
+    """Check the measured guest and source identities against the selection."""
+    expected = inputs['reviewed_sources']
+    harness = expected['guest']
+    files = guest['files']
+    require(
+        all(
+            re.fullmatch('[0-9a-f]{64}', guest.get(key, ''))
+            for key in ('vmlinuz', 'base.cpio.gz', 'initrd_sha256')
+        )
+        and guest['builder'] == harness['qualification/vm.py']
+        and guest['sources'] == expected['workspace']
+        and guest['sources']['Cargo.lock'] == inputs['lock_sha256']
+        and files.get('init') == harness['qualification/guest.py']
+        and files.get('suite') == hashlib.sha256(name.encode()).hexdigest()
+        and {k: v for k, v in files.items() if k.startswith('qualification/')} == harness,
+        'Guest image or reviewed sources differ.',
+    )
+
+
 def receipt(output: Path, name: str, inputs: dict) -> dict:
     """Reject skips and any console, guest input, base or binary substitution."""
     prefix = output / name
@@ -167,10 +208,10 @@ def receipt(output: Path, name: str, inputs: dict) -> dict:
     require(
         guest['base_sha256'] == inputs['base_sha256']
         and guest['suite'] == name
-        and guest['commit'] == inputs['agent']
-        and guest['sources']['Cargo.lock'] == inputs['lock_sha256'],
+        and guest['commit'] == inputs['agent'],
         'VM used another component, suite or Debian image.',
     )
+    verify_inputs(guest, name, inputs)
     verify_console(console, name, guest)
     observed = {
         path.removeprefix('usr/bin/'): digest
@@ -223,8 +264,60 @@ def exercise(args: argparse.Namespace, work: Path, report: dict) -> None:
             (args.output / SUMMARY).write_bytes(canonical(report))
 
 
+def _copy_receipt(source: Path, output: Path, name: str, suffix: str) -> None:
+    maximum = MAX_CONSOLE if suffix == '.log' else MAX_JSON
+    data = read(source / (name + suffix), maximum)
+    with (output / (name + suffix)).open('xb') as target:
+        target.write(data)
+
+
+def include(source: Path, output: Path, report: dict) -> None:
+    """Recheck a complete selection against the freshly assessed package set."""
+    require(source.is_dir() and not source.is_symlink(), 'Missing qualification directory.')
+    previous = document(read(source / SUMMARY, MAX_JSON))
+    selections = {'providers', 'results', 'status'}
+    expected = {key: value for key, value in report.items() if key not in selections}
+    observed = {key: value for key, value in previous.items() if key not in selections}
+    require(
+        canonical(observed) == canonical(expected),
+        'Changed package, advisory evidence, base or source revision.',
+    )
+    suites = previous.get('results')
+    providers = previous.get('providers')
+    require(
+        isinstance(suites, dict)
+        and isinstance(providers, dict)
+        and bool(suites or providers)
+        and set(suites) <= set(SUITES)
+        and set(providers) <= set(policy_providers.PROVIDERS)
+        and not set(suites).intersection(report['results'])
+        and not set(providers).intersection(report['providers']),
+        'Invalid or repeated qualification selection.',
+    )
+    expected_status = 'pass' if set(suites) == set(SUITES) else 'partial'
+    require(previous.get('status') == expected_status, 'Unfinished qualification selection.')
+
+    for name, proof in suites.items():
+        for suffix in ('.log', '.inputs.json', '.result.json'):
+            _copy_receipt(source, output, name, suffix)
+        result = receipt(output, name, report)
+        require(result == proof, 'Changed VM receipt.')
+        report['results'][name] = result
+    for name, proof in providers.items():
+        _copy_receipt(source, output, name, '.log')
+        result = policy_providers.receipt(output / (name + '.log'), name, report)
+        require(result == proof, 'Changed provider receipt.')
+        report['providers'][name] = result
+    (output / SUMMARY).write_bytes(canonical(report))
+
+
 def qualify(args: argparse.Namespace) -> None:
     """Keep failed or partial runs distinguishable from a full functional run."""
+    if args.combine:
+        require(
+            not args.suite and not args.provider,
+            'Verify existing evidence separately from new experiments.',
+        )
     if args.provider:
         require(len(set(args.provider)) == len(args.provider), 'Repeated provider suite.')
         require(
@@ -245,6 +338,7 @@ def qualify(args: argparse.Namespace) -> None:
         'lanrith': revision(ROOT),
         'base_sha256': args.base_sha256,
         'lock_sha256': file_record(args.agent / 'Cargo.lock')['sha256'],
+        'reviewed_sources': reviewed_sources(args.agent),
         'release_sha256': file_record(args.packages / 'component-release.json')['sha256'],
         'results': {},
         'providers': {},
@@ -266,7 +360,11 @@ def qualify(args: argparse.Namespace) -> None:
             for package in report['packages'].values()
             for name, digest in package['binary_sha256'].items()
         }
-        if args.suite or not args.provider:
+        if args.combine:
+            for selection_path in args.combine:
+                include(selection_path, args.output, report)
+            require(set(report['results']) == set(SUITES), 'Missing mandatory VM suite.')
+        elif args.suite or not args.provider:
             exercise(args, work, report)
         for name in args.provider:
             report['providers'][name] = policy_providers.exercise(args, work, report, name)
@@ -275,8 +373,8 @@ def qualify(args: argparse.Namespace) -> None:
     require(
         revision(args.agent) == agent and revision(ROOT) == report['lanrith'], 'Changed checkout.'
     )
-    for name in report['results']:
-        receipt(args.output, name, report)
+    for name, expected in report['results'].items():
+        require(receipt(args.output, name, report) == expected, 'Changed VM evidence.')
     for name, expected in report['providers'].items():
         require(
             policy_providers.receipt(args.output / (name + '.log'), name, report) == expected,
@@ -301,6 +399,13 @@ def main() -> None:
         help='Run only selected local provider fixtures unless suites are explicit.',
     )
     parser.add_argument('--authentik-cache', type=Path)
+    parser.add_argument(
+        '--combine',
+        action='append',
+        default=[],
+        type=Path,
+        help='Reverify a completed selection. Repeat for each independent output directory.',
+    )
     args = parser.parse_args()
     if args.authentik_cache:
         args.authentik_cache = args.authentik_cache.absolute()

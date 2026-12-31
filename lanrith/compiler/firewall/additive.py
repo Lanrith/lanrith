@@ -88,7 +88,7 @@ def _exact(
     source, target = ('reply', 'original') if reverse else ('original', 'reply')
     ingress, egress = ('iif', 'oif')
     prefix_key = ''
-    comparison = 'ct protocol udp' if reverse else 'ct protocol { tcp, udp }'
+    comparison = 'ct protocol udp' if reverse else 'ct protocol @r3_exact_transport'
     verdict = ''
     verb = 'open'
     if direction:
@@ -247,7 +247,12 @@ def _check(prefix: str, family: int, mappings: list) -> list[str]:
 
 
 def _inet(mappings: list) -> list[str]:
-    result = ['table inet lanrith {']
+    # Reuse one sealed constant across both banks, families and directions.
+    # Anonymous copies would each require a separate dump at every check.
+    result = [
+        'table inet lanrith {',
+        ' set r3_exact_transport { type inet_proto; flags constant; elements = { tcp, udp }; }',
+    ]
     if mappings:
         result.extend(transfer.declarations())
         result.extend(transfer.independent(mappings))

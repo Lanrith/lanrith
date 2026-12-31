@@ -156,6 +156,16 @@ providers and keeps its results separate. Both runs record source, package
 and binary hashes. Provider-only checks and selected guest subsets have
 partial overall status. No local receipt approves production.
 
+For long guest lists, select separate groups with repeated `--suite`
+options and a fresh output directory per group. Supply the same agent,
+base, digest and packages with a new output directory and one
+`--combine DIRECTORY` per completed group. Provider evidence can be
+included in the same review. The reviewer independently rescans the
+packages, requires identical candidate and advisory records, rejects
+duplicate or unfinished selections, and rechecks every copied console
+and receipt. A combined pass requires every guest. Preserve incomplete
+and failed attempts separately when investigating a failure.
+
 Keep the existing release pin until an attested Rust publication passes
 all component admission checks. Consult the paired agent's
 `docs/qualification.md` and `docs/physical-evidence.md` for the

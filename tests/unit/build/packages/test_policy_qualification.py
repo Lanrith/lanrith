@@ -1,5 +1,6 @@
 """Keep local policy qualification receipts tied to the tested software."""
 
+import hashlib
 import tempfile
 import unittest
 from pathlib import Path
@@ -20,14 +21,25 @@ class CandidateTests(unittest.TestCase):
     def setUp(self) -> None:
         """Write a minimal isolated guest receipt and a separate expected identity."""
         self.path = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        harness = {'qualification/vm.py': BASE, 'qualification/guest.py': LOCK}
         self.inputs = {
+            'reviewed_sources': {'workspace': {'Cargo.lock': LOCK}, 'guest': harness},
             'commands': {COMMAND: BINARY},
             'agent': AGENT,
             'base_sha256': BASE,
             'lock_sha256': LOCK,
         }
         self.guest = {
-            'files': {'usr/bin/' + COMMAND: BINARY},
+            'files': {
+                **harness,
+                'usr/bin/' + COMMAND: BINARY,
+                'init': LOCK,
+                'suite': hashlib.sha256(b'access').hexdigest(),
+            },
+            'initrd_sha256': BASE,
+            'vmlinuz': BASE,
+            'base.cpio.gz': LOCK,
+            'builder': BASE,
             'commit': AGENT,
             'base_sha256': BASE,
             'suite': 'access',
@@ -59,7 +71,14 @@ class CandidateTests(unittest.TestCase):
             runner.receipt(self.path, 'access', self.inputs)
 
         for key, value in (
-            ('files', {'usr/bin/' + COMMAND: BASE}),
+            ('files', self.guest['files'] | {'usr/bin/' + COMMAND: BASE}),
+            ('files', self.guest['files'] | {'qualification/guest.py': BASE}),
+            ('files', self.guest['files'] | {'init': BASE}),
+            ('files', self.guest['files'] | {'suite': BASE}),
+            ('builder', LOCK),
+            ('initrd_sha256', ''),
+            ('vmlinuz', 'missing'),
+            ('base.cpio.gz', 'missing'),
             ('sources', {'Cargo.lock': BINARY}),
             ('base_sha256', BINARY),
             ('commit', 'a' * 40),
@@ -71,6 +90,64 @@ class CandidateTests(unittest.TestCase):
             with self.subTest(key=key), self.assertRaises(ReleaseError):
                 runner.receipt(self.path, 'access', self.inputs)
             self.guest[key] = original
+
+    def test_combine_revalidates_each_result_and_rejects_reuse(self) -> None:
+        """A completed subset is usable only once and only for its original candidate."""
+        self.write()
+        result = runner.receipt(self.path, 'access', self.inputs)
+        report = {
+            **self.inputs,
+            'status': 'incomplete',
+            'results': {},
+            'providers': {},
+            'lanrith': 'f' * 40,
+            'production_approved': False,
+        }
+        selected = {**report, 'status': 'partial', 'results': {'access': result}}
+        target = self.path / runner.SUMMARY
+        output = self.path / 'combined'
+        output.mkdir()
+
+        for change in [
+            {'status': 'incomplete'},
+            {'lanrith': 'd' * 40},
+            {'production_approved': 0},
+            {'agent': 'a' * 40},
+            {'results': {'other': result}},
+            {'providers': {'other': result}},
+            {'status': 'pass'},
+        ]:
+            target.write_bytes(canonical(selected | change))
+            with self.subTest(change=change), self.assertRaises(ReleaseError):
+                runner.include(self.path, output, report)
+
+        target.write_bytes(canonical(selected))
+        runner.include(self.path, output, report)
+        self.assertEqual(report['results'], selected['results'])
+        self.assertEqual(report['status'], 'incomplete')
+        self.assertEqual(runner.receipt(output, 'access', report), result)
+        with self.assertRaises(ReleaseError):
+            runner.include(self.path, output, report)
+
+    def test_combine_rejects_tampered_receipts(self) -> None:
+        """Never trust a summary when its source measurements have changed."""
+        self.write()
+        result = runner.receipt(self.path, 'access', self.inputs)
+        summary = {
+            **self.inputs,
+            'status': 'partial',
+            'providers': {},
+            'results': {'access': result},
+        }
+        (self.path / runner.SUMMARY).write_bytes(canonical(summary))
+        self.console.write_bytes(b'POLICY_VM_FAIL')
+        output = self.path / 'combined'
+        output.mkdir()
+
+        report = dict(summary, status='incomplete', results={})
+        with self.assertRaises(ReleaseError):
+            runner.include(self.path, output, report)
+        self.assertFalse(report['results'])
 
     def test_rehashed_failure_or_duplicate_is_still_a_failure(self) -> None:
         """An otherwise coherent guest record may not excuse a failed or skipped case."""
