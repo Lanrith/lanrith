@@ -45,7 +45,7 @@ def _flow(family: int) -> str:
     packet = 'ip' if family == IPV4 else 'ip6'
     return (
         f'ct id . ct mark . ct original {packet} saddr . ct reply {packet} saddr . '
-        'ct protocol . ct original proto-src . ct reply proto-src'
+        'ct protocol . ct original proto-src . ct reply proto-src . ct original proto-dst'
     )
 
 
