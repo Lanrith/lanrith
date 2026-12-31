@@ -216,6 +216,7 @@ def collect(config: dict) -> tuple:
         'addresses': addresses,
     }
     projection = paths.projection(config, after, table, set(initial) & set(final), first)
+    facts['delegations'] = projection['delegations']
     return facts, projection
 
 

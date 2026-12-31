@@ -39,6 +39,7 @@ STEADY_MODULES = (
     'runtime/policy/facts.py',
     'runtime/policy/leases.py',
     'runtime/policy/paths.py',
+    'runtime/policy/provider.py',
     'runtime/radius/admission.py',
     'runtime/radius/decision.py',
     'runtime/radius/journal.py',
@@ -145,6 +146,10 @@ OPTIONAL_MODULES = {
         'runtime/policy/facts.py',
         'runtime/policy/leases.py',
         'runtime/policy/paths.py',
+        'runtime/policy/provider.py',
+        'contracts/network/wan.py',
+        'runtime/network/wan_runtime.py',
+        'runtime/metrics/query.py',
         'runtime/dhcp/kea_observer.py',
     ),
     'etc/router-policy-agent/runtime/runtime.json': (

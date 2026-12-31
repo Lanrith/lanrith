@@ -9,6 +9,8 @@ import subprocess
 import time
 from pathlib import Path
 
+from lanrith.runtime.policy import provider
+
 MAX_OBSERVATION_BYTES = 8 * 1024 * 1024
 MAX_PATHS = 4096
 IPV4 = 4
@@ -119,23 +121,30 @@ def _usable(row: dict) -> set:
     }
 
 
+def _available(config: dict, name: str, row: dict) -> bool:
+    if name == config['wan'] and config.get('provider', {}).get('pppoe'):
+        return (
+            {'UP', 'LOWER_UP'}.issubset(row.get('flags', []))
+            and row.get('link_type') == 'ppp'
+            and 'master' not in row
+        )
+    return _up(row)
+
+
 def _external(config: dict, links: dict, family: int, table: list) -> bool:
     wan = config['wan']
     interface = links.get(wan, {})
-    if not _up(interface) or wan not in config['interfaces']:
+    if not _available(config, wan, interface) or wan not in config['interfaces']:
         return False
     assigned = _usable(interface)
-    expected = {ip.ip_interface(address).ip for address in config['wan_addresses']}
-    configured = {address for address in expected if address.version == family}
-    if not configured or not configured <= assigned:
-        return False
     defaults = [row for row in table if row['dst'] == 'default']
     if len(defaults) != 1:
         return False
     route = defaults[0]
     return (
         route.get('dev') == wan
-        and route.get('gateway') in config['gateway']
+        and route.get('type', 'unicast') == 'unicast'
+        and provider.external(config, family, assigned, route)
         and not route.get('flags')
         and 'nexthops' not in route
     )
@@ -261,14 +270,22 @@ def projection(config: dict, links: dict, tables: dict, names: set, sampled: dic
     """Classify a peer only on an independently verified active path."""
     if sum(len(rows) for rows in tables.values()) > MAX_PATHS:
         raise ValueError
+    config, leases, missing_provider = provider.resolved(config, links, sampled)
     topology = config['topology']
     generation = topology['generation']
     current = {
         name: {'index': links[name]['ifindex'], 'incarnation': generation}
         for name in config['interfaces']
-        if name in links and _up(links[name])
+        if name in links and _available(config, name, links[name])
     }
     selected, protected = _networks(config, links, tables, names)
+    if config['wan'] in current:
+        current[config['wan']]['incarnation'] = provider.incarnation(config, tables)
+    reserved = [ip.ip_network(n) for n in (config.get('observation') or {}).get('pools', [])]
+    for translator in config.get('translators', []):
+        reserved.extend(map(ip.ip_network, translator['routes']))
+        reserved.extend(ip.ip_network(row['prefix']) for row in translator['mappings'])
+    protected.extend(set(reserved))
     online = False
     for family in FAMILIES:
         if not _external(config, links, family, tables[family]):
@@ -280,7 +297,7 @@ def projection(config: dict, links: dict, tables: dict, names: set, sampled: dic
     if len(selected) > MAX_PATHS:
         raise ValueError
     mappings, unsupported = _mappings(config, links, tables)
-    identity = json.dumps([current, selected, online, mappings], sort_keys=True).encode()
+    identity = json.dumps([current, selected, online, mappings, leases], sort_keys=True).encode()
     return {
         'schema': 1,
         'topology_generation': generation,
@@ -289,8 +306,12 @@ def projection(config: dict, links: dict, tables: dict, names: set, sampled: dic
         'interfaces': current,
         'routes': selected,
         'mappings': mappings,
+        'delegations': leases,
         'wan_online': online,
-        'unsupported_paths': len(topology['networks']) - len(names) + unsupported,
+        'unsupported_paths': len(topology['networks'])
+        - len(names)
+        + unsupported
+        + missing_provider,
     }
 
 

@@ -8,7 +8,7 @@ import re
 from lanrith.compiler import intent
 from lanrith.compiler.directory import directory_config
 from lanrith.compiler.firewall import additive as firewall
-from lanrith.compiler.network import uplink
+from lanrith.compiler.network import live, uplink
 from lanrith.compiler.policy import additive_units
 from lanrith.compiler.radius import scopes
 from lanrith.compiler.translation import translation, tun_policy
@@ -169,7 +169,7 @@ def _topology(value: dict, generation: int) -> dict:
             'namespace' in network
             or not network.get('forwarding', True)
             or network.get('role') == 'management'
-            or not network.get('addresses')
+            or (not network.get('addresses') and 'gua_subnet_id' not in network)
         ):
             continue
         parent = value['hardware']['interfaces'][network['interface']]['name']
@@ -184,8 +184,9 @@ def _topology(value: dict, generation: int) -> dict:
                     'vlan': network.get('vlan', 0),
                 },
                 'prefixes': sorted(
-                    {str(ipaddress.ip_interface(a).network) for a in network['addresses']}
+                    {str(ipaddress.ip_interface(a).network) for a in network.get('addresses', [])}
                 ),
+                **({'subnet_id': network['gua_subnet_id']} if 'gua_subnet_id' in network else {}),
             }
         )
     names = {n['link']['network'] for n in networks}
@@ -275,8 +276,17 @@ def render(value: dict, rules: str, backend: str, retained: dict | None = None) 
         'nas_interval_ms': settings.get('nas_interval_ms', 60000),
         'capacity': settings.get('capacity', 16384),
     }
+    provider = live.manifest(value)
     revision = canonical(
-        [rules, extension, installation, identity['radius'], directory['ca_file'], translators]
+        [
+            rules,
+            extension,
+            installation,
+            identity['radius'],
+            directory['ca_file'],
+            translators,
+            provider,
+        ]
     )
     installation['owner_revision'] = hashlib.sha256(revision).hexdigest()
     facts = {
@@ -285,6 +295,8 @@ def render(value: dict, rules: str, backend: str, retained: dict | None = None) 
         'translators': translators,
         'topology': topology,
         'wan': uplink.links(value).logical,
+        'provider': provider,
+        'withdrawal_ms': installation['timing'].get('withdrawal_ms', 2000),
         'subnets': {
             str(network['dhcp4']['id']): name
             for name, network in value['networks'].items()
