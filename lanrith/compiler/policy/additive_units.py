@@ -103,7 +103,8 @@ def render(value: dict, mode: str, directory: dict) -> dict:
         READER + '.service': _worker(
             READER,
             READER + ' serve',
-            f'SupplementaryGroups={READER}\nLoadCredential=bind-password:{password}\n'
+            (_socket(READER) if mode == 'enforce' else '')
+            + f'SupplementaryGroups={READER}\nLoadCredential=bind-password:{password}\n'
             f'LoadCredential=ca.pem:{ca}\n'
             'InaccessiblePaths=-/var/lib/lanrith -/run/lanrith-radius -/var/lib/router-policy-v3\n',
         ),

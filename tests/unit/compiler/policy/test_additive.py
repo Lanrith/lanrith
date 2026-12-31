@@ -72,6 +72,7 @@ class AdditiveTests(unittest.TestCase):
             'InaccessiblePaths=-/var/lib/router-policy-v3',
             files[UNITS + 'router-policy-reconcile.service'],
         )
+        self.assertNotIn('RuntimeDirectory=', files[UNITS + 'router-policy-reader.service'])
         self.assertIn(
             'LoadCredential=bind-password:', files[UNITS + 'router-policy-reader.service']
         )
@@ -98,6 +99,9 @@ class AdditiveTests(unittest.TestCase):
         self.assertNotIn('implicit_restrictions', files[CONFIG])
         helper = files[UNITS + 'router-policy-helper.service']
         self.assertIn('CAP_NET_ADMIN', helper)
+        self.assertIn(
+            'RuntimeDirectory=router-policy-reader', files[UNITS + 'router-policy-reader.service']
+        )
         self.assertNotIn('lanrith-records', helper)
         self.assertIn('lanrith-records', files[UNITS + 'router-policy-collector.service'])
         self.assertIn('Before=sleep.target', files[UNITS + 'router-policy-before-sleep.service'])
