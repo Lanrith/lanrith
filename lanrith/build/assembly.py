@@ -1654,6 +1654,12 @@ def measured_policy_digest(uki: Path) -> str:
     return measured_boot.policy_digest(bytes.fromhex(entry['hash']))
 
 
+def verify_update_uki(uki: Path, policy: dict) -> None:
+    """Bind a candidate to the measured boot policy before authorizing its manifest."""
+    observation = measured_boot.verify(uki, policy, calculate=measured_policy_digest)
+    require(observation['signatures'] == 1, 'The UKI authorizes additional TPM unlock phases.')
+
+
 def update_payload(destination: Path, identity: dict, output: Path) -> dict:
     """Copy the checked steady-update partition artifacts into the release directory."""
     return _payload(destination, identity, output, recovery=False)
@@ -1763,10 +1769,7 @@ def _payload(destination: Path, identity: dict, output: Path, *, recovery: bool)
     )
     policy = json.loads((destination / 'mkosi.extra/usr/share/lanrith/installed.json').read_bytes())
     if not recovery and policy.get('tpm_policy'):
-        observation = measured_boot.verify(
-            output / selected['uki'], policy['tpm_policy'], calculate=measured_policy_digest
-        )
-        require(observation['signatures'] == 1, 'The UKI authorizes additional TPM unlock phases.')
+        verify_update_uki(output / selected['uki'], policy['tpm_policy'])
     with disks[0].open('rb') as raw:
         for artifact in manifest['artifacts']:
             if artifact['role'] not in GUIDS:
