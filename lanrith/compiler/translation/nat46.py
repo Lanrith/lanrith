@@ -416,8 +416,7 @@ def render(value: dict) -> dict:
     """Generate the TAYGA configuration and the NAT46 runtime manifest."""
     if not component(value):
         return {}
-    manifests = translation.manifests(value, access_backend='legacy')
-    manifest = next(c for c in manifests if c['component'] == 'nat46')
+    manifest = next(c for c in translation.manifests(value) if c['component'] == 'nat46')
     policy_dependency = (
         ' lanrith-policy-guards.service'
         if value.get('identity', {}).get('policy', {}).get('enabled', False)
@@ -434,9 +433,9 @@ def render(value: dict) -> dict:
         f'After=lanrith-nat46-network.service nftables.service{policy_dependency}\n'
         'BindsTo=lanrith-nat46-network.service nftables.service\n'
         '[Service]\nUser=lanrith-nat46\nGroup=lanrith-nat46\n'
-        'ExecStart=/usr/sbin/tayga --nodetach --config /etc/tayga-nat46.conf\n'
+        'ExecStart=/usr/lib/lanrith/tayga-internal --nodetach --config /etc/tayga-nat46.conf\n'
         'Restart=on-failure\nRestartSec=2s\nNoNewPrivileges=yes\n'
-        'MemoryMax=128M\nMemorySwapMax=0\nTasksMax=16\nLimitNOFILE=256\n'
+        'MemoryMax=128M\nMemorySwapMax=0\nTasksMax=65\nLimitNOFILE=256\n'
         'CapabilityBoundingSet=\nProtectSystem=strict\nProtectHome=yes\nPrivateTmp=yes\n'
         'RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6\n'
         'DevicePolicy=closed\nDeviceAllow=/dev/net/tun rw\n'

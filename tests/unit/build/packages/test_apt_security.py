@@ -273,18 +273,18 @@ class AptSecurityTests(unittest.TestCase):
 
     def test_each_debian_build_stage_is_patched_before_its_first_apt_call(self) -> None:
         """Each debian build stage is patched before its first APT call."""
-        count = 0
+        apt_stages = []
         for recipe in (ROOT / 'builders').rglob('Containerfile'):
             text = recipe.read_text()
             for stage in text.split('\nFROM ')[1:]:
                 if 'apt-get' in stage:
-                    count += 1
+                    apt_stages.append(recipe.parent.name)
 
                     self.assertLess(
                         stage.index('/bin/sh /opt/lanrith-apt-bootstrap/install.sh'),
                         stage.index('apt-get'),
                     )
-        self.assertEqual(count, 3)
+        self.assertEqual(apt_stages, ['mkosi'])
 
         script = (ROOT / 'builders/install-apt-security.sh').read_text()
 
@@ -434,7 +434,9 @@ class HostedAptSecurityTests(unittest.TestCase):
         inputs = base.locks(ROOT / 'builders/build-inputs.lock')
         docker = build_tool('docker')
         distribution = 'trixie'
-        for image in sorted({inputs['MKOSI_BUILDER_OCI'], inputs['TAYGA_BUILDER_OCI']}):
+        images = {value for key, value in inputs.items() if key.endswith('_BUILDER_OCI')}
+        self.assertTrue(images)
+        for image in sorted(images):
             with (
                 self.subTest(image=image),
                 tempfile.TemporaryDirectory(prefix='lanrith-apt-probe.') as temporary,

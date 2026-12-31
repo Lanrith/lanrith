@@ -19,7 +19,6 @@ NETLINK_ERROR_HEADER_BYTES = 20
 NETLINK_ERROR = 2
 IFF_TUN = 0x0001
 IFF_MULTI_QUEUE = 0x0100
-IFF_NO_PI = 0x1000
 IFF_TUN_EXCL = 0x8000
 
 
@@ -43,7 +42,7 @@ def existing(manifest: dict, uid: int) -> int | None:
             and data.get('type') == 'tun'
             and data.get('user') in (uid, 'lanrith-' + name)
             and data.get('persist') is True
-            and data.get('multi_queue', False) is manifest['multi_queue']
+            and data.get('multi_queue') is True
             and link.get('ifalias') == 'lanrith-' + name + ':' + manifest['config_sha256'],
             'Refusing an unowned or mismatched translation interface.',
         )
@@ -77,7 +76,7 @@ def create_link(manifest: dict, uid: int) -> int:
     """Create the declared TUN link with the selected owner and return its interface index."""
     # TAYGA 0.9.7 always attaches with IFF_MULTI_QUEUE, even with zero workers.
     name = manifest['interface']
-    flags = IFF_TUN | IFF_TUN_EXCL | (IFF_MULTI_QUEUE if manifest['multi_queue'] else IFF_NO_PI)
+    flags = IFF_TUN | IFF_TUN_EXCL | IFF_MULTI_QUEUE
 
     # Publish persistence only after ownership and alias are installed. An exception
     # before then closes the last descriptor and removes this new device.

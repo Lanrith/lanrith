@@ -62,7 +62,6 @@ RUN apt-get update \
       systemd-journal-remote \
       swtpm \
       shim-signed \
-      tayga \
       avahi-daemon \
       binutils \
       unbound \

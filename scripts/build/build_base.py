@@ -74,26 +74,20 @@ def locks(path: Path) -> dict:
     return values
 
 
-def image(component: str, work: Path, inputs: dict) -> str:
-    """Build or reuse the selected component image and record its cache identity."""
-    require(component in ('mkosi', 'tayga'), 'Unknown source builder.')
-    context = work / ('context-' + component)
-    shutil.copytree(PROJECT / 'builders' / component, context)
-    if component == 'mkosi':
-        ids_package.stage(PROJECT, context)
+def image(work: Path, inputs: dict) -> str:
+    """Build or reuse the mkosi image and record its cache identity."""
+    context = work / 'context-mkosi'
+    shutil.copytree(PROJECT / 'builders/mkosi', context)
+    ids_package.stage(PROJECT, context)
     apt_security.stage(PROJECT, context, 'trixie')
     values = {
         key: value
         for key, value in inputs.items()
-        if key
-        in (component.upper() + '_BUILDER_OCI', 'DEBIAN_SNAPSHOT', 'DEBIAN_SECURITY_SNAPSHOT')
+        if key in ('MKOSI_BUILDER_OCI', 'DEBIAN_SNAPSHOT', 'DEBIAN_SECURITY_SNAPSHOT')
     }
-    if component == 'mkosi':
-        values['RELEASE_GO_IMAGE'] = json.loads(
-            (PROJECT / 'builders/mkosi/go-toolchain.json').read_bytes()
-        )['go_image']
-    else:
-        values.update(locks(PROJECT / 'builders' / (component + '-source.lock')))
+    values['RELEASE_GO_IMAGE'] = json.loads(
+        (PROJECT / 'builders/mkosi/go-toolchain.json').read_bytes()
+    )['go_image']
     identifier = hashlib.sha256(
         canonical(
             {
@@ -109,8 +103,8 @@ def image(component: str, work: Path, inputs: dict) -> str:
             }
         )
     ).hexdigest()
-    tag = 'lanrith-' + component + ':' + identifier
-    if build_cache.reuse_image(component, tag):
+    tag = 'lanrith-mkosi:' + identifier
+    if build_cache.reuse_image('mkosi', tag):
         return tag
     argv = [
         'docker',
@@ -124,11 +118,11 @@ def image(component: str, work: Path, inputs: dict) -> str:
         tag,
     ]
     argv += build_resources.arguments()
-    argv += build_cache.image_arguments(component)
+    argv += build_cache.image_arguments('mkosi')
     for key, value in sorted(values.items()):
         argv += ['--build-arg', key + '=' + value]
     run(*argv, str(context))
-    build_cache.record_image(component, tag)
+    build_cache.record_image('mkosi', tag)
     return tag
 
 
@@ -248,7 +242,7 @@ def compile_packages(args: Namespace, selection: dict, inputs: dict) -> str:
     (packages / 'security-diagnostics/snapshot-metadata.json').write_bytes(
         canonical(metadata_transports)
     )
-    builder = image('mkosi', args.work, inputs)
+    builder = image(args.work, inputs)
     extract_packages(builder, packages)
     # Exercise the pinned updater interface with the exact mkosi tools.
     run(
@@ -305,7 +299,7 @@ def compile_packages(args: Namespace, selection: dict, inputs: dict) -> str:
         'pin.json',
         assessment['binary_sha256']['prometheus-node-exporter'],
     )
-    extract_packages(image('tayga', args.work, inputs), packages)
+
     # Retain public package outputs and the exact tools before filesystem
     # assembly, so a later failure can be reproduced without recompilation.
     checkpoint = {

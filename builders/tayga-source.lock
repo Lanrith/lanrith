@@ -1,8 +1,0 @@
-# Upstream includes the UDP checksum fix in apalrd/tayga#201. Keep this
-# package separate from Debian TAYGA for the retained legacy backend.
-TAYGA_SOURCE_URL=https://github.com/apalrd/tayga.git
-TAYGA_SOURCE_REF=0.9.7
-TAYGA_SOURCE_COMMIT=64d331fab3830d80fd4e55d73d85b69ebd1c2c38
-TAYGA_DEBIAN_VERSION=0.9.7-1
-TAYGA_PACKAGE=lanrith-tayga-internal
-TAYGA_BINARY=/usr/lib/lanrith/tayga-internal

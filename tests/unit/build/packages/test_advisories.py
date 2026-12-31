@@ -8,7 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from lanrith.build.packages import advisories
+from lanrith.build.packages import advisories, published
 from lanrith.contracts.release.release import ReleaseError
 from scripts.build import custom_packages
 from scripts.security import security_audit
@@ -25,7 +25,8 @@ class AdvisoryTests(unittest.TestCase):
         ]
         unfixed = {'ghsa_id': 'GHSA-unfixed', 'vulnerabilities': [{'patched_versions': None}]}
         feed.append(unfixed)
-        pins = {'vpp_version': '26.10-release', 'vpp': {}}
+        pins = json.loads(published.LOCK.read_bytes())
+        pins['vpp'] = {}
 
         with patch.object(custom_packages, '_advisory_feed', side_effect=[[], feed]):
             reports = custom_packages.upstream_reviews(pins, Path())

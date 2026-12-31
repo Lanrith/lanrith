@@ -311,7 +311,7 @@ def manifests(value: dict, retained: dict | None = None) -> list:
     """Add router attachment names to each NAT64 manifest."""
     return [
         {**item, 'attachments': attachments(value)}
-        for item in translation.manifests(value, retained, access_backend='legacy')
+        for item in translation.manifests(value, retained)
         if item['component'] == 'nat64'
     ]
 
@@ -372,11 +372,7 @@ def render(value: dict, retained: dict | None = None) -> dict:
                         'configuration_file': '/run/lanrith-'
                         + manifest['interface']
                         + '/tayga.conf',
-                        'executable': (
-                            '/usr/lib/lanrith/tayga-internal'
-                            if manifest['interface'] == 'nat64-internal'
-                            else '/usr/sbin/tayga'
-                        ),
+                        'executable': '/usr/lib/lanrith/tayga-internal',
                         'username': 'lanrith-' + manifest['interface'],
                         **(
                             {

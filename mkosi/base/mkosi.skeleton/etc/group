@@ -66,6 +66,5 @@ discovery-bridge:x:985:discovery-bridge-collector,discovery-bridge-publisher
 discovery-bridge-collector:x:984:
 discovery-bridge-publisher:x:983:
 admin:x:982:
-tayga:x:981:
 router-policy-reader:x:980:
 router-policy-operator:x:979:

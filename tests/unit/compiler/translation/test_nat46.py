@@ -139,7 +139,7 @@ class Nat46Tests(unittest.TestCase):
 
     def test_foreign_interface_is_not_adopted_or_removed(self) -> None:
         """Foreign interface is not adopted or removed."""
-        manifest = {'config_sha256': '0' * 64, 'multi_queue': True}
+        manifest = {'config_sha256': '0' * 64}
         for link in (
             {'ifname': 'nat46', 'linkinfo': {'info_kind': 'dummy'}},
             {
@@ -162,11 +162,12 @@ class Nat46Tests(unittest.TestCase):
             ):
                 translation_runtime.existing(manifest, 20)
 
-    def test_exclusive_tun_creation_matches_the_selected_tayga_binary(self) -> None:
-        """Only the native NAT46 service needs a multi-queue TUN with packet information."""
-        for backend, expected_flags in (('tun', 0x8101), ('legacy', 0x9001)):
+    def test_tayga_uses_exclusive_multi_queue_tun_with_packet_information(self) -> None:
+        """Both backends attach the published translator to the same kind of TUN."""
+        for backend in ('tun', 'legacy'):
             files = config.render(declaration(), access_backend=backend)
             manifest = json.loads(files['usr/share/lanrith/nat46.json'])
+            unit = files['usr/lib/systemd/system/lanrith-nat46.service']
 
             with (
                 self.subTest(backend=backend),
@@ -177,9 +178,10 @@ class Nat46Tests(unittest.TestCase):
             ):
                 translation_runtime.create_link(manifest, 20)
 
+            self.assertIn('ExecStart=/usr/lib/lanrith/tayga-internal ', unit)
             self.assertEqual(
                 ioctl.call_args_list[0].args[1:],
-                (0x400454CA, struct.pack('16sH', b'nat46', expected_flags)),
+                (0x400454CA, struct.pack('16sH', b'nat46', 0x8101)),
             )
 
     def test_render_is_independent_of_nat64_and_preserves_all_maps(self) -> None:
@@ -198,7 +200,7 @@ class Nat46Tests(unittest.TestCase):
             'CapabilityBoundingSet=\n', files['usr/lib/systemd/system/lanrith-nat46.service']
         )
         self.assertIn(
-            'MemoryMax=128M\nMemorySwapMax=0\nTasksMax=16\nLimitNOFILE=256\n',
+            'MemoryMax=128M\nMemorySwapMax=0\nTasksMax=65\nLimitNOFILE=256\n',
             files['usr/lib/systemd/system/lanrith-nat46.service'],
         )
         changed = copy.deepcopy(raw)

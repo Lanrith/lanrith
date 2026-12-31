@@ -30,7 +30,6 @@ from lanrith.build.packages import (
 )
 from lanrith.build.packages.sbom import go_modules
 from lanrith.contracts.release.release import canonical, file_record, require
-from scripts.build.build_base import locks
 
 if TYPE_CHECKING:
     from typing import Unpack
@@ -48,18 +47,20 @@ def run(
     return subprocess.run(arguments, check=True, stdin=subprocess.DEVNULL, **kwargs)
 
 
-def _package_exporter(work: Path, output: Path, version: str, component: str) -> Path:
-    name = 'prometheus-' + component
+def _package_binary(binary: Path, output: Path, version: str, name: str, target: str) -> Path:
     with tempfile.TemporaryDirectory(prefix='lanrith-package.') as temporary:
         root = Path(temporary)
         (root / 'DEBIAN').mkdir()
-        (root / 'usr/bin').mkdir(parents=True)
-        (root / ('usr/share/doc/' + name)).mkdir(parents=True)
-        shutil.copyfile(work / component.replace('-', '_'), root / ('usr/bin/' + name))
-        (root / ('usr/bin/' + name)).chmod(0o755)
-        shutil.copyfile(work / 'LICENSE', root / ('usr/share/doc/' + name + '/copyright'))
-        if (work / 'NOTICE').is_file():
-            shutil.copyfile(work / 'NOTICE', root / ('usr/share/doc/' + name + '/NOTICE'))
+        installed = root / target
+        installed.parent.mkdir(parents=True)
+        shutil.copyfile(binary, installed)
+        installed.chmod(0o755)
+
+        docs = root / 'usr/share/doc' / name
+        docs.mkdir(parents=True)
+        shutil.copyfile(binary.parent / 'LICENSE', docs / 'copyright')
+        if (binary.parent / 'NOTICE').is_file():
+            shutil.copyfile(binary.parent / 'NOTICE', docs / 'NOTICE')
         (root / 'DEBIAN/control').write_text(
             f'Package: {name}\nVersion: {version}\nArchitecture: amd64\n'
             'Maintainer: Lanrith <maintainers@lanrith.org>\nSection: net\nPriority: optional\n'
@@ -140,11 +141,9 @@ def upstream_reviews(pins: dict, output: Path) -> dict:
             reports[component]['upstream_version'] = pins['vpp_version']
             continue
 
-        pin = locks(ROOT / 'builders/tayga-source.lock')
+        pin = pins['tayga']
         fixes = {
-            identity: [
-                {'fixed_tag': pin['TAYGA_SOURCE_REF'], 'fixed_commit': pin['TAYGA_SOURCE_COMMIT']}
-            ]
+            identity: [{'fixed_tag': pin['tag'], 'fixed_commit': pin['commit']}]
             for identity in ('GHSA-gpxq-j6rf-wcw5', 'GHSA-jw75-v248-rq8f')
         }
         advisories.source_coverage(records, fixes)
@@ -153,6 +152,26 @@ def upstream_reviews(pins: dict, output: Path) -> dict:
     for pin in pins['vpp'].values():
         published.fetch(pin, output / pin['url'].rsplit('/', 1)[1])
     return reports
+
+
+def stage_tayga(work: Path, output: Path, pin: dict) -> dict:
+    """Package the verified upstream executable and license for every translator."""
+    binary = published.fetch(pin['binary'], work / 'tayga-internal')
+    published.fetch(pin['license'], work / 'LICENSE')
+    package = _package_binary(
+        binary,
+        output,
+        pin['package_version'],
+        'lanrith-tayga-internal',
+        'usr/lib/lanrith/tayga-internal',
+    )
+    return {
+        'distribution': 'upstream-release',
+        'source_commit': pin['commit'],
+        'vendor_tag': pin['tag'],
+        'package_sha256': file_record(package)['sha256'],
+        'binary_sha256': {binary.name: file_record(binary)['sha256']},
+    }
 
 
 def _stage_exporter(work: Path, output: Path, scanner: str, component: str) -> dict:
@@ -164,8 +183,8 @@ def _stage_exporter(work: Path, output: Path, scanner: str, component: str) -> d
             published.current_release(component, pin['tag'], run) == 'awaiting-upstream',
             'Review the newer exporter release for outstanding dependency findings.',
         )
-    package = _package_exporter(work, output, pin['package_version'], component)
     name = 'prometheus-' + component
+    package = _package_binary(binary, output, pin['package_version'], name, 'usr/bin/' + name)
     return {
         'distribution': 'upstream-release',
         'source_commit': pin['commit'],
@@ -378,6 +397,7 @@ def main() -> None:
         work = Path(temporary)
         reports = _scan_component_packages(work, args.output, scanner)
         reports.update(upstream_reviews(pins, args.output))
+        reports['tayga-internal'].update(stage_tayga(work, args.output, pins['tayga']))
         for component in ('node-exporter', 'chrony-exporter'):
             component_work = work / component
             component_work.mkdir()

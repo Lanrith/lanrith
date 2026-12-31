@@ -40,6 +40,7 @@
     "rustc",
     "samba",
     "systemd-ukify",
+    "tayga",
     "telnetd",
     "tftpd",
     "vsftpd",

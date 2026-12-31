@@ -158,11 +158,7 @@ def _nat64_guest_configuration() -> tuple[dict, bool, list, list]:
         )
     value = config.normalize(value)
     manifests = nat64.manifests(value)
-    other = [
-        m
-        for m in translation.manifests(value, access_backend='legacy')
-        if m['component'] == 'nat46'
-    ]
+    other = [m for m in translation.manifests(value) if m['component'] == 'nat46']
     return value, combined, manifests, other
 
 
@@ -305,7 +301,7 @@ def _start_reference_services(
         streams.append(stream)
         processes.append(
             subprocess.Popen(
-                ['/usr/sbin/tayga', '--nodetach', '--config', manifest['config']],
+                ['/usr/lib/lanrith/tayga-internal', '--nodetach', '--config', manifest['config']],
                 user=account.pw_uid,
                 group=account.pw_gid,
                 extra_groups=[],
@@ -481,7 +477,7 @@ def _check_allocator_identity(processes: list, manifests: list, checks: list) ->
             child
             for child in children
             if Path('/proc', child, 'exe').exists()
-            and Path('/proc', child, 'exe').resolve().name in ('tayga', 'tayga-internal')
+            and Path('/proc', child, 'exe').resolve() == Path('/usr/lib/lanrith/tayga-internal')
         ]
         check_fixture(len(children) == 1)
         status = Path('/proc', children[0], 'status').read_text()

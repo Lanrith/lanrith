@@ -33,7 +33,7 @@
     "tayga": {
       "release": "https://github.com/apalrd/tayga/releases/tag/0.9.7",
       "repository": "apalrd/tayga",
-      "review": "source, patches, native behavior and security",
+      "review": "release assets, digests, native behavior and security",
       "tag": "0.9.7"
     },
     "unbound": {
