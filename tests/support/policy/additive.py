@@ -13,7 +13,9 @@ def site() -> dict:
     identity = value['identity']
     identity['directories'] = declaration()['identity']['directories']
     identity['directories']['directory'].update(
-        url='ldaps://ldap.example.test', addresses=['192.168.10.30']
+        url='ldaps://ldap.example.test',
+        addresses=['192.168.10.30'],
+        bind_dn='cn=policy-reader,ou=users,dc=example,dc=test',
     )
     identity['additive'] = {
         'schema': 1,
@@ -26,19 +28,19 @@ def site() -> dict:
         'mapping': {
             'devices': {
                 'scope': 'subtree',
-                'class': 'inetOrgPerson',
+                'class': 'user',
                 'dn': 'ou=users,dc=example,dc=test',
             },
             'groups': {
                 'scope': 'subtree',
-                'class': 'groupOfNames',
+                'class': 'group',
                 'dn': 'ou=groups,dc=example,dc=test',
             },
             'id': 'uid',
             'enrollment': {'name': 'lanrithEnrollment', 'value': 'mab'},
             'key': 'macAddress',
             'mac': 'macAddress',
-            'active': 'lanrithActive',
+            'active': 'ak-active',
             'members': 'member',
             'backlinks': 'memberOf',
             'policy': 'lanrithPolicy',
