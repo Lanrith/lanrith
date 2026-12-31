@@ -2,7 +2,7 @@
 
 import re
 
-from lanrith.compiler.radius import observation
+from lanrith.compiler.radius import observation, scopes
 from lanrith.contracts.release.release import canonical
 
 PREFIX = 'etc/freeradius/3.0/'
@@ -26,24 +26,41 @@ ACCT_FIELDS = (
 
 def _condition(scope: dict) -> str:
     conditions = ['"%{client:shortname}" == "' + scope['nas'] + '"']
-    if 'port' in scope:
+    conditions.append('!&request:NAS-Port-Type[1]')
+    if scope['kind'] == 'wired_mab':
         conditions.extend(
             [
-                f'&request:NAS-Port == {scope["port"]}',
                 '!&request:NAS-Port[1]',
                 '(!&request:NAS-Port-Type || &request:NAS-Port-Type == Ethernet)',
             ]
         )
-    if 'ssid' in scope:
-        # Called-Station-Id contains an optional 17-byte BSSID and colon.
-        ssid = scope['ssid'].encode().hex()
+        if 'port' in scope:
+            conditions.append(f'&request:NAS-Port == {scope["port"]}')
+    else:
         conditions.extend(
             [
-                '&request:Called-Station-Id',
                 '!&request:Called-Station-Id[1]',
-                '"%{hex:&request:Called-Station-Id}" =~ /^([0-9a-f]{34}3a)?' + ssid + '$/i',
+                (
+                    '(!&request:NAS-Port-Type || &request:NAS-Port-Type == Wireless-802.11 || '
+                    '&request:NAS-Port-Type == Wireless-Other)'
+                ),
             ]
         )
+        if 'ssid' in scope:
+            # Only the constant BSSID grammar is a pattern. Compare the
+            # owner-provided SSID as exact bytes, including punctuation.
+            ssid = scope['ssid'].encode().hex()
+            called = '"%{hex:&request:Called-Station-Id}"'
+            conditions.extend(
+                [
+                    '&request:Called-Station-Id',
+                    (
+                        f'({called} =~ /^{ssid}$/i || '
+                        f'(&request:Called-Station-Id =~ /^{scopes.BSSID}:/ && '
+                        f'{called} =~ /^[0-9a-f]{{34}}3a{ssid}$/i))'
+                    ),
+                ]
+            )
     return ' && '.join(conditions)
 
 

@@ -1,6 +1,7 @@
 """Resolve independent RADIUS admission scopes against the owner topology."""
 
 import ipaddress
+import re
 
 from lanrith.compiler import intent
 from lanrith.compiler.network import selectors
@@ -22,6 +23,18 @@ FIELDS = {
 }
 MAX_VLAN = 4094
 MAX_SSID = 32
+# Called-Station-Id may carry a literal SSID or a six-octet BSSID,
+# a colon and the SSID. The compiler and FreeRADIUS use the same grammar.
+BSSID = '(([0-9a-fA-F]{2}-){5}|([0-9a-fA-F]{2}:){5})[0-9a-fA-F]{2}'
+
+
+def _unambiguous(keys: set) -> None:
+    for nas, selector in keys:
+        if isinstance(selector, str) and (prefix := re.match(BSSID + ':', selector)):
+            require(
+                (nas, selector[prefix.end() :]) not in keys,
+                'Ambiguous BSSID-prefixed RADIUS SSID.',
+            )
 
 
 def _attachment(scope: dict, client: dict) -> tuple:
@@ -142,6 +155,7 @@ def resolve(value: dict) -> dict:
             'networks': networks,
             'kind': client['kind'],
         }
+    _unambiguous(keys)
     require(
         {name for name, _ in keys} == set(clients), 'Every NAS must select an admission policy.'
     )

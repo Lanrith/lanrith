@@ -58,6 +58,22 @@ class ScopedAdmissionTests(unittest.TestCase):
         with self.assertRaises(ReleaseError):
             render.normalize(owner)
 
+    def test_literal_and_prefixed_ssids_cannot_select_different_policies(self) -> None:
+        """Reject both prefix spellings regardless of the order of the scopes."""
+        for prefix in ['02-00-00-00-00-01:', '02:00:00:00:00:01:']:
+            for first, second in [('wifi-camera', 'wifi-guest'), ('wifi-guest', 'wifi-camera')]:
+                owner = scoped()
+                rules = owner['identity']['radius']['admission']['scopes']
+                rules[first]['ssid'] = prefix + rules[second]['ssid']
+
+                with self.subTest(prefix=prefix, first=first), self.assertRaises(ReleaseError):
+                    render.normalize(owner)
+
+        owner = scoped()
+        rules = owner['identity']['radius']['admission']['scopes']
+        rules['wifi-camera']['ssid'] = 'ordinary-literal!:Guest'
+        render.normalize(owner)
+
     def test_fixed_strips_dynamic_requires_and_only_reject_can_admit_locally(self) -> None:
         """Malformed positives, challenges and cold timeouts cannot invoke the local service."""
         fixed = self.scopes['fixed']
