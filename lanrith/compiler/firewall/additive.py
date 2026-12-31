@@ -13,6 +13,7 @@ GATE_ORDER = BANKS + BANKS
 IPV4 = 4
 FAMILIES = (IPV4, 6)
 FLOW_LIMIT = 32768
+DYNAMIC_CONNECTIONS = 8192
 ELEMENT_LIMIT = 16384
 DYNAMIC = '0xa0000000'
 DELIVERY = '0xb0000000'
@@ -274,6 +275,10 @@ def _inet(mappings: list) -> list[str]:
         '  ct zone != 0 return',
         '  ct state invalid,untracked return',
         '  ct state related meta l4proto != { icmp, ipv6-icmp } return',
+        # One connection budget spans families, interfaces and bank switches.
+        # Independent decisions finish before fallback. A full budget refuses
+        # only new attempts and never removes an existing connection.
+        f'  ct state new ct mark 0 ct count over {DYNAMIC_CONNECTIONS} return',
     ]
     for bank in GATE_ORDER:
         for family in FAMILIES:

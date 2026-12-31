@@ -153,6 +153,16 @@ class AdditiveTests(unittest.TestCase):
         with self.assertRaises(ReleaseError):
             render.render(value)
 
+    def test_connection_capacity_is_shared_between_banks(self) -> None:
+        """Keep one admission ceiling in front of all dynamic branches."""
+        program = extension(['lan0', 'lan1'])
+        ceiling = 'ct state new ct mark 0 ct count over 8192 return'
+
+        self.assertEqual(program.count('ct count over'), 1)
+        fallback = program.split('chain r3_fallback {', 1)[1]
+        self.assertLess(fallback.index(ceiling), fallback.index('@r3_a_gate'))
+        self.assertLess(fallback.index(ceiling), fallback.index('@r3_b_gate'))
+
     def test_shared_prefix_never_authorizes_on_its_own(self) -> None:
         """Every lookup must check the device and service, then erase a missed classifier."""
         lines = extension(['lan0', 'lan1']).splitlines()

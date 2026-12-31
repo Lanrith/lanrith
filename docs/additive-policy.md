@@ -115,6 +115,24 @@ after every reviewed change. Use the matching agent's
 `docs/operations.md` for initial history creation, explicit arming,
 evidence formats, operator queries and emergency withdrawal.
 
+### Reserve ordinary connection space
+
+The initial owner profile shares one 8,192-connection ceiling across both
+address families and both policy banks. A new unmatched attempt can reach
+this check only after the ordered owner decisions. The check cannot remove
+a connection. Existing independent traffic continues at the ceiling. The
+writer requires room for at least another 8,192 connections. Check the
+measured peak, system tracking limit, ordinary traffic demand and margin
+for transient or translated flows on each model before approving it.
+
+A complete peer prefix can share an interface and address lookup across
+exact TCP or UDP services. The second lookup still requires both links,
+device address, direction, protocol and service. Rechecks also require
+the original flow token. The owner clears a failed classification before
+another lookup. Partial prefixes, port ranges and relay mappings use
+disjoint interval lookups. All paths retain the identity and final delivery
+checks. A different object layout requires the matching compiler and writer.
+
 ## Qualify a local package set
 
 Use clean paired source revisions and the digest of the isolated Debian
