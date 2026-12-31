@@ -156,6 +156,6 @@ def dispatch(prefix: str, family: int, mappings: list) -> list:
             f'  oifname {tun} meta mark . iif . {packet} saddr . ether saddr '
             f'@{prefix}_in{family} goto {prefix}_verified{family}'
         ),
-        f'  oifname {tun} meta mark . iif @{prefix}_relay goto {prefix}_defer{family}',
+        f'  oifname {tun} meta mark . iif @{prefix}_relay{family} goto {prefix}_defer{family}',
         f'  oifname {tun} drop',
     ]

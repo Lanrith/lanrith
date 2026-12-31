@@ -196,9 +196,9 @@ def _inet(mappings: list) -> list[str]:
         prefix = f'r3_{bank}'
         result.append(_object(f'{prefix}_gate', 'mark', single=True))
         result.append(_object(f'{prefix}_window', 'mark', single=True))
-        result.append(_object(f'{prefix}_relay', 'mark . iface_index'))
         result.append(_object(f'{prefix}_version', ' . '.join(['mark'] * 6), single=True))
         for family in FAMILIES:
+            result.append(_object(f'{prefix}_relay{family}', 'mark . iface_index'))
             result.extend(_objects(prefix, family))
             result.extend(_initiate(prefix, family))
             if mappings:
