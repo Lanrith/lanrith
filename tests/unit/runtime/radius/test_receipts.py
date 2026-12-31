@@ -37,6 +37,20 @@ class ReceiptTests(unittest.TestCase):
         """Resolve an answer to the same request under the selected owner scope."""
         return outage.resolve(self.scope, 'port', '021122334455', reply)
 
+    def test_cursor_bound_token(self) -> None:
+        """Bind the complete Class value to the serialized admission, even across segments."""
+        sample = {'admission': {'id': 'b' * 32}}
+        with patch.object(journal, 'SEGMENT_EVENTS', 1):
+            first = journal.append('lab', sample, 1_000)
+            second = journal.append('lab', sample, 1_001)
+        self.assertEqual(first, f'{1:016x}' + 'b' * 32)
+        self.assertEqual(second, f'{2:016x}' + 'b' * 32)
+        self.assertEqual(len(second), journal.TOKEN_SIZE)
+        for name, token in [('events', first), ('alternate', second)]:
+            frame = json.loads((self.root / name).read_bytes())
+            self.assertEqual(frame['event']['admission']['id'], token)
+            self.assertEqual(frame['cursor'], int(token[:16], 16))
+
     def test_stalled_journal(self) -> None:
         """Keep the admission cache independent and never heal a gap implicitly."""
         with (self.root / 'progress').open('rb') as held:

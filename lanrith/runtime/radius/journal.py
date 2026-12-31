@@ -17,6 +17,8 @@ MAX_BYTES = 64 * 1024 * 1024
 MAX_LINE = 8192
 LOCK_SECONDS = 0.04
 HEAD_LIMIT = 128
+NONCE_HEX = 32
+TOKEN_SIZE = 16 + NONCE_HEX
 READY = b'OK\n'
 
 
@@ -39,7 +41,7 @@ def bootstrap(policy: dict) -> None:
     os.chown(ROOT, 0, gid)
     ROOT.chmod(0o750)
     origin = {
-        'schema': 3,
+        'schema': 4,
         'unit': 'freeradius.service',
         'boot': Path('/proc/sys/kernel/random/boot_id').read_text().strip(),
         'epoch': secrets.token_hex(16),
@@ -94,11 +96,21 @@ def _head(progress: BinaryIO) -> tuple[int, int]:
     return cursor, length
 
 
-def _publish(progress: BinaryIO, nas: str, event: dict | str, received_ms: int) -> None:
+def _publish(progress: BinaryIO, nas: str, event: dict | str, received_ms: int) -> str | None:
     lock(progress)
     cursor, length = _head(progress)
     progress.seek(0)
     progress.truncate()
+    token = None
+    if isinstance(event, dict) and 'admission' in event:
+        # Issue the correlation token while holding the same lock as the cursor.
+        # Even after many rotations, a retired position can never be minted again.
+        nonce = event['admission']['id']
+        if len(nonce) != NONCE_HEX or not all(c in '0123456789abcdef' for c in nonce):
+            raise ValueError
+        token = f'{cursor + 1:016x}{nonce}'
+        event = {'admission': {**event['admission'], 'id': token}}
+
     frame = {
         'schema': 1,
         'cursor': cursor + 1,
@@ -123,13 +135,14 @@ def _publish(progress: BinaryIO, nas: str, event: dict | str, received_ms: int) 
     head = f'{cursor + 1} {length + len(record)}\n'.encode()
     if progress.write(head) != len(head):
         raise OSError
+    return token
 
 
-def append(nas: str, event: dict | str, received_ms: int) -> None:
+def append(nas: str, event: dict | str, received_ms: int) -> str | None:
     """Signal a failed append even when progress could not be opened."""
     try:
         with (ROOT / 'progress').open('r+b', buffering=0) as progress:
-            _publish(progress, nas, event, received_ms)
-    except (OSError, ValueError, TypeError):
+            return _publish(progress, nas, event, received_ms)
+    except (OSError, ValueError, TypeError, KeyError):
         invalidate()
         raise

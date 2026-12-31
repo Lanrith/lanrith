@@ -20,7 +20,6 @@ from lanrith.runtime.radius.decision import (
 )
 
 POLICY = Path('/usr/share/lanrith/radius.json')
-TOKEN_SIZE = 32
 REPLIES = '/run/lanrith-radius-replies.sock'
 MAX_COUNTER = 4096
 
@@ -95,10 +94,10 @@ def _response(result: str, vlan_hex: str, timeout: str) -> Response:
 
 def _receipt(scope: dict, arguments: list[str], reply: Response, decision: Decision) -> str:
     name, mac, *_ = arguments
-    token = secrets.token_hex(TOKEN_SIZE // 2)
+    nonce = secrets.token_hex(journal.NONCE_HEX // 2)
     canonical = ':'.join(mac[index : index + 2] for index in range(0, 12, 2)).lower()
     event = {
-        'id': token,
+        'id': nonce,
         'mac': canonical,
         'device_key': canonical,
         'attachment': name,
@@ -116,8 +115,11 @@ def _receipt(scope: dict, arguments: list[str], reply: Response, decision: Decis
     }
     event.update({key: value for key, value in optional.items() if value})
     with suppress(OSError, ValueError):
-        journal.append(scope['nas'], {'admission': event}, time.time_ns() // 1_000_000)
-    return token
+        token = journal.append(scope['nas'], {'admission': event}, time.time_ns() // 1_000_000)
+        if token:
+            return token
+    # The ordinary admission can continue. Receipt zero never grants.
+    return '0' * 16 + nonce
 
 
 def _login(policy: dict, arguments: list[str]) -> None:
@@ -180,7 +182,7 @@ def _account(arguments: list[str]) -> None:
         return
 
     token = bytes.fromhex(token_hex).decode('ascii')
-    if len(token) != TOKEN_SIZE or not re.fullmatch('[0-9a-f]+', token) or not session:
+    if len(token) != journal.TOKEN_SIZE or not re.fullmatch('[0-9a-f]+', token) or not session:
         return
     record = {'admission_id': token, 'session_id': session}
     kind = {'Start': 'start', 'Interim-Update': 'interim', 'Alive': 'interim', 'Stop': 'stop'}[

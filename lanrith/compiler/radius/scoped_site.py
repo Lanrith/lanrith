@@ -87,11 +87,15 @@ def _accounting(policy: dict) -> str:
 """
         + _select(policy)
         + """
-        if (!&request:Acct-Status-Type[1] && !&request:Class[1] &&
-            !&request:Calling-Station-Id[1] && !&request:Acct-Session-Id[1] &&
-            !&request:Event-Timestamp[1] && !&request:Acct-Delay-Time[1] &&
-            !&request:Acct-Session-Time[1] && !&request:Tunnel-Private-Group-Id[1] &&
-            !&request:Framed-IP-Address[1] && !&request:Framed-IPv6-Address[16]) {
+        if (!&request:Acct-Status-Type[1] &&
+            (&request:Acct-Status-Type == Accounting-On ||
+            &request:Acct-Status-Type == Accounting-Off ||
+            (!&request:Class[1] && !&request:Acct-Session-Id[1] &&
+            (&request:Acct-Status-Type == Stop ||
+            (!&request:Calling-Station-Id[1] && !&request:Event-Timestamp[1] &&
+            !&request:Acct-Delay-Time[1] && !&request:Acct-Session-Time[1] &&
+            !&request:Tunnel-Private-Group-Id[1] && !&request:Framed-IP-Address[1] &&
+            !&request:Framed-IPv6-Address[16]))))) {
             lanrith_receipt {
                 fail = 1
                 reject = 1
