@@ -2,12 +2,15 @@
 
 import hashlib
 import json
+import tempfile
 import unittest
+from pathlib import Path
 
 from lanrith.compiler import render, runtime_plan
 from lanrith.compiler.credentials import credential_config
 from lanrith.compiler.policy import additive_units
 from lanrith.contracts.release.release import ReleaseError
+from scripts.qualify.policy_preview import write
 from tests.support.policy.additive import enforce, preview, site
 from tests.support.radius.declarations import scoped
 
@@ -98,6 +101,48 @@ class AdditiveTests(unittest.TestCase):
         value['identity']['additive']['generation'] += 1
         with self.assertRaises(ReleaseError):
             render.render(value)
+
+    def test_review_template(self) -> None:
+        """Bind the offline projection to the exact shadow site and require observations."""
+        with tempfile.TemporaryDirectory() as root:
+            source = Path(root) / 'router.yaml'
+            source.write_text(json.dumps(site()))
+            target = Path(root) / 'review.json'
+            write(source, target)
+            document = json.loads(target.read_bytes())
+            with self.assertRaises(FileExistsError):
+                write(source, target)
+            self.assertEqual(target.stat().st_mode & 0o777, 0o600)
+
+        projection = document['admission']
+        self.assertEqual(projection['scopes']['fixed']['on_upstream_reject'], 'accept_local')
+        self.assertEqual(projection['scopes']['camera']['on_upstream_reject'], 'reject')
+        self.assertEqual(projection['services']['home'], {'dhcp4': True, 'dns': True, 'ntp': True})
+        self.assertEqual(projection['access'], {'default': 'deny', 'rules': []})
+        self.assertIsNone(document['inventory']['previous_image'])
+        self.assertIsNone(document['inventory']['scopes'][0]['supplies_selector'])
+        self.assertIsNone(document['cases'])
+        self.assertIsNone(document['records'])
+        self.assertNotIn('bind_dn', json.dumps(document))
+
+    def test_changed_admission_projection(self) -> None:
+        """Reject a plan that disguises disabled-account access or omits a scope."""
+        for change in ['reject', 'services', 'access', 'omitted']:
+            value = site()
+            plan = preview(json.loads(render.render(value)[CONFIG]))
+            review = plan['admission']
+            if change == 'reject':
+                review['scopes']['fixed']['on_upstream_reject'] = 'reject'
+            elif change == 'services':
+                review['services']['home']['dns'] = False
+            elif change == 'access':
+                review['access']['default'] = 'allow'
+            else:
+                del review['scopes']['wifi-camera']
+
+            enforce(value, plan, 'c' * 64)
+            with self.subTest(change=change), self.assertRaises(ReleaseError):
+                render.render(value)
 
     def test_invalid_declarations(self) -> None:
         """Require supported providers, scopes and stable directory identities."""

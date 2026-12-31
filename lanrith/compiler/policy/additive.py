@@ -9,7 +9,7 @@ from lanrith.compiler import intent
 from lanrith.compiler.directory import directory_config
 from lanrith.compiler.firewall import additive as firewall
 from lanrith.compiler.network import live, uplink
-from lanrith.compiler.policy import additive_units
+from lanrith.compiler.policy import additive_units, admission_review
 from lanrith.compiler.radius import scopes
 from lanrith.compiler.translation import translation, tun_policy
 from lanrith.compiler.validation import integer, text
@@ -201,7 +201,7 @@ def _topology(value: dict, generation: int) -> dict:
     return {'schema': 1, 'generation': generation, 'networks': networks, 'ports': ports}
 
 
-def _migration(settings: dict, install: dict, files: dict) -> None:
+def _migration(value: dict, settings: dict, install: dict, files: dict) -> None:
     migration = settings['migration']
     required = {'preview', 'preview_sha256', 'approved_owner_revision', 'previous_image'}
     intent.fields(migration, required, required)
@@ -211,6 +211,7 @@ def _migration(settings: dict, install: dict, files: dict) -> None:
     require(
         isinstance(preview, dict)
         and preview.get('config') == {'schema': 1, 'mode': 'shadow', 'installation': install}
+        and preview.get('admission') == admission_review.projection(value)
         and migration['approved_owner_revision'] == install['owner_revision']
         and preview.get('inventory', {}).get('previous_image') == migration['previous_image'],
         'Migration approval must match this exact shadow revision and previous image.',
@@ -314,7 +315,7 @@ def render(value: dict, rules: str, backend: str, retained: dict | None = None) 
     }
     files = additive_units.render(value, settings['mode'], directory)
     if settings['mode'] == 'enforce':
-        _migration(settings, installation, files)
+        _migration(value, settings, installation, files)
     config = {'schema': 1, 'mode': settings['mode'], 'installation': installation}
     files.update(
         {

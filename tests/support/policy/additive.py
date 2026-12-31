@@ -2,6 +2,8 @@
 
 import json
 
+from lanrith.compiler import render
+from lanrith.compiler.policy import admission_review
 from tests.support.radius.declarations import declaration, scoped
 
 
@@ -85,14 +87,13 @@ def preview(config: dict) -> dict:
         'scopes': [
             {
                 'name': p['attachment'],
-                'unknown_account': 'reject',
-                'disabled_account': 'reject',
-                'invalid_assignment': 'reject',
-                'outage': 'refuse',
+                'before_unknown_account': 'reject',
+                'before_disabled_account': 'reject',
+                'before_invalid_assignment': 'reject',
+                'before_outage': 'refuse',
                 'before_placement': 'legacy',
-                'after_placement': 'scoped',
+                'before_ordinary_access': 'local services and owner rules',
                 'before_rejection': 'reject',
-                'after_rejection': 'scoped',
                 'supplies_selector': True,
                 'has_cache_proof': True,
                 'distinguishes_rejection_causes': True,
@@ -113,6 +114,7 @@ def preview(config: dict) -> dict:
     return {
         'schema': 1,
         'inventory': inventory,
+        'admission': admission_review.projection(render.normalize(site())),
         'config': config,
         'now': {'utc_ms': 100000, 'boot_ms': 100000},
         'directory_started_ms': 99000,
