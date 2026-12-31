@@ -163,3 +163,44 @@ def enforce(value: dict, plan: dict, digest: str) -> None:
             'preview': plan,
         },
     )
+
+
+def translated_site() -> dict:
+    """Provide two physical VLAN parents and both kinds of translated client traffic."""
+    value = site()
+    interfaces = value['hardware']['interfaces']
+    interfaces['lan']['name'] = 'lan1'
+    interfaces['edge'] = {'name': 'lan0', 'match': {'mac': '02:00:00:00:01:03'}}
+    value['networks']['devices']['interface'] = 'edge'
+    value['translation'] = {
+        'nat64': {
+            'enabled': True,
+            'internet_pool': '10.249.0.0/24',
+            'private_pool': '10.250.0.0/24',
+        },
+        'nat46': {
+            'enabled': True,
+            'pool': '10.251.0.0/24',
+            'mappings': {
+                'service': {'ipv4': '10.251.0.2', 'ipv6': 'fd42:1234:5678:10::2'},
+            },
+        },
+    }
+    value['access']['rules'] = [
+        {'action': 'deny', 'from': 'devices', 'to': 'any', 'protocol': 'udp', 'ports': [9002]},
+        {
+            'action': 'allow',
+            'from': {'network': 'devices', 'addresses': 'fd42:1234:5678:16::2'},
+            'to': 'home',
+            'protocol': 'udp',
+            'ports': [9001],
+        },
+        {
+            'action': 'allow',
+            'from': 'devices',
+            'to': {'translation': 'nat46'},
+            'protocol': 'udp',
+            'ports': [9001],
+        },
+    ]
+    return value

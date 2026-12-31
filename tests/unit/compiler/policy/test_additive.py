@@ -11,7 +11,7 @@ from lanrith.compiler.credentials import credential_config
 from lanrith.compiler.policy import additive, additive_units
 from lanrith.contracts.release.release import ReleaseError
 from scripts.qualify.policy_preview import write
-from tests.support.policy.additive import enforce, preview, site
+from tests.support.policy.additive import enforce, preview, site, translated_site
 from tests.support.radius.declarations import scoped
 
 CONFIG = 'etc/router-policy-agent/agent-v1.json'
@@ -37,6 +37,25 @@ class AdditiveTests(unittest.TestCase):
             self.assertNotIn(EXTENSION, files)
             self.assertNotIn('r3_fallback', files['etc/nftables.conf'])
             self.assertIn('usr/share/lanrith/radius.json', files)
+
+    def test_translated_callback_boundary(self) -> None:
+        """Keep dynamic and retired NAT64 addresses outside the callback exception."""
+        declaration = translated_site()
+
+        files = render.render(declaration)
+        rules = files['usr/lib/lanrith-build/additive-shadow.nft']
+        ordinary = files['etc/nftables.conf']
+        boundary = rules.split(' chain tp_boundary {', 1)[1].split('\n }', 1)[0]
+
+        self.assertEqual(boundary, ordinary.split(' chain tp_boundary {', 1)[1].split('\n }', 1)[0])
+        self.assertIn('ip6 daddr != { fd42:1234:5678:16::2 } drop', boundary)
+        self.assertNotIn('0xa0000000', boundary)
+
+        site_data = json.loads(files[EVIDENCE])
+        translators = {item['interface']: item for item in site_data['translators']}
+        self.assertEqual(translators['nat64']['mappings'], [])
+        self.assertEqual(len(translators['nat64-internal']['mappings']), 1)
+        self.assertEqual(len(translators['nat46']['mappings']), 1)
 
     def test_shadow(self) -> None:
         """Bind the reader independently and keep privileged workers out of shadow."""

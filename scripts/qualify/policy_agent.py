@@ -26,9 +26,11 @@ SUITES = (
     'installed',
     'directory',
     'radius',
+    'radius_matrix',
     'access',
     'translation',
     'tunnel',
+    'owner_tunnel',
     'faults',
 )
 MAX_JSON = 2 * 1024 * 1024
@@ -167,7 +169,7 @@ def exercise(args: argparse.Namespace, work: Path, report: dict) -> None:
                 '--binaries',
                 work / 'commands',
                 cwd=args.agent,
-                timeout=600,
+                timeout=2_100 if name == 'radius_matrix' else 600,
             )
             report['results'][name] = receipt(guest, name, report)
         finally:

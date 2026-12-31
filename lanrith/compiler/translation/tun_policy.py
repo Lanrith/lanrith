@@ -480,8 +480,9 @@ def _boundary_rules(compiler: Compiler) -> list[str]:
                 else []
             )
             condition = (' ip6 daddr != { ' + ', '.join(stable) + ' }') if stable else ''
-            if additive.enabled(compiler.value):
-                condition += ' ct mark & 0xe0000000 != 0xa0000000'
+            # The additive writer can qualify an exact active mapping only.
+            # Its marks never exempt an opportunistic or retired allocation
+            # from the ordinary callback boundary.
             lines.append(
                 f'  iifname {device} meta nfproto ipv6 ct mark '
                 f'!= {{ {OWNER}, {DIRECTORY} }}{condition} drop'
