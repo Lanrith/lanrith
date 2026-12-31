@@ -229,7 +229,7 @@ def _modules() -> str:
 }}
 exec lanrith_window {{
     wait = yes
-    timeout = 1
+    timeout = 2
     program = "{EXEC} observe"
     output_pairs = control
 }}

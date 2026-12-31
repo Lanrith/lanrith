@@ -3,6 +3,7 @@
 import ipaddress
 import json
 import os
+import sys
 import time
 from pathlib import Path
 
@@ -89,9 +90,24 @@ def snapshot(scope: dict) -> dict:
 def serve(scope: dict) -> None:
     """Publish exact read-only observations without exposing the control socket."""
     epochs = {}
+    failures = 0
     while True:
         start = time.monotonic()
-        sample = snapshot(scope)
+        try:
+            sample = snapshot(scope)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError):
+            # A missing control socket, rejected request or broken page
+            # invalidates the whole sample, including episode continuity.
+            (DIRECTORY / 'current').unlink(missing_ok=True)
+            epochs.clear()
+            failures += 1
+            if failures & (failures - 1) == 0:
+                sys.stderr.write(
+                    json.dumps({'reason': 'leases_unavailable', 'count': failures}) + '\n'
+                )
+            time.sleep(0.4)
+            continue
+        failures = 0
         current = {}
         for row in sample['addresses']:
             key = row['network'], row['address'], row['mac']

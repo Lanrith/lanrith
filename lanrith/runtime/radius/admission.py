@@ -42,7 +42,7 @@ def _clock() -> int:
 def _reading() -> str:
     """Read one fixed owner counter from the root-bound local socket."""
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as channel:
-        channel.settimeout(0.25)
+        channel.settimeout(0.75)
         channel.connect(REPLIES)
         credentials = channel.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12)
         if struct.unpack('3i', credentials)[1] != 0:
