@@ -1,0 +1,249 @@
+"""Owner-installed fallback and final Ethernet checks for the Rust policy agent."""
+
+import re
+
+from lanrith.compiler.firewall import additive_transfer as transfer
+from lanrith.contracts.release.release import require
+
+BANKS = ('a', 'b')
+IPV4 = 4
+FAMILIES = (IPV4, 6)
+FLOW_LIMIT = 32768
+ELEMENT_LIMIT = 16384
+DYNAMIC = '0xa0000000'
+DELIVERY = '0xb0000000'
+MASK = '0xf0000000'
+
+
+def enabled(value: dict) -> bool:
+    """Only explicitly selected installations get a fallback hook."""
+    return value.get('identity', {}).get('additive', {}).get('mode') in ('shadow', 'enforce')
+
+
+def _object(
+    name: str, key: str, *, interval: bool = False, single: bool = False, mapping: bool = False
+) -> str:
+    kind = 'map' if mapping else 'set'
+    result = ' : mark' if mapping else ''
+    size = 1 if single else ELEMENT_LIMIT
+    flags = 'interval, timeout' if interval else 'timeout'
+    return f' {kind} {name} {{ type {key}{result}; flags {flags}; size {size}; }}'
+
+
+def _objects(prefix: str, family: int) -> list[str]:
+    address = f'ipv{family}_addr'
+    path = f'iface_index . iface_index . {address} . {address} . inet_proto . inet_service'
+    return [
+        _object(f'{prefix}_start{family}', path, interval=True, mapping=True),
+        _object(f'{prefix}_check{family}', f'mark . {path}', interval=True, mapping=True),
+        _object(f'{prefix}_in{family}', f'mark . iface_index . {address} . ether_addr'),
+        _object(f'{prefix}_to{family}', f'mark . iface_index . {address}'),
+    ]
+
+
+def _flow(family: int) -> str:
+    packet = 'ip' if family == IPV4 else 'ip6'
+    return (
+        f'ct id . ct mark . ct original {packet} saddr . ct reply {packet} saddr . '
+        'ct protocol . ct original proto-src . ct reply proto-src'
+    )
+
+
+def _tuple(family: int, direction: str, service: str) -> str:
+    packet = 'ip' if family == IPV4 else 'ip6'
+    interfaces = 'iif . oif' if direction == 'original' else 'oif . iif'
+    return (
+        f'{interfaces} . ct original {packet} saddr . ct reply {packet} saddr . '
+        f'ct protocol . ct {service}'
+    )
+
+
+def _protocols(family: int) -> list[tuple[str, str]]:
+    echo = 'icmp' if family == IPV4 else 'ipv6-icmp'
+    return [
+        (f'ct protocol {echo}', 'original proto-dst'),
+        (f'ct protocol != {echo}', 'reply proto-src'),
+    ]
+
+
+def _initiate(prefix: str, family: int) -> list[str]:
+    flow = _flow(family)
+    result = [
+        f' chain {prefix}_new{family} {{',
+        '  ct protocol tcp tcp flags & (syn | ack | fin | rst) != syn return',
+        '  ct protocol icmp icmp type { echo-reply, destination-unreachable, '
+        'source-quench, redirect, time-exceeded, parameter-problem } return'
+        if family == IPV4
+        else '  ct protocol ipv6-icmp icmpv6 type { 0-4, 129, 133-137 } return',
+    ]
+    for predicate, service in _protocols(family):
+        key = _tuple(family, 'original', service)
+        result.append(f'  {predicate} meta mark set {key} map @{prefix}_start{family}')
+    result += [
+        f'  meta mark & {MASK} != {DYNAMIC} return',
+        '  ct mark set meta mark meta mark set 0',
+        f'  ct protocol tcp add @r3_flow{family} {{ {flow} timeout 1h }}',
+        f'  ct protocol != tcp add @r3_flow{family} {{ {flow} timeout 30s }}',
+        ' }',
+    ]
+    return result
+
+
+def _check(prefix: str, family: int, mappings: list) -> list[str]:
+    flow = _flow(family)
+    name = f'{prefix}_check{family}'
+    packet = 'ip' if family == IPV4 else 'ip6'
+    result = [
+        f' chain {prefix}_path{family} {{',
+        f'  ct mark != 0 ct mark & 0xe0000000 != {DYNAMIC} return',
+        f'  ct mark & 0xe0000000 == {DYNAMIC} {flow} @r3_flow{family} jump {prefix}_match{family}',
+        '  ct state related return',
+        '  meta mark != 0 return',
+        f'  ct direction original ct state new jump {prefix}_new{family}',
+        (
+            f'  ct direction original ct state established ct protocol udp ct mark != 0 '
+            f'jump {prefix}_new{family}'
+        ),
+        f'  ct direction reply ct protocol udp ct mark != 0 jump {prefix}_reverse{family}',
+        f'  ct mark & 0xe0000000 == {DYNAMIC} {flow} @r3_flow{family} goto {prefix}_match{family}',
+        ' }',
+        f' chain {prefix}_reverse{family} {{',
+        (
+            f'  meta mark set iif . oif . ct reply {packet} saddr . ct original {packet} saddr . '
+            f'ct protocol . ct original proto-src map @{prefix}_start{family}'
+        ),
+        f'  meta mark & {MASK} != {DYNAMIC} return',
+        '  ct mark set meta mark | 0x10000000 meta mark set 0',
+        f'  add @r3_flow{family} {{ {flow} timeout 30s }}',
+        ' }',
+        f' chain {prefix}_match{family} {{',
+    ]
+    for direction in ('original', 'reply'):
+        for predicate, service in _protocols(family):
+            key = _tuple(family, direction, service)
+            result.append(
+                f'  ct direction {direction} ct mark & {MASK} == {DYNAMIC} {predicate} '
+                f'meta mark set ct mark . {key} '
+                f'map @{name} goto {prefix}_bound{family}'
+            )
+        interfaces = 'iif . oif' if direction == 'reply' else 'oif . iif'
+        result.append(
+            f'  ct direction {direction} ct mark & {MASK} == {DELIVERY} ct protocol udp '
+            f'meta mark set (ct mark & 0xefffffff) . {interfaces} . ct reply {packet} saddr . '
+            f'ct original {packet} saddr . ct protocol . ct original proto-src map @{name} '
+            f'goto {prefix}_bound{family}'
+        )
+    result += [
+        ' }',
+        f' chain {prefix}_bound{family} {{',
+        *(transfer.dispatch(prefix, family, mappings) if mappings else []),
+        (
+            f'  meta mark . iif . {packet} saddr . ether saddr @{prefix}_in{family} '
+            f'goto {prefix}_pass{family}'
+        ),
+        (
+            f'  meta mark . oif . {packet} daddr @{prefix}_to{family} '
+            f'meta mark set meta mark | 0x10000000 goto {prefix}_pass{family}'
+        ),
+        ' }',
+        f' chain {prefix}_pass{family} {{',
+        f'  ct protocol tcp ct state != related update @r3_flow{family} {{ {flow} timeout 1h }}',
+        f'  ct protocol udp ct state != related update @r3_flow{family} {{ {flow} timeout 30s }}',
+        '  accept',
+        ' }',
+    ]
+    return result
+
+
+def _inet(mappings: list) -> list[str]:
+    result = ['table inet lanrith {']
+    if mappings:
+        result.extend(transfer.declarations())
+        result.extend(transfer.independent(mappings))
+    result.extend(
+        f' set r3_flow{family} {{ typeof {_flow(family)}; flags dynamic, timeout; '
+        f'size {FLOW_LIMIT}; timeout 30s; }}'
+        for family in FAMILIES
+    )
+    for bank in BANKS:
+        prefix = f'r3_{bank}'
+        result.append(_object(f'{prefix}_gate', 'mark', single=True))
+        result.append(_object(f'{prefix}_window', 'mark', single=True))
+        result.append(_object(f'{prefix}_relay', 'mark . iface_index'))
+        result.append(_object(f'{prefix}_version', ' . '.join(['mark'] * 6), single=True))
+        for family in FAMILIES:
+            result.extend(_objects(prefix, family))
+            result.extend(_initiate(prefix, family))
+            if mappings:
+                result.extend(transfer.rules(prefix, family))
+            result.extend(_check(prefix, family, mappings))
+
+    result += [
+        ' chain r3_fallback {',
+        '  meta mark != 0 return',
+        '  ct zone != 0 return',
+        '  ct state invalid,untracked return',
+        '  ct state related meta l4proto != { icmp, ipv6-icmp } return',
+    ]
+    for bank in BANKS:
+        for family in FAMILIES:
+            result.append(
+                f'  meta nfproto ipv{family} numgen inc mod 1 @r3_{bank}_gate '
+                f'numgen inc mod 1 @r3_{bank}_window goto r3_{bank}_path{family}'
+            )
+    return [*result, ' }', '}']
+
+
+def _egress_bank(prefix: str) -> list[str]:
+    result = [
+        _object(f'{prefix}_gate', 'mark', single=True),
+        _object(f'{prefix}_window', 'mark', single=True),
+        _object(f'{prefix}_live', 'mark'),
+    ]
+    result.extend(
+        _object(f'{prefix}_out{family}', f'mark . iface_index . ipv{family}_addr . ether_addr')
+        for family in FAMILIES
+    )
+    result += [
+        f' chain {prefix}_delivery {{',
+        f'  meta mark @{prefix}_live meta mark set 0 accept',
+        (
+            f'  ether type ip meta mark . oif . ip daddr . ether daddr @{prefix}_out4 '
+            'meta mark set 0 accept'
+        ),
+        (
+            f'  ether type ip6 meta mark . oif . ip6 daddr . ether daddr @{prefix}_out6 '
+            'meta mark set 0 accept'
+        ),
+        '  drop',
+        ' }',
+    ]
+    return result
+
+
+def extension(interfaces: list[str], mappings: list | None = None) -> str:
+    """Load both halves atomically after link creation. Empty sets are inert."""
+    require(bool(interfaces) and len(interfaces) == len(set(interfaces)), 'Missing egress links.')
+    result = [*_inet(mappings or []), 'table netdev lanrith_policy {']
+    for bank in BANKS:
+        result.extend(_egress_bank(f'r3_{bank}'))
+    result += [
+        ' chain r3_final {',
+        '  numgen inc mod 1 @r3_a_gate numgen inc mod 1 @r3_a_window goto r3_a_delivery',
+        '  numgen inc mod 1 @r3_b_gate numgen inc mod 1 @r3_b_window goto r3_b_delivery',
+        '  drop',
+        ' }',
+    ]
+    for index, interface in enumerate(sorted(interfaces)):
+        require(re.fullmatch(r'[a-zA-Z0-9_.-]{1,15}', interface), 'Invalid policy egress link.')
+        result.extend(
+            [
+                (
+                    f' chain r3_egress{index} {{ type filter hook egress device "{interface}" '
+                    'priority 300; policy accept;'
+                ),
+                f'  meta mark & {MASK} {{ {DYNAMIC}, {DELIVERY} }} jump r3_final',
+                ' }',
+            ]
+        )
+    return '\n'.join([*result, '}', ''])

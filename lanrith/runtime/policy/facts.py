@@ -1,0 +1,251 @@
+"""Publish owner observations atomically. No network discovery or grant input is accepted."""
+
+import grp
+import ipaddress
+import json
+import math
+import os
+import pwd
+import stat
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from lanrith.runtime.dhcp.kea_observer import unique
+from lanrith.runtime.policy import leases, paths
+
+ROOT = Path('/run/lanrith-policy')
+SITE = Path('/usr/share/lanrith/policy-evidence-v1.json')
+NAS = Path('/run/lanrith-nas/ownership.json')
+MAX_DATA = 16 * 1024 * 1024
+MAX_LEASE_AGE = 1000
+TRACKING_FIELDS = 14
+MAX_STRATUM = 15
+FRESH_MS = 2000
+LIMIT = 32768
+IPV6 = 6
+ERRORS = (
+    OSError,
+    KeyError,
+    ValueError,
+    IndexError,
+    TypeError,
+    OverflowError,
+    subprocess.SubprocessError,
+)
+
+
+def _safe(path: Path, uid: int) -> dict:
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, 'rb') as stream:
+        meta = os.fstat(fd)
+        if (
+            not stat.S_ISREG(meta.st_mode)
+            or meta.st_uid != uid
+            or meta.st_mode & 0o027
+            or meta.st_nlink != 1
+            or meta.st_size > MAX_DATA
+        ):
+            raise ValueError
+        data = stream.read(MAX_DATA + 1)
+        if len(data) > MAX_DATA:
+            raise ValueError
+        return json.loads(data, object_pairs_hook=unique)
+
+
+def publish(name: str, data: dict, group: str | None = None) -> None:
+    """Readers always see a complete old or new observation."""
+    target = ROOT / name
+    pending = target.with_suffix('.new')
+    pending.unlink(missing_ok=True)
+    with pending.open('xb') as stream:
+        stream.write(json.dumps(data, sort_keys=True, separators=(',', ':')).encode())
+        if group:
+            os.fchown(stream.fileno(), 0, grp.getgrnam(group).gr_gid)
+        os.fchmod(stream.fileno(), 0o640 if group else 0o644)
+    pending.replace(target)
+
+
+def uncertainty(line: str) -> int:
+    """Include the remaining system correction, dispersion and half the root delay."""
+    fields = line.strip().split(',')
+    if (
+        len(fields) != TRACKING_FIELDS
+        or fields[0].upper() in {'00000000', '7F7F0101'}
+        or not fields[1]
+        or not math.isfinite(float(fields[3]))
+        or float(fields[3]) <= 0
+        or fields[-1] != 'Normal'
+        or not 1 <= int(fields[2]) <= MAX_STRATUM
+    ):
+        raise ValueError
+    correction, delay, dispersion = (float(fields[index]) for index in (4, 10, 11))
+    if delay < 0 or dispersion < 0 or not all(map(math.isfinite, [correction, delay, dispersion])):
+        raise ValueError
+    return math.ceil(1000 * (abs(correction) + delay / 2 + dispersion)) + 1
+
+
+def clock() -> dict:
+    """Consult only the local time daemon and measure observation latency."""
+    start = paths.now()
+    result = {
+        'schema': 1,
+        'boot': paths.boot(),
+        'sampled': start,
+        'synchronized': False,
+        'uncertainty_ms': 0,
+    }
+    try:
+        response = subprocess.run(
+            ['/usr/bin/chronyc', '-n', '-c', '-h', '/run/chrony/chronyd.sock', 'tracking'],
+            capture_output=True,
+            text=True,
+            timeout=0.3,
+            check=True,
+        )
+        error = uncertainty(response.stdout)
+        current = paths.now()
+        elapsed = current['boot_ms'] - start['boot_ms']
+        result['uncertainty_ms'] = (
+            error + elapsed + abs(current['utc_ms'] - start['utc_ms'] - elapsed)
+        )
+        result['synchronized'] = True
+    except ERRORS:
+        return result
+    return result
+
+
+def _assigned() -> dict:
+    try:
+        data = _safe(NAS, 0)
+    except FileNotFoundError:
+        return {'assignments': [], 'addresses': []}
+    if (
+        data['schema'] != 1
+        or data['boot'] != paths.boot()
+        or len(data['addresses']) > LIMIT
+        or any(a['kind'] not in ('static', 'enforced') for a in data['addresses'])
+    ):
+        raise ValueError
+    return data
+
+
+def _dhcp(config: dict, sampled: int) -> list:
+    if not config['subnets']:
+        return []
+    try:
+        value = _safe(leases.DIRECTORY / 'current', pwd.getpwnam('_kea').pw_uid)
+        if 0 <= sampled - value['sampled'] <= MAX_LEASE_AGE:
+            return value['addresses']
+    except ERRORS:
+        return []
+    return []
+
+
+def corroborate(config: dict, rows: list, neighbours: list, sampled: int) -> list:
+    """Use NDP only alongside an independently authenticated exact report in Rust."""
+    networks = {
+        n['link']['interface']: n['link']['network'] for n in config['topology']['networks']
+    }
+    current = {}
+    for item in neighbours:
+        if item.get('dev') not in networks or 'REACHABLE' not in item.get('state', []):
+            continue
+        network = networks[item['dev']]
+        address = ipaddress.ip_address(item['dst'])
+        mac = item['lladdr'].lower()
+        current[network, str(address)] = mac
+        if address.version != IPV6 or address.is_link_local or 'confirmed' not in item:
+            continue
+        confirmed = sampled - (int(item['confirmed']) + 1) * 1000
+        if confirmed < 0:
+            continue
+        rows.append(
+            {
+                'kind': 'authenticated_ipv6',
+                'network': network,
+                'mac': mac,
+                'address': str(address),
+                'generation': config['topology']['generation'],
+                'state': 'current',
+                'observed': {'observed_ms': confirmed, 'valid_until_ms': sampled + FRESH_MS},
+            }
+        )
+
+    for row in rows:
+        if current.get((row['network'], row['address']), row['mac']) != row['mac']:
+            row['state'] = 'disputed'
+    if len(rows) > LIMIT:
+        raise ValueError
+    return rows
+
+
+def collect(config: dict) -> tuple:
+    """Bracket every address collection with current link and authority checks."""
+    topology = config['topology']
+    first = paths.now()
+    before = paths.interfaces()
+    assignments = _assigned()
+    table = paths.routes()
+    observed = paths.now()
+    rows = _dhcp(config, observed['utc_ms'])
+    rows.extend(assignments['addresses'])
+    addresses = corroborate(config, rows, paths.neighbours(), observed['utc_ms'])
+    latest = _assigned()
+    after = paths.interfaces()
+    last = paths.now()
+    if latest['addresses'] != assignments['addresses']:
+        raise ValueError
+    stable = {
+        name: row
+        for name, row in before.items()
+        if row.get('ifindex') == after.get(name, {}).get('ifindex')
+    }
+    initial = paths.verified(topology, stable)
+    final = paths.verified(topology, after)
+    facts = {
+        'schema': 2,
+        'topology_generation': topology['generation'],
+        'before': {
+            'sampled': first,
+            'verified': initial,
+            'assignments': assignments['assignments'],
+        },
+        'after': {'sampled': last, 'verified': final, 'assignments': latest['assignments']},
+        'addresses': addresses,
+    }
+    projection = paths.projection(config, after, table, set(initial) & set(final), first)
+    return facts, projection
+
+
+def main() -> int:
+    """Run one fixed local observation role chosen by the service unit."""
+    config = json.loads(SITE.read_bytes(), object_pairs_hook=unique)
+    if sys.argv[1:] == ['leases']:
+        leases.serve(config['subnets'])
+        return 1
+    if sys.argv[1:] or config['schema'] != 1 or os.getuid():
+        return 1
+
+    failures = 0
+    while True:
+        start = time.monotonic()
+        try:
+            proof = clock()
+            publish('clock.json', proof)
+            if not proof['synchronized']:
+                raise ValueError
+            facts, projection = collect(config)
+            publish('routes.json', projection, 'router-policy-helper')
+            publish('facts.json', facts, 'router-policy-collector')
+            failures = 0
+        except ERRORS:
+            for filename in ('facts.json', 'routes.json'):
+                (ROOT / filename).unlink(missing_ok=True)
+            failures += 1
+            if failures & (failures - 1) == 0:
+                sys.stderr.write(
+                    json.dumps({'reason': 'evidence_unavailable', 'count': failures}) + '\n'
+                )
+        time.sleep(max(0.05, start + 0.2 - time.monotonic()))

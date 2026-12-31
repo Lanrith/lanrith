@@ -36,6 +36,9 @@ STEADY_MODULES = (
     'runtime/dhcp/kea_observer.py',
     'runtime/directory/directory_runtime.py',
     'runtime/directory/placement.py',
+    'runtime/policy/facts.py',
+    'runtime/policy/leases.py',
+    'runtime/policy/paths.py',
     'runtime/radius/admission.py',
     'runtime/radius/decision.py',
     'runtime/radius/journal.py',
@@ -138,6 +141,12 @@ OPTIONAL_MODULES = {
         'runtime/host_access/verify_serial_passphrase.py',
     ),
     'usr/lib/lanrith/serial-idle-watchdog': ('runtime/host_access/serial_idle_watchdog.py',),
+    'usr/share/lanrith/policy-evidence-v1.json': (
+        'runtime/policy/facts.py',
+        'runtime/policy/leases.py',
+        'runtime/policy/paths.py',
+        'runtime/dhcp/kea_observer.py',
+    ),
     'etc/router-policy-agent/runtime/runtime.json': (
         'runtime/policy/policy_runtime.py',
         'runtime/policy/status.py',

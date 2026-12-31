@@ -13,6 +13,7 @@ from lanrith.compiler.journal import journal
 from lanrith.compiler.network import live, networkd, pppoe, selectors
 from lanrith.compiler.network import uplink as wan_config
 from lanrith.compiler.ntp import upstreams
+from lanrith.compiler.policy import additive_units
 from lanrith.compiler.validation import enabled
 from lanrith.contracts.release.release import canonical, require
 
@@ -45,6 +46,12 @@ def require_runtime(value: dict, target_facts: dict | None = None) -> None:
 
 def policy_services(value: dict) -> list[str]:
     """Monitor the policy stack separately from mandatory boot readiness."""
+    mode = value.get('identity', {}).get('additive', {}).get('mode')
+    if mode in ('shadow', 'enforce'):
+        workers = additive_units.services(mode)
+        if value['services'].get('dhcp4', {}).get('enabled'):
+            workers.append('router-policy-leases.service')
+        return workers
     if not value.get('identity', {}).get('policy', {}).get('enabled'):
         return []
     return [
@@ -164,7 +171,9 @@ def required_units(
 def advisory_timers(value: dict) -> list:
     """List the timers observed without making them mandatory for readiness."""
     timers = []
-    if policy_services(value):
+    if value.get('identity', {}).get('additive', {}).get('mode') in ('shadow', 'enforce'):
+        timers.append('router-policy-start.timer')
+    elif policy_services(value):
         timers.append('lanrith-policy-start.timer')
     observability = value.get('observability', {})
     if observability.get('ids', {}).get('enabled'):

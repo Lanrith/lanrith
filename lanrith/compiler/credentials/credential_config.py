@@ -151,7 +151,13 @@ def render(value: dict) -> dict:
             'ReadWritePaths=' + control + ' ' + ' '.join(directories) + '\n' + hardening
         ),
     }
-    for unit in consumer_units(result):
+    consumers = consumer_units(result)
+    if value.get('identity', {}).get('additive', {}).get('mode') in ('shadow', 'enforce'):
+        # Preserve the signed v1 catalog for the other slot. Only this
+        # image's reader consumes the directory password.
+        consumers = [name for name in consumers if not name.startswith('lanrith-policy-')]
+        consumers.append('router-policy-reader.service')
+    for unit in consumers:
         files['etc/systemd/system/' + unit + '.d/50-lanrith-credentials.conf'] = (
             '[Unit]\nRequires=lanrith-credential-ready.service\n'
             'After=lanrith-credential-ready.service\n'

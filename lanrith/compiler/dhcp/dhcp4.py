@@ -149,7 +149,11 @@ def render(value: dict) -> dict:
     )
 
     executable = '/usr/bin/python3 -I /usr/lib/lanrith/lanrith/kea_observer.py'
-    if directory or metrics:
+    if (
+        directory
+        or metrics
+        or value.get('identity', {}).get('additive', {}).get('mode') in ('shadow', 'enforce')
+    ):
         dhcp['hooks-libraries'] = [
             {'library': '/usr/lib/x86_64-linux-gnu/kea/hooks/libdhcp_lease_cmds.so'}
         ]

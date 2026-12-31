@@ -12,7 +12,7 @@ from collections.abc import Iterable
 from typing import NamedTuple, Self
 
 from lanrith.compiler import intent
-from lanrith.compiler.firewall import access
+from lanrith.compiler.firewall import access, additive
 from lanrith.compiler.network import selectors, service_plane
 from lanrith.compiler.network import uplink as wan_config
 from lanrith.compiler.routing import routing
@@ -480,6 +480,8 @@ def _boundary_rules(compiler: Compiler) -> list[str]:
                 else []
             )
             condition = (' ip6 daddr != { ' + ', '.join(stable) + ' }') if stable else ''
+            if additive.enabled(compiler.value):
+                condition += ' ct mark & 0xe0000000 != 0xa0000000'
             lines.append(
                 f'  iifname {device} meta nfproto ipv6 ct mark '
                 f'!= {{ {OWNER}, {DIRECTORY} }}{condition} drop'
@@ -622,7 +624,13 @@ def definitions(value: dict, retained_allocations: dict | None = None) -> list[s
     lines.extend(_boundary_rules(compiler))
     lines += [' }', ' chain tp_transit {']
     lines.extend(_transit_rules(compiler))
-    lines += [' }', ' chain tp_access {', *compiler.rules, '  drop', ' }']
+    lines.append(' }')
+    if additive.enabled(value):
+        lines.extend([' chain r3_fallback { }', ' chain r3_transit { }'])
+    lines += [' chain tp_access {', *compiler.rules]
+    if additive.enabled(value):
+        lines.append('  jump r3_fallback')
+    lines += ['  drop', ' }']
     return lines
 
 
@@ -633,6 +641,7 @@ def forward(value: dict | None = None) -> list:
         '  jump tp_boundary',
         f'  ct mark {DIRECTORY} goto tp_fresh',
         f'  ct state established,related ct direction reply ct mark {OWNER} accept',
+        *(['  jump r3_transit'] if value and additive.enabled(value) else []),
         '  jump tp_transit',
         '  goto tp_access',
     ]

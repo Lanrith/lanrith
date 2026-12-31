@@ -301,6 +301,140 @@ def finalize_binding_worker(root: Path) -> None:
     )
 
 
+_ADDITIVE_BUILD = r"""
+import json, pathlib, subprocess
+
+def command(*args):
+    return subprocess.run(args, check=True, capture_output=True, stdin=0, timeout=30).stdout
+
+config = '/etc/router-policy-agent/agent-v1.json'
+directory = '/etc/router-policy-agent/reader-v1.json'
+rules = '/etc/nftables.conf'
+extension = '/usr/share/lanrith/policy-v3.nft'
+checker = '/usr/bin/router-policy-check'
+compiler = '/usr/bin/router-policy-profile'
+site = json.loads(pathlib.Path('/usr/share/lanrith/policy-evidence-v1.json').read_bytes())
+installation = json.loads(pathlib.Path(config).read_bytes())['installation']
+result = json.loads(command(checker, 'config', config))
+reader = json.loads(command(checker, 'provider', directory))
+if (reader['authority'] != installation['directory_authority'] or
+        site['owner_revision'] != installation['owner_revision'] or
+        site['topology'] != installation['topology']):
+    raise ValueError('Inconsistent owner inputs.')
+if result['mode']=='enforce':
+    source = '/usr/lib/lanrith-build/additive-preview.json'
+    reviewed = json.loads(command(checker, 'preview', source))
+    migration = installation['migration']
+    prior = json.loads(pathlib.Path(source).read_bytes())
+    shadow = {key:value for key,value in installation.items() if key!='migration'}
+    if (reviewed['preview_sha256'] != migration['preview_sha256'] or
+            reviewed['owner_revision'] != installation['owner_revision'] or
+            reviewed['inventory']['previous_image'] != migration['previous_image'] or
+            reviewed['missing_selectors'] or reviewed['unsupported_paths'] or
+            prior['config'] != {'schema':1,'mode':'shadow','installation':shadow}):
+        raise ValueError('Unreviewed migration or incomplete path evidence.')
+flags = []
+for interface in site['interfaces']:
+    command('/usr/sbin/ip','link','add','dev',interface,'type','dummy')
+    flags.extend(['--interface', interface])
+command('/usr/sbin/nft','-f',rules)
+command('/usr/sbin/nft','-f',extension)
+observation = json.loads(command(compiler,'inspect'))
+inputs = ['--config',config,'--ruleset',rules,'--extension',extension]
+compiled = command(compiler,'compile',*inputs,*flags,'--kernel-sha256',observation['kernel_sha256'])
+path = pathlib.Path('/etc/router-policy-agent/profile-v1.json')
+with path.open('xb') as stream:
+    stream.write(compiled)
+checked = command(compiler,'verify',*inputs,'--profile',path)
+if checked != compiled:
+    raise ValueError('Offline profile verification failed.')
+"""
+
+
+def _private_policy_files(root: Path) -> None:
+    groups = {
+        fields[0]: int(fields[2])
+        for row in (root / 'etc/group').read_text().splitlines()
+        if (fields := row.split(':')) and fields[2:3]
+    }
+    for relative, group in (
+        ('etc/router-policy-agent/reader-v1.json', 'router-policy-reader'),
+        ('etc/router-policy-agent/agent-v1.json', 'router-policy-ipc'),
+        ('etc/router-policy-agent/profile-v1.json', 'router-policy-helper'),
+        ('etc/nftables.conf', 'router-policy-helper'),
+    ):
+        path = root / relative
+        if (
+            path.resolve() != path
+            or not path.is_file()
+            or not groups[group]
+            or path.stat().st_nlink != 1
+        ):
+            raise ValueError
+        os.chown(path, 0, groups[group])
+        path.chmod(0o640)
+
+
+def finalize_additive(root: Path) -> None:
+    """Pin a clean installation in a new network namespace, never on the running router."""
+    site = root / 'usr/share/lanrith/policy-evidence-v1.json'
+    marker = root / 'usr/share/router-policy-agent/additive-v1'
+    previous = root / 'usr/lib/lanrith-build/policy-baseline.json'
+    if marker.exists() and previous.exists():
+        msg = 'Legacy delegation must be reviewed before selecting the Rust component.'
+        raise ValueError(msg)
+    groups = '/usr/lib/sysusers.d/lanrith-evidence.conf'
+    if (root / groups.lstrip('/')).is_file():
+        accounts = [groups]
+        if site.is_file():
+            accounts.extend(
+                [
+                    '/usr/lib/sysusers.d/75-router-policy.conf',
+                    '/usr/lib/sysusers.d/85-lanrith-additive.conf',
+                ]
+            )
+        subprocess.run(
+            ['/usr/sbin/chroot', str(root), '/usr/bin/systemd-sysusers', *accounts],
+            check=True,
+            stdin=subprocess.DEVNULL,
+            timeout=30,
+        )
+    if not site.is_file():
+        return
+    _policy_capability(root, 'additive-v1')
+    _directory_authorities(root, json.loads(site.read_bytes()))
+    preview = root / 'usr/lib/lanrith-build/additive-preview.json'
+    if preview.exists():
+        preview.chmod(0o600)
+    try:
+        subprocess.run(
+            [
+                '/usr/bin/unshare',
+                '--net',
+                '--fork',
+                '--',
+                '/usr/sbin/chroot',
+                str(root),
+                '/usr/bin/python3',
+                '-I',
+                '-S',
+                '-c',
+                _ADDITIVE_BUILD,
+            ],
+            check=True,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=90,
+            env={'PATH': '/usr/sbin:/usr/bin'},
+        )
+    except subprocess.CalledProcessError:
+        msg = 'Isolated policy validation or installation verification failed.'
+        raise ValueError(msg) from None
+    finally:
+        preview.unlink(missing_ok=True)
+    _private_policy_files(root)
+
+
 def finalize_policy(root: Path) -> None:
     """Compile and consume the policy baseline inside an isolated netns."""
     source = root / 'usr/lib/lanrith-build/policy-baseline.json'
@@ -644,6 +778,8 @@ def _finalize_directory(root: Path, formats: set[str]) -> None:
     placement = root / 'usr/share/lanrith/radius-placement.json'
     if placement.is_file():
         _directory_authorities(root, json.loads(placement.read_bytes()))
+    if (root / 'etc/router-policy-agent/reader-v1.json').is_file():
+        return
     if 'directory-password' in formats and (
         not placement.is_file() or (root / 'etc/router-policy-agent/runtime/runtime.json').is_file()
     ):
@@ -977,6 +1113,15 @@ def _verify_boot_transaction(root: Path, installed: dict) -> None:
         'lanrith-observation.service',
     ]
     required.extend(installed['integration_health_units'])
+    if (root / 'usr/share/lanrith/policy-evidence-v1.json').is_file():
+        system = root / 'usr/lib/systemd/system'
+        required.extend(entry.name for entry in system.glob('router-policy-*') if entry.is_file())
+        timer = system / 'multi-user.target.wants/router-policy-start.timer'
+        if not timer.is_symlink() or timer.readlink() != Path(
+            '/usr/lib/systemd/system/router-policy-start.timer'
+        ):
+            msg = 'The optional policy start timer is missing.'
+            raise ValueError(msg)
     # Verifying a target alone can miss a broken socket's implicit service link.
     # Include each unmasked boot socket so that pairing errors fail before VM boot.
     required.extend(enabled_socket_units(root))
@@ -1137,6 +1282,7 @@ def finalize_image(
         ('directory-health', 'runtime/directory/directory_runtime.py'),
         ('radius-admission', 'runtime/radius/admission.py'),
         ('radius-placement', 'runtime/directory/placement.py'),
+        ('policy-facts', 'runtime/policy/facts.py'),
         ('policy-status', 'runtime/policy/status.py'),
         ('policy-runtime', 'runtime/policy/policy_runtime.py'),
     ):
@@ -1167,6 +1313,7 @@ def finalize_image(
     finalize_chrony_exporter(root)
     finalize_fancontrol(root)
     remove_vpp_hugepage_default(root)
+    finalize_additive(root)
     finalize_policy(root)
 
     verify_runtime(root, set(runtime_files))

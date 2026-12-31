@@ -265,7 +265,7 @@ def render(policy: dict, validation: str) -> dict[str, str]:
     return {
         'usr/share/lanrith/radius.json': canonical(policy).decode(),
         'usr/lib/sysusers.d/lanrith-evidence.conf': (
-            'g lanrith-evidence -\nm freerad lanrith-evidence\n'
+            'g lanrith-evidence -\ng lanrith-records -\nm freerad lanrith-evidence\n'
         ),
         'etc/systemd/system/freeradius.service.d/65-lanrith-scopes.conf': (
             '[Service]\nRuntimeDirectory=lanrith-radius\n'
