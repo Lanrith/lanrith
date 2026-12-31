@@ -156,6 +156,16 @@ providers and keeps its results separate. Both runs record source, package
 and binary hashes. Provider-only checks and selected guest subsets have
 partial overall status. No local receipt approves production.
 
+The mandatory `session_reuse` guest keeps one independently allowed
+NAT64 transfer running and opens new connections to the same service
+throughout a NAS session-ID conflict. The reviewer checks both translation
+legs in both directions, the withdrawal bound, a sample after the cutoff
+and the continued retirement of the old connection after a fresh admission.
+The admission matrix covers 14 wired and wireless scopes in each mode.
+The reviewer compares the paired responses, checks their retry budget
+and verifies delivered traffic, replies and permitted controls for each
+scope and after both final Stops.
+
 For long guest lists, select separate groups with repeated `--suite`
 options and a fresh output directory per group. Supply the same agent,
 base, digest and packages with a new output directory and one

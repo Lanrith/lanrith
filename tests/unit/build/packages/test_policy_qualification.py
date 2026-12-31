@@ -7,6 +7,7 @@ from pathlib import Path
 
 from lanrith.contracts.release.release import ReleaseError, canonical, file_record
 from scripts.qualify import policy_agent as runner
+from scripts.qualify import policy_traffic as traffic
 
 AGENT = 'e' * 40
 COMMAND = 'router-policy-helper'
@@ -187,6 +188,131 @@ class CandidateTests(unittest.TestCase):
             changed[index] = changed[index] | replace
             with self.subTest(index=index, replace=replace), self.assertRaises(ReleaseError):
                 runner.verify_boots([canonical(item) for item in changed], guest)
+
+    def test_nat64_session_and_control_receipts(self) -> None:
+        """A success marker cannot replace the before, during and after observations."""
+        stages = []
+        for name, expected in traffic.REUSE_STAGES.items():
+            if expected is None:
+                row = {
+                    'step': name,
+                    'samples': 8,
+                    'static_rounds': 8,
+                    'post_cutoff_samples': 2,
+                    'withdrawal_bound_ns': 1_900_000_000,
+                }
+            else:
+                existing, fresh = expected
+                row = {
+                    'stage': name,
+                    'existing': existing,
+                    'fresh': fresh,
+                    'static_legs': [3, 3, 2, 2],
+                    'policy_legs': [int(fresh)] * 4,
+                }
+            stages.append({'test': 'T04', **row})
+
+        def inspect(rows: list[dict]) -> None:
+            self.console.write_bytes(
+                b''.join(canonical(item).rstrip() + b'\n' for item in rows)
+                + b'POLICY_VM_PASS session_reuse\n'
+            )
+            runner.verify_console(self.console, 'session_reuse', {})
+
+        inspect(stages)
+        for rows in (stages[1:], [*stages, stages[-1]], list(reversed(stages))):
+            with self.assertRaises(ReleaseError):
+                inspect(rows)
+
+        for name, change in (
+            ('disabled', {'static_legs': [1, 1, 1, 0]}),
+            ('before', {'policy_legs': [True, 1, 1, 1]}),
+            ('reuse', {'withdrawal_bound_ns': 2_000_000_001}),
+            ('reuse', {'static_rounds': 7}),
+            ('reuse', {'post_cutoff_samples': 0}),
+            ('replay', {'fresh': True}),
+            ('restart', {'policy_legs': [0, 1, 0, 0]}),
+            ('new-episode', {'existing': True}),
+            ('delayed-stop', {'fresh': False}),
+        ):
+            modified = stages.copy()
+            index = list(traffic.REUSE_STAGES).index(name)
+            modified[index] = stages[index] | change
+            with self.subTest(name=name, change=change), self.assertRaises(ReleaseError):
+                inspect(modified)
+
+    def test_matrix_requires_paired_admissions_and_interleaved_delivery(self) -> None:
+        """Check both modes and reject a single missing observation or a changed reply."""
+        rows = []
+
+        def packet(port: int, *, allowed: bool) -> None:
+            rows.append(
+                {
+                    'sequence': str(len(rows)),
+                    'start_ns': 10,
+                    'finish_ns': 20,
+                    'port': port,
+                    'control': True,
+                    'expected': allowed,
+                    'expected_reply': allowed,
+                    'delivered': allowed,
+                    'replied': allowed,
+                }
+            )
+
+        timing = {
+            'test': 'T12',
+            'request': 'auth',
+            'duration_ns': 1_000_000,
+            'budget_s': 5,
+            'reply_code': 2,
+        }
+        accounting = timing | {'request': 'acct', 'reply_code': 5}
+        for mode in ('stopped', 'enforce'):
+            rows.extend((timing, accounting))
+            for scope in traffic.SCOPES:
+                rows.extend([timing] * traffic.CASES)
+                packet(9000, allowed=mode == 'enforce')
+                rows.append({'test': 'T12', 'continuous_probes': 1})
+                packet(9000, allowed=mode == 'enforce')
+                packet(9002, allowed=False)
+                rows.append(
+                    {
+                        'test': 'T12',
+                        'scope': scope,
+                        'mode': mode,
+                        'matched': True,
+                        'cases': 12,
+                    }
+                )
+            rows.append(accounting)
+            packet(9000, allowed=False)
+            packet(9002, allowed=False)
+
+        def inspect(records: list[dict]) -> None:
+            self.console.write_bytes(
+                b''.join(canonical(item).rstrip() + b'\n' for item in records)
+                + b'POLICY_VM_PASS radius_matrix\n'
+            )
+            runner.verify_console(self.console, 'radius_matrix', {})
+
+        inspect(rows)
+        for key, value in (
+            ('reply_code', 3),
+            ('duration_ns', 5_000_000_000),
+            ('control', False),
+            ('continuous_probes', 0),
+            ('matched', False),
+            ('delivered', True),
+            ('replied', True),
+        ):
+            changed = rows.copy()
+            index = next(i for i, row in enumerate(rows) if key in row)
+            changed[index] = rows[index] | {key: value}
+            with self.subTest(key=key), self.assertRaises(ReleaseError):
+                inspect(changed)
+        with self.assertRaises(ReleaseError):
+            inspect(rows[:-1])
 
     def test_package_set_and_digest(self) -> None:
         """Require every command package and all three sidecars at the chosen revision."""

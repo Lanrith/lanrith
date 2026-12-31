@@ -15,7 +15,7 @@ from automation.common import document, run
 from lanrith.build.executables import build_tool
 from lanrith.build.packages import policy_cargo
 from lanrith.contracts.release.release import canonical, file_record, read, require
-from scripts.qualify import policy_providers
+from scripts.qualify import policy_providers, policy_traffic
 
 ROOT = Path(__file__).resolve().parents[2]
 SUITES = (
@@ -34,6 +34,7 @@ SUITES = (
     'translation',
     'tunnel',
     'owner_tunnel',
+    'session_reuse',
     'faults',
 )
 BOOTS = ['enforce', 'inert', 'restore']
@@ -140,6 +141,10 @@ def verify_console(path: Path, name: str, guest: dict) -> None:
     """Require the success markers independently of the result digest."""
     lines = read(path, MAX_CONSOLE).splitlines()
     expected = [name]
+    if name == 'session_reuse':
+        policy_traffic.verify_reuse(lines)
+    if name == 'radius_matrix':
+        policy_traffic.verify_matrix(lines)
     if name == 'rollback':
         verify_boots(lines, guest)
         expected = [name + '/' + phase for phase in BOOTS]
