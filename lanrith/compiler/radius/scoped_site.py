@@ -2,6 +2,7 @@
 
 import re
 
+from lanrith.compiler.radius import observation
 from lanrith.contracts.release.release import canonical
 
 PREFIX = 'etc/freeradius/3.0/'
@@ -55,6 +56,7 @@ def _select(policy: dict) -> str:
                 f'        {keyword} ({_condition(scope)}) {{',
                 '            update control {',
                 f'                Tmp-String-2 := "{name}"',
+                *(['                Tmp-Integer-8 := 1'] if scope['outage_cache'] else []),
                 '            }',
                 '        }',
             ]
@@ -116,6 +118,13 @@ def _authentication(policy: dict, validation: str) -> str:
         }
     }
     pre-proxy {
+        if (&control:Tmp-Integer-8 == 1) {
+            lanrith_window {
+                fail = 1
+                reject = 1
+                invalid = 1
+            }
+        }
         lanrith_request_filter
     }"""
     )
@@ -209,13 +218,20 @@ def _post_proxy() -> str:
 def _modules() -> str:
     login = (
         '%{control:Tmp-String-2} %{control:Tmp-String-0} %{control:Tmp-String-3} '
-        'v%{hex:&proxy-reply:Tunnel-Private-Group-Id} t%{proxy-reply:Session-Timeout}'
+        'v%{hex:&proxy-reply:Tunnel-Private-Group-Id} t%{proxy-reply:Session-Timeout} '
+        'w%{control:Tmp-String-7}'
     )
     arguments = ' '.join('x' + value for value in ACCT_FIELDS)
     return f'''exec lanrith_receipt {{
     wait = yes
     timeout = 2
     program = "{EXEC} account {arguments}"
+}}
+exec lanrith_window {{
+    wait = yes
+    timeout = 1
+    program = "{EXEC} observe"
+    output_pairs = control
 }}
 exec lanrith_decide {{
     wait = yes
@@ -262,13 +278,15 @@ def render(policy: dict, validation: str) -> dict[str, str]:
         'Proxy-State',
     ]
     allowed = ',\n'.join('    ' + name + ' =* ANY' for name in attributes)
+    cache = bool(policy['fallback_clients'])
     return {
+        **observation.units(cache=cache),
         'usr/share/lanrith/radius.json': canonical(policy).decode(),
         'usr/lib/sysusers.d/lanrith-evidence.conf': (
             'g lanrith-evidence -\ng lanrith-records -\nm freerad lanrith-evidence\n'
         ),
         'etc/systemd/system/freeradius.service.d/65-lanrith-scopes.conf': (
-            '[Service]\nRuntimeDirectory=lanrith-radius\n'
+            observation.dependency(cache=cache) + '[Service]\nRuntimeDirectory=lanrith-radius\n'
             f'ExecStartPre=+{EXEC} bootstrap\nReadWritePaths=/run/lanrith-radius\n'
         ),
         PREFIX + 'mods-enabled/lanrith_accounting': _modules(),

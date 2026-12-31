@@ -13,6 +13,7 @@ from lanrith.compiler.firewall.sets import addresses, prefixes, values
 from lanrith.compiler.metrics import metrics
 from lanrith.compiler.network import live, networkd, selectors, service_plane
 from lanrith.compiler.network import uplink as wan_config
+from lanrith.compiler.radius import observation as radius_observation
 from lanrith.compiler.routing import routing
 from lanrith.compiler.snmp import snmp
 from lanrith.compiler.translation import nat46, nat64, public_nat64, tun_policy
@@ -187,6 +188,7 @@ def render(
     lines = [
         '#!/usr/sbin/nft -f',
         'table inet lanrith {',
+        *radius_observation.counter(value),
         *firewall.delegated_sets(),
         *definitions,
         *firewall.live_nat(),

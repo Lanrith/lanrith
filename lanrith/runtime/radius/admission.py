@@ -6,6 +6,8 @@ import ipaddress
 import json
 import re
 import secrets
+import socket
+import struct
 import sys
 import time
 from contextlib import suppress
@@ -29,10 +31,59 @@ PORTS = Path('/run/lanrith-radius-ports.json')
 CACHE_LIMIT = 256
 MAX_FILE = 256 * 1024
 TOKEN_SIZE = 32
+REPLIES = '/run/lanrith-radius-replies.sock'
+MAX_COUNTER = 4096
 
 
 def _clock() -> int:
     return time.clock_gettime_ns(time.CLOCK_BOOTTIME) // 1_000_000
+
+
+def _reading() -> str:
+    """Read one fixed owner counter from the root-bound local socket."""
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as channel:
+        channel.settimeout(0.25)
+        channel.connect(REPLIES)
+        credentials = channel.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12)
+        if struct.unpack('3i', credentials)[1] != 0:
+            return ''
+
+        with channel.makefile('rb') as stream:
+            data = stream.read(MAX_COUNTER + 1)
+            if len(data) > MAX_COUNTER:
+                return ''
+
+    (counter,) = (item['counter'] for item in json.loads(data)['nftables'] if 'counter' in item)
+    if (
+        counter['family'] != 'inet'
+        or counter['table'] != 'lanrith'
+        or counter['name'] != 'radius_upstream_seen'
+    ):
+        return ''
+
+    fields = [counter[field] for field in ('handle', 'packets', 'bytes')]
+    if any(type(value) is not int or value < 0 for value in fields):
+        return ''
+    return '_'.join(map(str, fields))
+
+
+def _counter() -> str:
+    try:
+        return _reading()
+    except (OSError, ValueError, KeyError, TypeError):
+        return ''
+
+
+def upstream_silent(window: str, proxy: dict) -> bool:
+    """Require the configured wait and the same counter before and after it."""
+    # A failed authenticator can be discarded before post-proxy runs.
+    # Any observed upstream datagram during this wait makes the timeout
+    # inconclusive. Even a concurrent valid response causes a cache miss.
+    stamp, sep, start = window.partition('_')
+    if not sep or not stamp.isdecimal() or not start:
+        return False
+    waited = _clock() - int(stamp)
+    return waited >= (proxy['response_window'] - 1) * 1000 and _counter() == start
 
 
 def _proof(scope: str) -> PortProof | None:
@@ -117,9 +168,16 @@ def _receipt(scope: dict, arguments: list[str], reply: Response, decision: Decis
 
 
 def _login(policy: dict, arguments: list[str]) -> None:
-    name, mac, result, vlan, timeout = arguments
+    name, mac, result, vlan, timeout, window = arguments
     scope = policy['scopes'][name]
     reply = _response(result, vlan[1:], timeout[1:])
+    if (
+        reply.result == 'timeout'
+        and scope['outage_cache']
+        and not upstream_silent(window[1:], policy['proxy'])
+    ):
+        reply = Response('invalid')
+
     proof = _proof(name) if scope['outage_cache'] and scope['placement'] == 'fixed' else None
     key = hashlib.sha256(json.dumps([scope, name, mac], sort_keys=True).encode()).hexdigest()
     try:
@@ -183,6 +241,12 @@ def _account(arguments: list[str]) -> None:
 def main() -> int:
     """Execute only the fixed service-manager and generated FreeRADIUS actions."""
     action, *arguments = sys.argv[1:]
+    if action == 'observe':
+        counter = _counter()
+        stamp = f'{_clock()}_{counter}' if counter else 'unverified'
+        sys.stdout.write(f'Tmp-String-7 := "{stamp}"\n')
+        return 0
+
     if action == 'account':
         with suppress(OSError, ValueError, KeyError):
             _account([field[1:] for field in arguments])

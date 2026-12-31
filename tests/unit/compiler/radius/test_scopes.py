@@ -5,7 +5,7 @@ import unittest
 from dataclasses import replace
 
 from lanrith.compiler import render
-from lanrith.compiler.radius import radius
+from lanrith.compiler.radius import observation, radius
 from lanrith.contracts.release.release import ReleaseError
 from lanrith.runtime.radius.decision import Decision, PortProof, Response, decide, remember
 from tests.support.radius.declarations import scoped
@@ -136,3 +136,29 @@ class ScopedAdmissionTests(unittest.TestCase):
             Decision('outage_cache', 22),
         ]:
             self.assertIsNone(remember(dynamic, ok, ineligible, None, 1))
+
+    def test_reply_observation_is_optional_and_local(self) -> None:
+        """Only wired caching needs evidence that the upstream was silent."""
+        files = radius.render(self.value)
+        service = files[observation.UNITS + observation.SERVICE]
+        socket = files[observation.UNITS + observation.SOCKET]
+        counter = observation.counter(self.value)
+
+        self.assertIn('StandardInput=null', service)
+        self.assertIn('StandardOutput=socket', service)
+        self.assertIn('DynamicUser=yes', service)
+        self.assertIn('list counter inet lanrith radius_upstream_seen', service)
+        self.assertIn('SocketGroup=freerad', socket)
+        self.assertIn('SocketMode=0660', socket)
+        self.assertIn('udp sport 1812 counter name radius_upstream_seen', ' '.join(counter))
+
+        owner = scoped()
+        for scope in owner['identity']['radius']['admission']['scopes'].values():
+            scope.pop('outage_cache', None)
+        normal = render.normalize(owner)
+        files = radius.render(normal)
+
+        self.assertEqual(observation.counter(normal), [])
+        self.assertNotIn(observation.UNITS + observation.SERVICE, files)
+        self.assertNotIn(observation.UNITS + observation.SOCKET, files)
+        self.assertNotIn('Tmp-Integer-8 := 1', files['etc/freeradius/3.0/sites-enabled/default'])
