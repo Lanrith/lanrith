@@ -6,6 +6,10 @@ from lanrith.compiler.firewall import additive_transfer as transfer
 from lanrith.contracts.release.release import require
 
 BANKS = ('a', 'b')
+# A packet can miss A, cross the atomic switch from B to A, then miss B.
+# Recheck only if neither gate matched. A successful gate uses goto, so
+# a policy denial or failed identity check can never try a second bank.
+GATE_ORDER = BANKS + BANKS
 IPV4 = 4
 FAMILIES = (IPV4, 6)
 FLOW_LIMIT = 32768
@@ -212,7 +216,7 @@ def _inet(mappings: list) -> list[str]:
         '  ct state invalid,untracked return',
         '  ct state related meta l4proto != { icmp, ipv6-icmp } return',
     ]
-    for bank in BANKS:
+    for bank in GATE_ORDER:
         for family in FAMILIES:
             result.append(
                 f'  meta nfproto ipv{family} numgen inc mod 1 @r3_{bank}_gate '
@@ -256,8 +260,11 @@ def extension(interfaces: list[str], mappings: list | None = None) -> str:
         result.extend(_egress_bank(f'r3_{bank}'))
     result += [
         ' chain r3_final {',
-        '  numgen inc mod 1 @r3_a_gate numgen inc mod 1 @r3_a_window goto r3_a_delivery',
-        '  numgen inc mod 1 @r3_b_gate numgen inc mod 1 @r3_b_window goto r3_b_delivery',
+        *(
+            f'  numgen inc mod 1 @r3_{bank}_gate numgen inc mod 1 @r3_{bank}_window '
+            f'goto r3_{bank}_delivery'
+            for bank in GATE_ORDER
+        ),
         '  drop',
         ' }',
     ]

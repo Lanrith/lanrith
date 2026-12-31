@@ -135,6 +135,19 @@ class AdditiveTests(unittest.TestCase):
         self.assertNotIn('flush ruleset', files[EXTENSION])
         self.assertIn('flags interval, timeout', files[EXTENSION])
 
+        for target in ['path4', 'path6', 'delivery']:
+            lookups = [
+                line
+                for line in files[EXTENSION].splitlines()
+                if '_gate ' in line and line.endswith('_' + target)
+            ]
+            self.assertEqual(len(lookups), 4)
+            for line, bank in zip(lookups, 'abab', strict=True):
+                self.assertIn(
+                    f'@r3_{bank}_gate numgen inc mod 1 @r3_{bank}_window goto r3_{bank}_{target}',
+                    line,
+                )
+
         value['identity']['additive']['generation'] += 1
         with self.assertRaises(ReleaseError):
             render.render(value)
