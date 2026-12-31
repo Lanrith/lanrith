@@ -1,7 +1,5 @@
 """FreeRADIUS exec module for authenticated upstream decisions and local receipts."""
 
-import fcntl
-import hashlib
 import ipaddress
 import json
 import re
@@ -11,25 +9,17 @@ import struct
 import sys
 import time
 from contextlib import suppress
-from dataclasses import asdict
 from pathlib import Path
 
-from lanrith.runtime.radius import journal
+from lanrith.runtime.radius import journal, outage
 from lanrith.runtime.radius.decision import (
     MAX_SESSION_SECONDS,
     MAX_VLAN,
-    Cached,
     Decision,
-    PortProof,
     Response,
-    decide,
-    remember,
 )
 
 POLICY = Path('/usr/share/lanrith/radius.json')
-PORTS = Path('/run/lanrith-radius-ports.json')
-CACHE_LIMIT = 256
-MAX_FILE = 256 * 1024
 TOKEN_SIZE = 32
 REPLIES = '/run/lanrith-radius-replies.sock'
 MAX_COUNTER = 4096
@@ -84,43 +74,6 @@ def upstream_silent(window: str, proxy: dict) -> bool:
         return False
     waited = _clock() - int(stamp)
     return waited >= (proxy['response_window'] - 1) * 1000 and _counter() == start
-
-
-def _proof(scope: str) -> PortProof | None:
-    try:
-        info = PORTS.stat()
-        if info.st_uid or info.st_mode & 0o022 or info.st_size > MAX_FILE or PORTS.is_symlink():
-            return None
-        return PortProof(**json.loads(PORTS.read_bytes())[scope])
-    except (KeyError, ValueError, TypeError, OSError):
-        return None
-
-
-def _cache(scope: dict, key: str, reply: Response, proof: PortProof | None) -> Decision:
-    if not scope['outage_cache']:
-        return decide(scope, reply, None, None, _clock())
-    with (journal.ROOT / 'cache').open('r+b', buffering=0) as file:
-        fcntl.flock(file, fcntl.LOCK_EX)
-        data = json.loads(file.read(MAX_FILE))
-        file.seek(0)
-        file.truncate()
-        now = _clock()
-        entries = {name: entry for name, entry in data.items() if entry['end_ms'] > now}
-        previous = Cached(**entries.pop(key)) if key in entries else None
-        result = decide(scope, reply, previous, proof, now)
-        candidate = (
-            previous
-            if result.source == 'outage_cache'
-            else remember(scope, reply, result, proof, now)
-        )
-        if candidate and len(entries) < CACHE_LIMIT:
-            entries[key] = asdict(candidate)
-        payload = json.dumps(entries, separators=(',', ':')).encode()
-        if len(payload) <= MAX_FILE:
-            file.write(payload)
-        if result.source == 'outage_cache':
-            return decide(scope, reply, previous, proof, _clock())
-        return result
 
 
 def _response(result: str, vlan_hex: str, timeout: str) -> Response:
@@ -178,14 +131,14 @@ def _login(policy: dict, arguments: list[str]) -> None:
     ):
         reply = Response('invalid')
 
-    proof = _proof(name) if scope['outage_cache'] and scope['placement'] == 'fixed' else None
-    key = hashlib.sha256(json.dumps([scope, name, mac], sort_keys=True).encode()).hexdigest()
-    try:
-        decision = _cache(scope, key, reply, proof)
-    except (OSError, ValueError, TypeError, KeyError):
-        decision = decide(scope, reply, None, None, _clock())
-
+    decision, hit = outage.resolve(scope, name, mac, reply)
     token = _receipt(scope, arguments, reply, decision)
+    if hit and not hit.valid():
+        # The tentative receipt no longer describes the actual NAS reply.
+        # Prevent it from retiring a previous session as a verified admission.
+        journal.invalidate()
+        journal.invalidate('cache-ready')
+        decision = Decision()
     if decision.accepted:
         flags = [
             'Tmp-Integer-3 := 1',
