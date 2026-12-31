@@ -1,5 +1,7 @@
 # Qualification
 
+For the Rust policy candidate, use the [paired VM and provider checks](additive-policy.md#qualify-a-local-package-set). Keep that evidence separate from the deployed legacy policy gates.
+
 A source check or passing parser test does not qualify a deployment. Every
 production release needs evidence tied to its exact source, workflow, builder,
 package inventory, artifacts and profile.

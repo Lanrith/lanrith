@@ -249,6 +249,13 @@ traffic does not gain arbitrary egress. SSH, DNS, DHCP and NTP service units bin
 to successful nftables activation. Replacing a complete firewall through an
 admitted integration also requires qualification of these boundaries.
 
+### Scoped admission and the Rust policy agent
+
+Follow [scoped RADIUS and additive policy](additive-policy.md) for the
+schema 3 candidate. It uses `identity.radius.admission.scopes` and
+`identity.additive`. Its migration requires a private preview. The
+following section describes the legacy policy contract.
+
 ### Forwarding and local services with identity policy
 
 Static owner rules on unmanaged networks take effect as soon as the firewall
