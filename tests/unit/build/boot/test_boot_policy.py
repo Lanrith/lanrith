@@ -179,6 +179,48 @@ class BootPolicyTests(unittest.TestCase):
             with self.assertRaisesRegex(release.ReleaseError, 'Build paths'):
                 build.assembly(value, base, root / 'unsafe\n[Content]', version='0.1.0', sequence=9)
 
+    def test_policy_requires_shared_interlock_and_reviewed_fallback(self) -> None:
+        """A compatible inert slot may bridge from an unknown or legacy image."""
+        base = self.root / 'policy-base'
+        base.write_bytes(b'synthetic')
+        value = {'hardware': {'machine_id': 'a' * 32}, 'identity': {}}
+
+        def contract(identity: dict) -> dict:
+            return boot_policy.contract({**value, 'identity': identity}, base, self.cert, None, {})
+
+        legacy = contract({'policy': {'enabled': True}})
+        disabled = contract({})
+        shadow = contract({'additive': {'mode': 'shadow'}})
+        active = contract(
+            {'additive': {'mode': 'enforce', 'migration': {'previous_image': 'e' * 64}}}
+        )
+        image_contract.compatible(legacy, disabled)
+        image_contract.compatible(disabled, active)
+        image_contract.compatible(active, shadow)
+        image_contract.compatible(active, active)
+        image_contract.check_policy_predecessor(active, 'e' * 64)
+
+        with self.assertRaisesRegex(release.ReleaseError, 'migration preview'):
+            image_contract.check_policy_predecessor(active, 'd' * 64)
+        for first, second in [(legacy, active), (active, legacy)]:
+            with self.assertRaisesRegex(release.ReleaseError, 'emergency disable'):
+                image_contract.compatible(first, second)
+
+        missing = copy.deepcopy(active)
+        del missing['state']['router_policy']['previous_image']
+        with self.assertRaisesRegex(release.ReleaseError, 'emergency disable'):
+            image_contract.validate(missing)
+
+        with (
+            patch.object(state_contract, 'locked_directory'),
+            patch.object(state_contract, 'retained', return_value=active),
+            patch.object(state_contract, 'publish_changed') as publish,
+        ):
+            state_contract.remember({'image_contract': shadow, 'state_directory': '/unused'})
+        previous = publish.call_args.args[1]
+        with self.assertRaisesRegex(release.ReleaseError, 'emergency disable'):
+            state_contract.check_retained(previous, legacy)
+
     def test_opaque_state_rejects_base_or_authority_change(self) -> None:
         """Opaque state rejects base or authority change."""
         with tempfile.TemporaryDirectory() as temporary:

@@ -4,7 +4,14 @@ import json
 import stat
 from pathlib import Path
 
-from lanrith.contracts.release.image_contract import SSH_V2, check_ssh_reader, compatible, validate
+from lanrith.contracts.release.image_contract import (
+    POLICY_HISTORY,
+    SSH_V2,
+    check_policy_reader,
+    check_ssh_reader,
+    compatible,
+    validate,
+)
 from lanrith.contracts.release.release import canonical, read, require, unique
 from lanrith.runtime.update.slot_state import locked_directory, publish_changed
 
@@ -32,6 +39,7 @@ def check_retained(previous: dict, candidate: dict) -> None:
         return
     require(previous['machine_id'] == candidate['machine_id'], 'Retained state target differs.')
     check_ssh_reader(previous, candidate)
+    check_policy_reader(previous, candidate)
     for name in previous['state'].keys() & candidate['state'].keys():
         require(
             previous['state'][name]['writes'] in candidate['state'][name]['reads'],
@@ -65,6 +73,14 @@ def remember(installed: dict) -> None:
                 **value['state']['ssh_identity'],
                 'writes': previous['state']['ssh_identity']['writes'],
             }
+        # A shadow or disabled boot leaves the shared history untouched.
+        # Carry forward the original compatibility requirement on later boots.
+        if (
+            previous
+            and previous['state'].get('router_policy', {}).get('writes') == POLICY_HISTORY
+            and current['state'].get('router_policy', {}).get('writes') != POLICY_HISTORY
+        ):
+            value['state']['router_policy'] = previous['state']['router_policy']
         validate(value)
         require(
             len(canonical(value)) <= MAX_RETAINED_CONTRACT_BYTES,

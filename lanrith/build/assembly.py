@@ -505,6 +505,11 @@ class _Workspace:
                 'Recovery fallback lacks a state compatibility contract.',
             )
             image_contract.compatible(installed['image_contract'], previous['image_contract'])
+            raw = release.read(self.fallback_release / 'release.json', release.MAX_MANIFEST_BYTES)
+            require(release.document(raw) == previous, 'Signed policy fallback changed.')
+            image_contract.check_policy_predecessor(
+                installed['image_contract'], hashlib.sha256(raw).hexdigest()
+            )
             installed['recovery_state'] = {
                 'image_contract': image_contract.core(installed['image_contract']),
                 'fallback_contract': image_contract.core(previous['image_contract']),
