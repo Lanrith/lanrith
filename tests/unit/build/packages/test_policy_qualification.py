@@ -189,6 +189,55 @@ class CandidateTests(unittest.TestCase):
             with self.subTest(index=index, replace=replace), self.assertRaises(ReleaseError):
                 runner.verify_boots([canonical(item) for item in changed], guest)
 
+    def test_expiry_requires_complete_bounded_measurements(self) -> None:
+        """Reject even an inconclusive timer read with positive delivery evidence."""
+        timers = [
+            {
+                'test': 'T05',
+                'step': 'timer',
+                'side': side,
+                'role': role,
+                'read_ms': 2,
+                'earliest_ms_before': 101,
+                'latest_ms_before': 99,
+            }
+            for side in ('from4', 'to6')
+            for role in ('open', 'match')
+        ]
+        summary = {
+            'test': 'T05',
+            'step': 'busy_expiry',
+            'withdrawal_ms': 2000,
+            'updates': 6,
+            'controls': 32,
+            'tcp_last_before_ms': 120,
+            'udp_last_before_ms': 131,
+        }
+
+        def records(rows: list[dict]) -> list[bytes]:
+            return [canonical(item) for item in rows]
+
+        traffic.verify_timers(records([*timers, summary]), 'kernel')
+        traffic.verify_timers(records([*timers, summary | {'withdrawal_ms': 1800}]), 'faults')
+        for change in (
+            {'read_ms': 94, 'earliest_ms_before': 158, 'latest_ms_before': 64},
+            {'read_ms': 102, 'latest_ms_before': -1},
+            {'read_ms': 0},
+            {'role': 'match'},
+        ):
+            with self.subTest(change=change), self.assertRaises(ReleaseError):
+                traffic.verify_timers(records([timers[0] | change, *timers[1:], summary]), 'kernel')
+
+        for change in (
+            {'withdrawal_ms': 1800},
+            {'updates': 1},
+            {'tcp_last_before_ms': 351},
+            {'controls': False},
+            {'udp_last_before_ms': 0},
+        ):
+            with self.subTest(change=change), self.assertRaises(ReleaseError):
+                traffic.verify_timers(records([*timers, summary | change]), 'kernel')
+
     def test_nat64_session_and_control_receipts(self) -> None:
         """A success marker cannot replace the before, during and after observations."""
         stages = []

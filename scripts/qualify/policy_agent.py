@@ -141,6 +141,8 @@ def verify_console(path: Path, name: str, guest: dict) -> None:
     """Require the success markers independently of the result digest."""
     lines = read(path, MAX_CONSOLE).splitlines()
     expected = [name]
+    if name in policy_traffic.GUARDS:
+        policy_traffic.verify_timers(lines, name)
     if name == 'session_reuse':
         policy_traffic.verify_reuse(lines)
     if name == 'radius_matrix':

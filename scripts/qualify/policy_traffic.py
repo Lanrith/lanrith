@@ -28,6 +28,9 @@ RETRY_SECONDS = 5
 BILLION = 1_000_000_000
 PRIMARY = 9000
 VETO = 9002
+GUARDS = {'kernel': 2000, 'faults': 1800}
+MAX_EARLY_MS = 150
+BUSY_MS = 350
 
 
 def observations(lines: list[bytes]) -> list[dict]:
@@ -155,4 +158,40 @@ def check_packet(row: dict, port: int, *, allowed: bool) -> None:
             for key in ('expected', 'delivered', 'expected_reply', 'replied')
         ),
         'Missing control or inconsistent forwarding during admission.',
+    )
+
+
+def verify_timers(lines: list[bytes], suite: str) -> None:
+    """Check every timing interval and require traffic near the actual cutoff."""
+    rows = [row for row in observations(lines) if row.get('test') == 'T05']
+    timers = [row for row in rows if row.get('step') == 'timer']
+    require(
+        [(row.get('side'), row.get('role')) for row in timers]
+        == [(side, role) for side in ('from4', 'to6') for role in ('open', 'match')],
+        'Missing or repeated kernel expiry measurement.',
+    )
+    for row in timers:
+        earliest = row.get('earliest_ms_before')
+        latest = row.get('latest_ms_before')
+        duration = row.get('read_ms')
+        require(
+            all(type(value) is int for value in (earliest, latest, duration))
+            and 0 <= latest <= earliest <= MAX_EARLY_MS
+            and earliest - latest == duration,
+            'Timer bounds include a possible late or premature expiry.',
+        )
+
+    finished = [row for row in rows if row.get('step') == 'busy_expiry']
+    require(len(finished) == 1, 'Incomplete expiry trial.')
+    summary = finished[0]
+    require(
+        summary.get('withdrawal_ms') == GUARDS[suite]
+        and positive(summary.get('controls'))
+        and positive(summary.get('updates'))
+        and summary['updates'] > 1
+        and all(
+            positive(summary.get(k)) and summary[k] <= BUSY_MS
+            for k in ('tcp_last_before_ms', 'udp_last_before_ms')
+        ),
+        'Missing renewal or continuous delivery near expiry.',
     )

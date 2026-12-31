@@ -156,6 +156,13 @@ providers and keeps its results separate. Both runs record source, package
 and binary hashes. Provider-only checks and selected guest subsets have
 partial overall status. No local receipt approves production.
 
+For the kernel and fault trials the reviewer requires measurements of
+all four permission timers at both withdrawal settings. The full
+observation interval must fit the allowed expiry window. It checks
+live TCP and UDP delivery close to the cutoff and an independent control.
+The paired agent also provides a rootless Debian package lifecycle test.
+Its separate receipt covers installation, reinstallation and purge.
+
 The mandatory `session_reuse` guest keeps one independently allowed
 NAT64 transfer running and opens new connections to the same service
 throughout a NAS session-ID conflict. The reviewer checks both translation
