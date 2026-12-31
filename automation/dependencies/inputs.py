@@ -27,6 +27,7 @@ from automation.common import (
     version,
 )
 from automation.dependencies import (
+    cargo_dependencies,
     go_dependencies,
     python_dependencies,
 )
@@ -296,7 +297,8 @@ def validate_reason(record: dict) -> None:
         record['type'] == 'security-fix'
         and record['source'] == 'https://api.osv.dev/v1/vulns/' + record['id']
         and re.fullmatch(
-            r'(?:GO-[0-9]{4}-[0-9]+|GHSA-[a-z0-9-]+|CVE-[0-9]{4}-[0-9]+)', record['id']
+            r'(?:GO-[0-9]{4}-[0-9]+|RUSTSEC-[0-9]{4}-[0-9]+|GHSA-[a-z0-9-]+|CVE-[0-9]{4}-[0-9]+)',
+            record['id'],
         ),
         'Unapproved advisory identity or source.',
     )
@@ -886,6 +888,20 @@ class _DependencyReview:
 
     def validate(self) -> list[str]:
         manual_findings = []
+        if 'Cargo.lock' in self.before.changes or 'Cargo.lock' in self.after.changes:
+            require(
+                self.policy.get('repository') == cargo_dependencies.REPOSITORY
+                and set(self.before.changes) == set(self.after.changes) == {'Cargo.lock'},
+                'Rust security proposals may only update the policy Cargo lock.',
+            )
+            cargo_dependencies.validate(
+                self.before.changes['Cargo.lock'],
+                self.after.changes['Cargo.lock'],
+                self.reasons,
+                reason,
+            )
+            return []
+
         self._manifests()
 
         paired_manifests = {'go.mod', 'go.sum', 'pyproject.toml', 'requirements.txt'}

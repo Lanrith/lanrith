@@ -20,6 +20,7 @@ AUTOMATIC_INPUTS = frozenset(
     (
         '.go-version',
         '.github/toolchains.json',
+        'Cargo.lock',
         'go.mod',
         'go.sum',
         'builders/mkosi/go-toolchain.json',

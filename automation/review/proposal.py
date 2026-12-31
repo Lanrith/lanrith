@@ -28,6 +28,7 @@ from automation.common import (
     version,
 )
 from automation.dependencies import (
+    cargo_dependencies,
     go_dependencies,
     inputs,
     npm_toolchain,
@@ -660,6 +661,10 @@ def scan_go(root: Path, previous: str, reasons: list[dict], policy: dict) -> Non
 
 
 def _update_project_toolchains(root: Path, policy: dict, reasons: list) -> None:
+    if policy.get('repository') == cargo_dependencies.REPOSITORY and (root / 'Cargo.lock').exists():
+        reasons.extend(cargo_dependencies.update(root, inputs.reason))
+        return
+
     if (root / 'requirements.txt').exists():
         reasons.extend(
             python_dependencies.update(
@@ -795,7 +800,8 @@ def propose(
         _write_package_policy(root, pin, selection, reasons)
 
         published_go.reconcile(root, tools, document(before['build-inputs.json']))
-    if (root / 'go.mod').exists():
+    cargo = repo == cargo_dependencies.REPOSITORY and 'Cargo.lock' in before
+    if not cargo and (root / 'go.mod').exists():
         # Source reachability and authoritative patch availability determine admission.
         scan_go(root, before['.go-version'].decode().strip(), reasons, policy)
     after = {name: (root / name).read_bytes() for name in before}

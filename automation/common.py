@@ -352,6 +352,7 @@ def fetch(url: str, *, data: dict | None = None, maximum: int = 8 * 1024 * 1024)
         and parsed.hostname
         in {
             'api.osv.dev',
+            'index.crates.io',
             'api.github.com',
             'go.dev',
             'nodejs.org',
@@ -367,6 +368,15 @@ def fetch(url: str, *, data: dict | None = None, maximum: int = 8 * 1024 * 1024)
         },
         'Unapproved maintenance metadata origin.',
     )
+    if parsed.hostname == 'index.crates.io':
+        require(
+            data is None
+            and re.fullmatch(
+                r'https://index\.crates\.io/(?:[12]|3/[a-z0-9_-]|[a-z0-9_-]{2}/[a-z0-9_-]{2})/[a-z0-9_-]{1,64}',
+                url,
+            ),
+            'Only sparse Cargo index reads may be archived as crate metadata.',
+        )
     if parsed.hostname == 'api.github.com':
         require(
             re.fullmatch(
