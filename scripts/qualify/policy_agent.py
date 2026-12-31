@@ -14,6 +14,7 @@ from automation.common import document, run
 from lanrith.build.executables import build_tool
 from lanrith.build.packages import policy_cargo
 from lanrith.contracts.release.release import canonical, file_record, read, require
+from scripts.qualify import policy_providers
 
 ROOT = Path(__file__).resolve().parents[2]
 SUITES = (
@@ -97,7 +98,9 @@ def unpack(directory: Path, work: Path, pin: dict) -> dict:
         run(build_tool('dpkg-deb'), '--extract', package, root)
         evidence = policy_cargo.assess(root, package, name, pin)
         for command in evidence['binary_sha256']:
-            shutil.copyfile(root / 'usr/bin' / command, commands / command)
+            destination = commands / command
+            shutil.copyfile(root / 'usr/bin' / command, destination)
+            destination.chmod(0o755)
         reports[name] = {
             key: evidence[key]
             for key in (
@@ -222,9 +225,15 @@ def exercise(args: argparse.Namespace, work: Path, report: dict) -> None:
 
 def qualify(args: argparse.Namespace) -> None:
     """Keep failed or partial runs distinguishable from a full functional run."""
+    if args.provider:
+        require(len(set(args.provider)) == len(args.provider), 'Repeated provider suite.')
+        require(
+            'authentik' not in args.provider or args.authentik_cache,
+            'Supply the preloaded offline Authentik cache.',
+        )
     if args.suite:
         require(len(set(args.suite)) == len(args.suite), 'Repeated VM suite.')
-    args.output.mkdir(parents=True, exist_ok=False)
+    args.output.mkdir(parents=True, exist_ok=False, mode=0o700)
     agent = revision(args.agent)
     report = {
         'schema': 1,
@@ -238,6 +247,7 @@ def qualify(args: argparse.Namespace) -> None:
         'lock_sha256': file_record(args.agent / 'Cargo.lock')['sha256'],
         'release_sha256': file_record(args.packages / 'component-release.json')['sha256'],
         'results': {},
+        'providers': {},
     }
     (args.output / SUMMARY).write_bytes(canonical(report))
     require(file_record(args.base)['sha256'] == args.base_sha256, 'Unrecognized base digest.')
@@ -256,13 +266,22 @@ def qualify(args: argparse.Namespace) -> None:
             for package in report['packages'].values()
             for name, digest in package['binary_sha256'].items()
         }
-        exercise(args, work, report)
+        if args.suite or not args.provider:
+            exercise(args, work, report)
+        for name in args.provider:
+            report['providers'][name] = policy_providers.exercise(args, work, report, name)
+            (args.output / SUMMARY).write_bytes(canonical(report))
 
     require(
         revision(args.agent) == agent and revision(ROOT) == report['lanrith'], 'Changed checkout.'
     )
     for name in report['results']:
         receipt(args.output, name, report)
+    for name, expected in report['providers'].items():
+        require(
+            policy_providers.receipt(args.output / (name + '.log'), name, report) == expected,
+            'Changed provider evidence.',
+        )
     report['status'] = 'pass' if set(report['results']) == set(SUITES) else 'partial'
     (args.output / SUMMARY).write_bytes(canonical(report))
 
@@ -274,7 +293,17 @@ def main() -> None:
         parser.add_argument('--' + key, required=True, type=Path)
     parser.add_argument('--base-sha256', required=True)
     parser.add_argument('--suite', action='append', choices=SUITES)
+    parser.add_argument(
+        '--provider',
+        action='append',
+        default=[],
+        choices=policy_providers.PROVIDERS,
+        help='Run only selected local provider fixtures unless suites are explicit.',
+    )
+    parser.add_argument('--authentik-cache', type=Path)
     args = parser.parse_args()
+    if args.authentik_cache:
+        args.authentik_cache = args.authentik_cache.absolute()
     for key in ('base', 'packages', 'agent', 'output'):
         setattr(args, key, getattr(args, key).absolute())
     qualify(args)
