@@ -46,6 +46,7 @@ class Cached:
     network: str
     incarnation: str
     end_ms: int
+    link_version: str
 
 
 def _current(scope: dict, proof: PortProof | None, now_ms: int) -> bool:
@@ -102,6 +103,8 @@ def _cacheable(scope: dict) -> bool:
 def _reuse(scope: dict, cached: Cached | None, proof: PortProof | None, now_ms: int) -> Decision:
     if not _cacheable(scope) or not cached or now_ms >= cached.end_ms:
         return Decision()
+    if cached.link_version != scope.get('versions', {}).get(cached.network, ''):
+        return Decision()
     if scope['placement'] == 'fixed':
         if (
             proof
@@ -142,10 +145,11 @@ def remember(
     if response.session_limit_s is not None:
         duration = min(duration, response.session_limit_s)
     end = now_ms + duration * 1000
+    versions = scope.get('versions', {})
     if scope['placement'] == 'fixed' and proof and _current(scope, proof, now_ms):
-        return Cached(None, proof.network, proof.incarnation, end)
+        return Cached(None, proof.network, proof.incarnation, end, versions.get(proof.network, ''))
     if decision.vlan:
         for network, vlan in scope['networks'].items():
             if vlan == decision.vlan:
-                return Cached(vlan, network, '', end)
+                return Cached(vlan, network, '', end, versions.get(network, ''))
     return None

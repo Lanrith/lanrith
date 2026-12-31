@@ -9,7 +9,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import BinaryIO
 
-from lanrith.runtime.radius import journal
+from lanrith.runtime.radius import journal, links
 from lanrith.runtime.radius.decision import (
     CACHE_SECONDS,
     Cached,
@@ -109,7 +109,7 @@ class Hit:
                     return False
                 proof = _proof(self.name) if self.scope['placement'] == 'fixed' else None
                 return decide(
-                    self.scope, Response('timeout'), self.cached, proof, _clock()
+                    links.current(self.scope), Response('timeout'), self.cached, proof, _clock()
                 ).accepted
         except ERRORS:
             return False
@@ -122,13 +122,14 @@ def _update(
     previous = Cached(**entries.pop(key)) if key in entries else None
     proof = _proof(name) if scope['placement'] == 'fixed' else None
     now = _clock()
-    decision = decide(scope, reply, previous, proof, now)
+    current = links.current(scope)
+    decision = decide(current, reply, previous, proof, now)
     hit = None
     if decision.source == 'outage_cache' and previous:
         candidate = previous
         hit = Hit(scope, name, key, previous)
     else:
-        candidate = remember(scope, reply, decision, proof, now)
+        candidate = remember(current, reply, decision, proof, now)
 
     if candidate and len(entries) < CACHE_LIMIT:
         entries[key] = asdict(candidate)
@@ -151,4 +152,4 @@ def resolve(scope: dict, name: str, mac: str, reply: Response) -> tuple[Decision
             # A rejection that cannot evict an entry makes the contents ambiguous.
             journal.invalidate('cache-ready')
 
-    return decide(scope, reply, None, None, _clock()), None
+    return decide(links.current(scope), reply, None, None, _clock()), None

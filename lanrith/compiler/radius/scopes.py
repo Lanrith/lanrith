@@ -169,6 +169,16 @@ def manifest(value: dict, clients: list, listeners: list) -> dict:
     response = admission.get('provider_response_seconds', 2)
     retry = admission.get('nas_retry_seconds', 6)
     resolved = resolve(value)
+    for scope in resolved.values():
+        links = {}
+        for name in scope['networks']:
+            network = value['networks'][name]
+            links[name] = {
+                'interface': network['name'],
+                'parent': value['hardware']['interfaces'][network['interface']]['name'],
+            }
+        scope['links'] = links
+
     proxy = ipaddress.ip_address(radius['proxy']['address'])
     return {
         'schema_version': 2,

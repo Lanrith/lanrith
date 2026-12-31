@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from lanrith.runtime.radius import journal, outage
+from lanrith.runtime.radius import journal, links, outage
 from lanrith.runtime.radius.decision import Decision, Response
 
 
@@ -28,6 +28,8 @@ class ReceiptTests(unittest.TestCase):
             'on_upstream_reject': 'reject',
             'outage_cache': True,
         }
+        self.link = self.enterContext(patch.object(links, '_version', return_value='2/3'))
+        self.scope['links'] = {'devices': {'interface': 'lan.22', 'parent': 'lan'}}
         for name in ['ready', 'cache-ready']:
             (self.root / name).write_bytes(journal.READY)
         (self.root / 'cache').write_bytes(b'{}')
@@ -100,6 +102,22 @@ class ReceiptTests(unittest.TestCase):
         self.now.return_value = 2_000
         self.assertFalse(hit.valid())
         self.assertEqual(self.resolve(Response('timeout')), (Decision(), None))
+
+    def test_loss_and_replacement_of_a_declared_network(self) -> None:
+        """Evict under the original cache key and validate again at reply time."""
+        for version in ['', '2/4']:
+            with self.subTest(version=version):
+                self.link.return_value = '2/3'
+                self.resolve(Response('accept', 22))
+                _, hit = self.resolve(Response('timeout'))
+                self.assertTrue(hit.valid())
+
+                self.link.return_value = version
+                self.assertFalse(hit.valid())
+                self.assertEqual(self.resolve(Response('timeout')), (Decision(), None))
+
+                self.link.return_value = '2/3'
+                self.assertEqual(self.resolve(Response('timeout')), (Decision(), None))
 
     def test_ambiguous_result_evicts(self) -> None:
         """Invalidate the original entry and any pending reuse before replying."""

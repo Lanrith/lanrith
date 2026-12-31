@@ -59,6 +59,13 @@ restart messages with each actual device. Reserve the configured retry
 budget for the entire exchange. Test malformed replies and loss with
 and without a warm cache.
 
+FreeRADIUS checks the local link, parent and VLAN when deciding a new
+admission. A down or mismatched network blocks a fixed expectation or a
+configured local default until the mapping returns. A dynamic assignment
+also needs a usable link. A fixed scope without an expectation still
+strips the upstream VLAN. These checks run independently of the firewall
+agent. Replacing the link invalidates reuse of its cache entries.
+
 The optional `outage_cache` requires an exact wired port. Cache reuse
 needs an independently observed timeout and a still-approved VLAN or
 fresh proof of the same fixed port network. The shorter of 300 seconds

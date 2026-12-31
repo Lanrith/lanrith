@@ -43,6 +43,7 @@ STEADY_MODULES = (
     'runtime/radius/admission.py',
     'runtime/radius/decision.py',
     'runtime/radius/journal.py',
+    'runtime/radius/links.py',
     'runtime/radius/outage.py',
     'runtime/observations/dns_metadata.py',
     'runtime/observations/dns_observations_runtime.py',
@@ -170,6 +171,7 @@ OPTIONAL_MODULES = {
         'runtime/radius/admission.py',
         'runtime/radius/decision.py',
         'runtime/radius/journal.py',
+        'runtime/radius/links.py',
         'runtime/radius/outage.py',
     ),
     'usr/share/lanrith/radius-placement.json': (

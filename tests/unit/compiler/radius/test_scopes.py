@@ -31,6 +31,9 @@ class ScopedAdmissionTests(unittest.TestCase):
         self.assertEqual(self.scopes['camera']['on_upstream_reject'], 'reject')
         self.assertEqual(self.scopes['camera']['placement'], 'dynamic')
         self.assertFalse(self.scopes['wifi-guest']['outage_cache'])
+        self.assertEqual(
+            self.scopes['fixed']['links']['devices'], {'interface': 'lan.22', 'parent': 'lan'}
+        )
 
     def test_invalid_combinations(self) -> None:
         """No missing or ambiguous selector may select a more permissive service."""
