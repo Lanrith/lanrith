@@ -72,6 +72,45 @@ class CandidateTests(unittest.TestCase):
                 runner.receipt(self.path, 'access', self.inputs)
             self.guest[key] = original
 
+    def test_rehashed_failure_or_duplicate_is_still_a_failure(self) -> None:
+        """An otherwise coherent guest record may not excuse a failed or skipped case."""
+        for line in ['POLICY_VM_PASS access', 'POLICY_VM_FAIL', 'POLICY_VM_SKIP']:
+            self.console.write_text('POLICY_VM_PASS access\n' + line + '\n')
+            self.write()
+            with self.subTest(line=line), self.assertRaises(ReleaseError):
+                runner.receipt(self.path, 'access', self.inputs)
+
+    def test_cold_boot_history_and_reboot_evidence(self) -> None:
+        """Require the same negative history across rollback and three real boot identities."""
+        guest = {'cold_boots': runner.BOOTS}
+        boots = [
+            {
+                'test': 'T08',
+                'kernel_boot': f'00000001-0000-0000-0100-{index:012x}',
+                'history_sha256': LOCK if phase == 'restore' else BASE,
+                'phase': phase,
+            }
+            for index, phase in enumerate(runner.BOOTS)
+        ]
+        self.console.write_bytes(
+            b''.join(
+                canonical(item) + b'\nPOLICY_VM_PASS rollback/' + item['phase'].encode() + b'\n'
+                for item in boots
+            )
+        )
+        runner.verify_console(self.console, 'rollback', guest)
+
+        for index, replace in [
+            (1, {'history_sha256': BINARY}),
+            (2, {'history_sha256': BASE}),
+            (1, {'kernel_boot': boots[0]['kernel_boot']}),
+            (0, {'phase': 'inert'}),
+        ]:
+            changed = boots.copy()
+            changed[index] = changed[index] | replace
+            with self.subTest(index=index, replace=replace), self.assertRaises(ReleaseError):
+                runner.verify_boots([canonical(item) for item in changed], guest)
+
     def test_package_set_and_digest(self) -> None:
         """Require every command package and all three sidecars at the chosen revision."""
         manifest = {

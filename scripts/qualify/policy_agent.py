@@ -24,6 +24,7 @@ SUITES = (
     'protocols',
     'service',
     'installed',
+    'rollback',
     'directory',
     'radius',
     'radius_matrix',
@@ -33,6 +34,8 @@ SUITES = (
     'owner_tunnel',
     'faults',
 )
+BOOTS = ['enforce', 'inert', 'restore']
+MAX_CONSOLE = 16 * 1024 * 1024
 MAX_JSON = 2 * 1024 * 1024
 SUMMARY = 'policy-qualification.json'
 
@@ -108,6 +111,42 @@ def unpack(directory: Path, work: Path, pin: dict) -> dict:
     return reports
 
 
+def verify_boots(lines: list[bytes], guest: dict) -> None:
+    """Compare state observations on both sides of an inert rollback."""
+    require(guest.get('cold_boots') == BOOTS, 'Missing rollback sequence.')
+    boots = [document(line) for line in lines if line.startswith(b'{') and b'"kernel_boot"' in line]
+    require([item.get('phase') for item in boots] == BOOTS, 'Unexpected cold boot order.')
+    require(
+        all(
+            item.get('test') == 'T08'
+            and re.fullmatch('[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}', item['kernel_boot'])
+            and re.fullmatch('[0-9a-f]{64}', item['history_sha256'])
+            for item in boots
+        )
+        and len({item['kernel_boot'] for item in boots}) == len(BOOTS),
+        'Rollback requires three distinct, successful kernel boots.',
+    )
+    require(
+        boots[0]['history_sha256'] == boots[1]['history_sha256'] != boots[2]['history_sha256'],
+        'Rollback lost history or recovery reused its predecessor.',
+    )
+
+
+def verify_console(path: Path, name: str, guest: dict) -> None:
+    """Require the success markers independently of the result digest."""
+    lines = read(path, MAX_CONSOLE).splitlines()
+    expected = [name]
+    if name == 'rollback':
+        verify_boots(lines, guest)
+        expected = [name + '/' + phase for phase in BOOTS]
+
+    require(
+        [line for line in lines if line.startswith(b'POLICY_VM_')]
+        == [b'POLICY_VM_PASS ' + suite.encode() for suite in expected],
+        'Missing, failed or repeated guest success receipt.',
+    )
+
+
 def receipt(output: Path, name: str, inputs: dict) -> dict:
     """Reject skips and any console, guest input, base or binary substitution."""
     prefix = output / name
@@ -129,6 +168,7 @@ def receipt(output: Path, name: str, inputs: dict) -> dict:
         and guest['sources']['Cargo.lock'] == inputs['lock_sha256'],
         'VM used another component, suite or Debian image.',
     )
+    verify_console(console, name, guest)
     observed = {
         path.removeprefix('usr/bin/'): digest
         for path, digest in guest['files'].items()
@@ -169,7 +209,7 @@ def exercise(args: argparse.Namespace, work: Path, report: dict) -> None:
                 '--binaries',
                 work / 'commands',
                 cwd=args.agent,
-                timeout=2_100 if name == 'radius_matrix' else 600,
+                timeout={'radius_matrix': 2_100, 'rollback': 1_520}.get(name, 600),
             )
             report['results'][name] = receipt(guest, name, report)
         finally:
