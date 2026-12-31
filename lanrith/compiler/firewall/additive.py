@@ -37,7 +37,16 @@ def _object(
 def _objects(prefix: str, family: int) -> list[str]:
     address = f'ipv{family}_addr'
     path = f'iface_index . iface_index . {address} . {address} . inet_proto . inet_service'
+    exact = f'iface_index . iface_index . {address} . mark . inet_proto . inet_service'
     return [
+        _object(
+            f'{prefix}_subnet{family}', f'iface_index . {address}', interval=True, mapping=True
+        ),
+        *(
+            _object(f'{prefix}_{verb}_{side}{family}', key, mapping=True)
+            for side in ('from', 'to')
+            for verb, key in (('open', exact), ('match', f'mark . {exact}'))
+        ),
         _object(f'{prefix}_start{family}', path, interval=True, mapping=True),
         _object(f'{prefix}_check{family}', f'mark . {path}', interval=True, mapping=True),
         _object(f'{prefix}_in{family}', f'mark . iface_index . {address} . ether_addr'),
@@ -70,6 +79,52 @@ def _protocols(family: int) -> list[tuple[str, str]]:
     ]
 
 
+def _exact(
+    prefix: str, family: int, *, reverse: bool = False, direction: str | None = None
+) -> list[str]:
+    """Classify a whole routed peer prefix, then require an exact permission."""
+    packet = 'ip' if family == IPV4 else 'ip6'
+    source, target = ('reply', 'original') if reverse else ('original', 'reply')
+    ingress, egress = ('iif', 'oif')
+    prefix_key = ''
+    comparison = 'ct protocol udp' if reverse else 'ct protocol { tcp, udp }'
+    verdict = ''
+    verb = 'open'
+    if direction:
+        if (direction == 'reply') != reverse:
+            ingress, egress = egress, ingress
+        token = DELIVERY if reverse else DYNAMIC
+        comparison = f'ct direction {direction} ct mark & {MASK} == {token} {comparison}'
+        prefix_key = '(ct mark & 0xefffffff) . ' if reverse else 'ct mark . '
+        verdict = f' goto {prefix}_bound{family}'
+        verb = 'match'
+
+    # Classifier IDs have a zero high nibble. A failed lookup leaves the
+    # previous register value in place. Clear that ID on every miss before
+    # trying the other direction or returning to independent owner policy.
+    classified = f'meta mark != 0 meta mark & {MASK} == 0'
+    result = []
+    for side, device, link, peer in (
+        ('from', source, egress, target),
+        ('to', target, ingress, source),
+    ):
+        key = (
+            f'{prefix_key}{ingress} . {egress} . ct {device} {packet} saddr . '
+            f'meta mark . ct protocol . ct {target} proto-src'
+        )
+        result.extend(
+            [
+                (
+                    f'  meta mark 0 {comparison} meta mark set {link} . ct {peer} {packet} saddr '
+                    f'map @{prefix}_subnet{family}'
+                ),
+                f'  {classified} meta mark set {key} map @{prefix}_{verb}_{side}{family}{verdict}',
+                f'  {classified} meta mark set 0',
+            ]
+        )
+    return result
+
+
 def _initiate(prefix: str, family: int) -> list[str]:
     flow = _flow(family)
     result = [
@@ -84,6 +139,7 @@ def _initiate(prefix: str, family: int) -> list[str]:
         key = _tuple(family, 'original', service)
         result.append(f'  {predicate} meta mark set {key} map @{prefix}_start{family}')
     result += [
+        *_exact(prefix, family),
         f'  meta mark & {MASK} != {DYNAMIC} return',
         '  ct mark set meta mark meta mark set 0',
         f'  ct protocol tcp add @r3_flow{family} {{ {flow} timeout 1h }}',
@@ -143,6 +199,7 @@ def _check(prefix: str, family: int, mappings: list) -> list[str]:
             f'  meta mark set iif . oif . ct reply {packet} saddr . ct original {packet} saddr . '
             f'ct protocol . ct original proto-src map @{prefix}_start{family}'
         ),
+        *_exact(prefix, family, reverse=True),
         f'  meta mark & {MASK} != {DYNAMIC} return',
         '  ct mark set meta mark | 0x10000000 meta mark set 0',
         f'  add @r3_flow{family} {{ {flow} timeout 30s }}',
@@ -164,6 +221,8 @@ def _check(prefix: str, family: int, mappings: list) -> list[str]:
             f'ct original {packet} saddr . ct protocol . ct original proto-src map @{name} '
             f'goto {prefix}_bound{family}'
         )
+        result.extend(_exact(prefix, family, direction=direction))
+        result.extend(_exact(prefix, family, reverse=True, direction=direction))
     result += [
         ' }',
         f' chain {prefix}_bound{family} {{',

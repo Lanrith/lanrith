@@ -8,6 +8,7 @@ from pathlib import Path
 
 from lanrith.compiler import render, runtime_plan
 from lanrith.compiler.credentials import credential_config
+from lanrith.compiler.firewall.additive import extension
 from lanrith.compiler.policy import additive, additive_units
 from lanrith.contracts.release.release import ReleaseError
 from scripts.qualify.policy_preview import write
@@ -151,6 +152,36 @@ class AdditiveTests(unittest.TestCase):
         value['identity']['additive']['generation'] += 1
         with self.assertRaises(ReleaseError):
             render.render(value)
+
+    def test_shared_prefix_never_authorizes_on_its_own(self) -> None:
+        """Every lookup must check the device and service, then erase a missed classifier."""
+        lines = extension(['lan0', 'lan1']).splitlines()
+        for bank in ('a', 'b'):
+            for family in ('4', '6'):
+                prefix = f'r3_{bank}_'
+                classifiers = [
+                    index
+                    for index, line in enumerate(lines)
+                    if line.endswith(f'map @{prefix}subnet{family}')
+                ]
+                self.assertEqual(len(classifiers), 12)
+
+                for index in classifiers:
+                    classify, lookup, miss = lines[index : index + 3]
+                    self.assertIn('meta mark 0 ', classify)
+                    self.assertIn(' . meta mark . ct protocol . ct ', lookup)
+                    self.assertIn(' proto-src map @', lookup)
+                    self.assertNotIn('accept', lookup)
+                    if f'@{prefix}match_' in lookup:
+                        self.assertIn('ct mark', lookup)
+                        self.assertTrue(lookup.endswith(f'goto {prefix}bound{family}'))
+                    else:
+                        self.assertIn(f'@{prefix}open_', lookup)
+                        self.assertNotIn('goto', lookup)
+
+                    self.assertEqual(
+                        miss.strip(), 'meta mark != 0 meta mark & 0xf0000000 == 0 meta mark set 0'
+                    )
 
     def test_review_template(self) -> None:
         """Bind the offline projection to the exact shadow site and require observations."""
