@@ -110,7 +110,8 @@ def render(value: dict, mode: str, directory: dict) -> dict:
         COLLECTOR + '.service': _worker(
             COLLECTOR,
             COLLECTOR + ' serve',
-            'SupplementaryGroups=lanrith-evidence lanrith-records router-policy-collector\n'
+            (_socket(COLLECTOR) if mode == 'enforce' else '')
+            + 'SupplementaryGroups=lanrith-evidence lanrith-records router-policy-collector\n'
             'InaccessiblePaths=-/var/lib/lanrith -/var/lib/router-policy-v3 '
             '-/etc/router-policy-agent/reader-v1.json\n',
         ),
