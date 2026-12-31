@@ -3,6 +3,7 @@
 import copy
 import json
 import os
+import struct
 import tempfile
 import unittest
 from pathlib import Path
@@ -146,12 +147,42 @@ class Nat46Tests(unittest.TestCase):
                 'ifalias': 'lanrith-nat46:' + '0' * 64,
                 'linkinfo': {'info_kind': 'tun', 'info_data': {'type': 'tun', 'user': 10}},
             },
+            {
+                'ifname': 'nat46',
+                'ifalias': 'lanrith-nat46:' + '0' * 64,
+                'linkinfo': {
+                    'info_kind': 'tun',
+                    'info_data': {'type': 'tun', 'user': 20, 'persist': True, 'multi_queue': False},
+                },
+            },
         ):
             with (
                 patch.object(translation_runtime, 'run', return_value=[link]),
                 self.assertRaises(ReleaseError),
             ):
                 translation_runtime.existing(manifest, 20)
+
+    def test_tayga_uses_exclusive_multi_queue_tun_with_packet_information(self) -> None:
+        """Both backends attach the published translator to the same kind of TUN."""
+        for backend in ('tun', 'legacy'):
+            files = config.render(declaration(), access_backend=backend)
+            manifest = json.loads(files['usr/share/lanrith/nat46.json'])
+            unit = files['usr/lib/systemd/system/lanrith-nat46.service']
+
+            with (
+                self.subTest(backend=backend),
+                patch.object(Path, 'open'),
+                patch.object(translation_runtime.fcntl, 'ioctl') as ioctl,
+                patch.object(translation_runtime.socket, 'if_nametoindex', return_value=17),
+                patch.object(translation_runtime, 'run'),
+            ):
+                translation_runtime.create_link(manifest, 20)
+
+            self.assertIn('ExecStart=/usr/lib/lanrith/tayga-internal ', unit)
+            self.assertEqual(
+                ioctl.call_args_list[0].args[1:],
+                (0x400454CA, struct.pack('16sH', b'nat46', 0x8101)),
+            )
 
     def test_render_is_independent_of_nat64_and_preserves_all_maps(self) -> None:
         """Render is independent of NAT64 and preserves all maps."""
@@ -169,7 +200,7 @@ class Nat46Tests(unittest.TestCase):
             'CapabilityBoundingSet=\n', files['usr/lib/systemd/system/lanrith-nat46.service']
         )
         self.assertIn(
-            'MemoryMax=128M\nMemorySwapMax=0\nTasksMax=16\nLimitNOFILE=256\n',
+            'MemoryMax=128M\nMemorySwapMax=0\nTasksMax=65\nLimitNOFILE=256\n',
             files['usr/lib/systemd/system/lanrith-nat46.service'],
         )
         changed = copy.deepcopy(raw)

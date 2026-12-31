@@ -48,6 +48,24 @@ class SnapshotSelectionTests(unittest.TestCase):
                     with self.assertRaises((ReleaseError, ValueError)):
                         refresh.snapshot(value, now=now)
 
+    def test_only_the_published_tayga_is_selected(self) -> None:
+        """Keep the image and security policy on one published translator."""
+        root = source.parents[2]
+        packages = json.loads((root / 'mkosi/packages.json').read_bytes())['packages']
+        policy = json.loads((root / 'security/policy.json').read_bytes())
+        pin = json.loads((root / 'builders/published-packages.json').read_bytes())['tayga']
+
+        self.assertEqual([item for item in packages if 'tayga' in item], ['lanrith-tayga-internal'])
+        self.assertIn('tayga', policy['forbidden_packages'])
+        self.assertEqual(
+            policy['required_exact_packages']['lanrith-tayga-internal'], pin['package_version']
+        )
+        self.assertEqual(
+            pin['binary']['url'],
+            f'https://github.com/apalrd/tayga/releases/download/{pin["tag"]}/'
+            f'tayga-{pin["tag"]}-linux-amd64',
+        )
+
     def test_selected_security_repair_inputs_are_fixed_and_digest_bound(self) -> None:
         """Selected security repair inputs are fixed and digest bound."""
         root = source.parents[2]

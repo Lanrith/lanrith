@@ -232,6 +232,14 @@ def ipv6_ready() -> None:
         time.sleep(0.01)
 
 
+def create_tun(name: str, uid: int) -> None:
+    """Create a persistent multi-queue TUN for the pinned TAYGA binary."""
+    command(
+        'ip', 'tuntap', 'add', 'dev', name, 'mode', 'tun', 'pi', 'multi_queue', 'user', str(uid)
+    )
+    command('ip', 'link', 'set', name, 'up')
+
+
 class TranslatorAddresses(NamedTuple):
     """IPv4 pool, IPv6 translation prefix and static mapping for a reference translator."""
 
@@ -267,8 +275,7 @@ def start_translator(
         + (f'dynamic-pool {addresses.pool}.0/24\ndata-dir {state}\n' if name == 'n64' else '')
         + 'udp-cksum-mode calc\n'
     )
-    command('ip', 'tuntap', 'add', 'dev', name, 'mode', 'tun', 'user', str(account.pw_uid))
-    command('ip', 'link', 'set', name, 'up')
+    create_tun(name, account.pw_uid)
     command('ip', '-6', 'route', 'add', addresses.prefix, 'dev', name)
     command('ip', '-4', 'route', 'add', addresses.pool + '.0/24', 'dev', name)
     log = (root / (name + '.log')).open('w')
@@ -420,8 +427,7 @@ def start_translators(temporary: Path, components: dict, tayga: str | Path, chil
         os.chown(state, account.pw_uid, account.pw_gid)
         path = temporary / (name + '.conf')
         path.write_text(component['text'].replace(component['state_directory'], str(state)))
-        command('ip', 'tuntap', 'add', 'dev', name, 'mode', 'tun', 'user', str(account.pw_uid))
-        command('ip', 'link', 'set', name, 'up')
+        create_tun(name, account.pw_uid)
         for route in component['routes']:
             command(
                 'ip',

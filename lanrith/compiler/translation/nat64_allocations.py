@@ -146,6 +146,8 @@ def configuration(manifest: dict, allocations: dict) -> bytes:
         text += f'map {target} {source}\n'
     if manifest['interface'] == 'nat64-internal':
         text += 'udp-cksum-mode calc\n'
+    # Keep both supervised reference translators within the existing task limit.
+    text += 'workers 0\n'
     # No dynamic-pool or data-dir: only the allocator may change identities.
     return text.encode()
 

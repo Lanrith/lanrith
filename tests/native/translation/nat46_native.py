@@ -669,7 +669,7 @@ def main() -> None:
 
         # Start TAYGA under the service account, with no supplementary groups.
         daemon = subprocess.Popen(
-            ['/usr/sbin/tayga', '-d', '--config', manifest['config']],
+            ['/usr/lib/lanrith/tayga-internal', '-d', '--config', manifest['config']],
             user=account.pw_uid,
             group=account.pw_gid,
             extra_groups=[],

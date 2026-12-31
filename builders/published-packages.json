@@ -78,6 +78,21 @@
     "source_commit": "bdcd330e05a5cdb3deaf2c5b46151f1d5a3dda89",
     "tag": "v1.2.3-rc2"
   },
+  "tayga": {
+    "binary": {
+      "sha256": "9508582a58b4682e7294aec2cfa1e2640fe8438fe9462ad19dcc9d76799d0165",
+      "size": 706232,
+      "url": "https://github.com/apalrd/tayga/releases/download/0.9.7/tayga-0.9.7-linux-amd64"
+    },
+    "commit": "64d331fab3830d80fd4e55d73d85b69ebd1c2c38",
+    "license": {
+      "sha256": "8177f97513213526df2cf6184d8ff986c675afb514d4e68a404010521b880643",
+      "size": 18092,
+      "url": "https://raw.githubusercontent.com/apalrd/tayga/64d331fab3830d80fd4e55d73d85b69ebd1c2c38/LICENSE"
+    },
+    "package_version": "0.9.7-1",
+    "tag": "0.9.7"
+  },
   "vpp": {
     "libvppinfra": {
       "sha256": "af6f4a51395222306a892d515f8329d3569375078b1e38789e1f1d5eb17d156a",

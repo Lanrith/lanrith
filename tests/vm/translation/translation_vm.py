@@ -144,7 +144,6 @@ def _base_commands(fixture: str) -> set[str]:
         'sysctl',
         'modprobe',
         'kmod',
-        'tayga',
     }
     if fixture == 'snmp':
         commands.update(
