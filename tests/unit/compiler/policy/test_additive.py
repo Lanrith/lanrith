@@ -8,7 +8,7 @@ from pathlib import Path
 
 from lanrith.compiler import render, runtime_plan
 from lanrith.compiler.credentials import credential_config
-from lanrith.compiler.policy import additive_units
+from lanrith.compiler.policy import additive, additive_units
 from lanrith.contracts.release.release import ReleaseError
 from scripts.qualify.policy_preview import write
 from tests.support.policy.additive import enforce, preview, site
@@ -54,6 +54,17 @@ class AdditiveTests(unittest.TestCase):
         self.assertEqual(owner['installation']['topology'], site_data['topology'])
         self.assertNotIn('bind_dn', files[CONFIG])
         self.assertNotIn(PREVIEW, files)
+        self.assertNotIn('r3_', files['etc/nftables.conf'])
+        self.assertIn('jump r3_fallback', files[additive.SHADOW_RULES])
+        baseline = render.render(scoped())['etc/nftables.conf']
+        # Only the explicitly configured local directory reader may need
+        # extra host output. Forwarded policy and owner state stay identical.
+        ordinary = ''.join(
+            line
+            for line in files['etc/nftables.conf'].splitlines(keepends=True)
+            if 'router-policy-reader' not in line
+        )
+        self.assertEqual(ordinary, baseline)
         self.assertNotIn(UNITS + 'router-policy-helper.service', files)
         self.assertNotIn('lanrith-policy-start.timer', runtime_plan.advisory_timers(declaration))
         self.assertIn('router-policy-start.timer', runtime_plan.advisory_timers(declaration))
@@ -75,12 +86,15 @@ class AdditiveTests(unittest.TestCase):
         """Keep signed credentials stable while qualifying an exact migration."""
         value = site()
         credentials = credential_config.encoded(render.normalize(value))
-        plan = preview(json.loads(render.render(value)[CONFIG]))
+        shadow = render.render(value)
+        plan = preview(json.loads(shadow[CONFIG]))
         enforce(value, plan, 'c' * 64)
         files = render.render(value)
 
         self.assertEqual(credential_config.encoded(render.normalize(value)), credentials)
         self.assertEqual(json.loads(files[PREVIEW]), plan)
+        self.assertNotIn(additive.SHADOW_RULES, files)
+        self.assertEqual(shadow[additive.SHADOW_RULES], files['etc/nftables.conf'])
         self.assertNotIn('implicit_restrictions', files[CONFIG])
         helper = files[UNITS + 'router-policy-helper.service']
         self.assertIn('CAP_NET_ADMIN', helper)

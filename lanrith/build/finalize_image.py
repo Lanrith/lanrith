@@ -333,6 +333,11 @@ if result['mode']=='enforce':
             reviewed['missing_selectors'] or reviewed['unsupported_paths'] or
             prior['config'] != {'schema':1,'mode':'shadow','installation':shadow}):
         raise ValueError('Unreviewed migration or incomplete path evidence.')
+elif result['mode']=='shadow':
+    command('/usr/sbin/nft', '-c', '-f', rules)
+    rules = '/usr/lib/lanrith-build/additive-shadow.nft'
+else:
+    raise ValueError('Unknown policy image mode.')
 flags = []
 for interface in site['interfaces']:
     command('/usr/sbin/ip','link','add','dev',interface,'type','dummy')
@@ -432,6 +437,7 @@ def finalize_additive(root: Path) -> None:
         raise ValueError(msg) from None
     finally:
         preview.unlink(missing_ok=True)
+        (root / 'usr/lib/lanrith-build/additive-shadow.nft').unlink(missing_ok=True)
     _private_policy_files(root)
 
 

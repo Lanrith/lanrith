@@ -8,6 +8,7 @@ import re
 from lanrith.compiler import intent
 from lanrith.compiler.directory import directory_config
 from lanrith.compiler.firewall import additive as firewall
+from lanrith.compiler.firewall import firewall as ruleset
 from lanrith.compiler.network import live, uplink
 from lanrith.compiler.policy import additive_units, admission_review
 from lanrith.compiler.radius import scopes
@@ -40,6 +41,7 @@ TIMERS = {
 }
 MAX_IDENTIFIER = 256
 MAX_PREVIEW = 32 * 1024 * 1024
+SHADOW_RULES = 'usr/lib/lanrith-build/additive-shadow.nft'
 
 
 def _name(value: str) -> str:
@@ -255,7 +257,7 @@ def _translators(value: dict, retained: dict | None) -> list:
 
 def render(value: dict, rules: str, backend: str, retained: dict | None = None) -> dict:
     """Render an inert contract unless the site has selected shadow or enforcement."""
-    if not firewall.enabled(value):
+    if value.get('identity', {}).get('additive', {}).get('mode') not in ('shadow', 'enforce'):
         return {}
     require(backend == 'tun', 'The additive fallback needs the supported TUN access compiler.')
     identity = value['identity']
@@ -277,6 +279,12 @@ def render(value: dict, rules: str, backend: str, retained: dict | None = None) 
         'nas_interval_ms': settings.get('nas_interval_ms', 60000),
         'capacity': settings.get('capacity', 16384),
     }
+    # Fingerprint the exact proposed enforce program during review.
+    # Only the offline image validation namespace ever loads this copy.
+    if settings['mode'] == 'shadow':
+        projected = value | {'identity': identity | {'additive': settings | {'mode': 'enforce'}}}
+        rules = ruleset.render(projected, access_backend=backend, retained_allocations=retained)
+
     provider = live.manifest(value)
     revision = canonical(
         [
@@ -316,6 +324,8 @@ def render(value: dict, rules: str, backend: str, retained: dict | None = None) 
     files = additive_units.render(value, settings['mode'], directory)
     if settings['mode'] == 'enforce':
         _migration(value, settings, installation, files)
+    else:
+        files[SHADOW_RULES] = rules
     config = {'schema': 1, 'mode': settings['mode'], 'installation': installation}
     files.update(
         {

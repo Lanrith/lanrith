@@ -16,8 +16,8 @@ MASK = '0xf0000000'
 
 
 def enabled(value: dict) -> bool:
-    """Only explicitly selected installations get a fallback hook."""
-    return value.get('identity', {}).get('additive', {}).get('mode') in ('shadow', 'enforce')
+    """Keep shadow forwarding identical to the ordinary owner program."""
+    return value.get('identity', {}).get('additive', {}).get('mode') == 'enforce'
 
 
 def _object(
