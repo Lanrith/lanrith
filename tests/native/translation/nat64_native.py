@@ -158,7 +158,11 @@ def _nat64_guest_configuration() -> tuple[dict, bool, list, list]:
         )
     value = config.normalize(value)
     manifests = nat64.manifests(value)
-    other = [m for m in translation.manifests(value) if m['component'] == 'nat46']
+    other = [
+        m
+        for m in translation.manifests(value, access_backend='legacy')
+        if m['component'] == 'nat46'
+    ]
     return value, combined, manifests, other
 
 

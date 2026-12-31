@@ -7,10 +7,9 @@ packages=${1:?supply the package output directory}
 test "$(git rev-parse HEAD)" = "$TAYGA_SOURCE_COMMIT"
 test "$(git describe --exact-match --tags HEAD)" = "$TAYGA_SOURCE_REF"
 test -z "$(git status --porcelain)"
-git apply "$recipe/complete-udp-checksum.patch"
-make TAYGA_VERSION="$TAYGA_DEBIAN_VERSION"
+make
 make test
-./tayga --help 2>&1 | grep -Fqx "TAYGA version $TAYGA_DEBIAN_VERSION"
+./tayga --help 2>&1 | grep -Fqx "TAYGA version $TAYGA_SOURCE_REF"
 
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
@@ -28,7 +27,7 @@ Priority: optional
 Architecture: amd64
 Depends: libc6 (>= 2.38)
 Maintainer: Lanrith <root@localhost>
-Description: TAYGA with private NAT64 UDP checksum support
+Description: TAYGA translator for Lanrith NAT64 and NAT46
 CONTROL
 test "$(dpkg --print-architecture)" = amd64
 package_file="$packages/${TAYGA_PACKAGE}_${TAYGA_DEBIAN_VERSION}_amd64.deb"

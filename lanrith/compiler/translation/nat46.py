@@ -416,7 +416,8 @@ def render(value: dict) -> dict:
     """Generate the TAYGA configuration and the NAT46 runtime manifest."""
     if not component(value):
         return {}
-    manifest = next(c for c in translation.manifests(value) if c['component'] == 'nat46')
+    manifests = translation.manifests(value, access_backend='legacy')
+    manifest = next(c for c in manifests if c['component'] == 'nat46')
     policy_dependency = (
         ' lanrith-policy-guards.service'
         if value.get('identity', {}).get('policy', {}).get('enabled', False)

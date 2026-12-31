@@ -311,7 +311,7 @@ def manifests(value: dict, retained: dict | None = None) -> list:
     """Add router attachment names to each NAT64 manifest."""
     return [
         {**item, 'attachments': attachments(value)}
-        for item in translation.manifests(value, retained)
+        for item in translation.manifests(value, retained, access_backend='legacy')
         if item['component'] == 'nat64'
     ]
 

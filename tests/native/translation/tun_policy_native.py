@@ -350,10 +350,7 @@ class _PolicyFixture:
             text = manifest['text'].replace(manifest['state_directory'], str(state))
             path = self.temporary / (name + '.conf')
             path.write_text(text)
-            ref.command(
-                'ip', 'tuntap', 'add', 'dev', name, 'mode', 'tun', 'user', str(account.pw_uid)
-            )
-            ref.command('ip', 'link', 'set', name, 'up')
+            ref.create_tun(name, account.pw_uid)
             for route in manifest['routes']:
                 ref.command(
                     'ip',

@@ -30,6 +30,7 @@ from lanrith.build.packages import (
 )
 from lanrith.build.packages.sbom import go_modules
 from lanrith.contracts.release.release import canonical, file_record, require
+from scripts.build.build_base import locks
 
 if TYPE_CHECKING:
     from typing import Unpack
@@ -123,21 +124,32 @@ def _alloy_source_reviews() -> dict:
     return feeds
 
 
-def _upstream_reviews(pins: dict, output: Path) -> dict:
+def upstream_reviews(pins: dict, output: Path) -> dict:
+    """Review native package advisories and retain the selected sources' fix evidence."""
     reports = {}
     for component, repository in (('vpp', 'FDio/vpp'), ('tayga-internal', 'apalrd/tayga')):
         records = _advisory_feed(repository)
         waiting = [item for item in records if remediation.source_unfixed(item)]
-        if component == 'vpp':
-            advisories.check_vpp(records, pins['vpp_version'])
-        else:
-            require(len(waiting) == len(records), 'TAYGA has an unreviewed advisory.')
         reports[component] = {
             'advisory_feed_sha256': hashlib.sha256(canonical(records)).hexdigest(),
             'advisories': [item['ghsa_id'] for item in records],
             'awaiting_upstream_fixes': waiting,
         }
-    reports['vpp']['upstream_version'] = pins['vpp_version']
+        if component == 'vpp':
+            advisories.check_vpp(records, pins['vpp_version'])
+            reports[component]['upstream_version'] = pins['vpp_version']
+            continue
+
+        pin = locks(ROOT / 'builders/tayga-source.lock')
+        fixes = {
+            identity: [
+                {'fixed_tag': pin['TAYGA_SOURCE_REF'], 'fixed_commit': pin['TAYGA_SOURCE_COMMIT']}
+            ]
+            for identity in ('GHSA-gpxq-j6rf-wcw5', 'GHSA-jw75-v248-rq8f')
+        }
+        advisories.source_coverage(records, fixes)
+        reports[component]['source_fix_ancestry'] = fixes
+
     for pin in pins['vpp'].values():
         published.fetch(pin, output / pin['url'].rsplit('/', 1)[1])
     return reports
@@ -365,7 +377,7 @@ def main() -> None:
     with tempfile.TemporaryDirectory(prefix='lanrith-custom.', dir=args.output.parent) as temporary:
         work = Path(temporary)
         reports = _scan_component_packages(work, args.output, scanner)
-        reports.update(_upstream_reviews(pins, args.output))
+        reports.update(upstream_reviews(pins, args.output))
         for component in ('node-exporter', 'chrony-exporter'):
             component_work = work / component
             component_work.mkdir()

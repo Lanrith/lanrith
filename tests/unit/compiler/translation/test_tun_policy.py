@@ -437,7 +437,10 @@ class TunPolicyTests(unittest.TestCase):
         self.assertEqual(contract['backend'], 'tun')
         for name in ('nat64', 'nat64-internal'):
             unit = files['usr/lib/systemd/system/lanrith-' + name + '.service']
+            manifest = json.loads(files[f'usr/share/lanrith/{name}.json'])
 
+            self.assertTrue(manifest['multi_queue'])
+            self.assertIn('TasksMax=65\n', unit)
             self.assertIn('User=lanrith-' + name, unit)
             self.assertIn('CapabilityBoundingSet=\n', unit)
             self.assertIn(

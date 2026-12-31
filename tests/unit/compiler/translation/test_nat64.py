@@ -176,6 +176,7 @@ class Nat64Tests(unittest.TestCase):
         for manifest in nat64.manifests(value):
             name = manifest['interface']
 
+            self.assertEqual(manifest['multi_queue'], name == 'nat64-internal')
             self.assertIn(
                 'ReadWritePaths=' + manifest['state_directory'],
                 files['usr/lib/systemd/system/lanrith-' + name + '.service'],

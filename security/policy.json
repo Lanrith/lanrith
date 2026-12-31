@@ -62,7 +62,7 @@
     },
     "lanrith-tayga-internal": {
       "source": "tayga-internal",
-      "version": "0.9.6-2"
+      "version": "0.9.7-1"
     },
     "libvppinfra": {
       "source": "vpp",
@@ -112,7 +112,7 @@
   "required_exact_packages": {
     "alloy": "1.23.0-1",
     "discovery-bridge": "0.1.18",
-    "lanrith-tayga-internal": "0.9.6-2",
+    "lanrith-tayga-internal": "0.9.7-1",
     "libunbound8": "1.26.3-0+deb13u1",
     "libvppinfra": "26.10-release",
     "pam-rssh": "1.2.3-2",

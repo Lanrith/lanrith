@@ -31,10 +31,10 @@
       "tag": "v1.2.1"
     },
     "tayga": {
-      "release": "https://github.com/apalrd/tayga/releases/tag/0.9.6",
+      "release": "https://github.com/apalrd/tayga/releases/tag/0.9.7",
       "repository": "apalrd/tayga",
       "review": "source, patches, native behavior and security",
-      "tag": "0.9.6"
+      "tag": "0.9.7"
     },
     "unbound": {
       "release": "https://github.com/NLnetLabs/unbound/releases/tag/release-1.26.2",

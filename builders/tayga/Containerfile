@@ -27,7 +27,7 @@ RUN apt-get update \
       ca-certificates \
       git
 
-COPY build-package.sh check-udp.c complete-udp-checksum.patch /opt/lanrith-tayga/
+COPY build-package.sh check-udp.c /opt/lanrith-tayga/
 RUN git clone --depth 1 --branch "${TAYGA_SOURCE_REF}" "${TAYGA_SOURCE_URL}" /src/tayga \
  && cd /src/tayga \
  && /bin/sh /opt/lanrith-tayga/build-package.sh /packages

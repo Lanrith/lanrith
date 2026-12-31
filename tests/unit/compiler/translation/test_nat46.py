@@ -3,6 +3,7 @@
 import copy
 import json
 import os
+import struct
 import tempfile
 import unittest
 from pathlib import Path
@@ -138,7 +139,7 @@ class Nat46Tests(unittest.TestCase):
 
     def test_foreign_interface_is_not_adopted_or_removed(self) -> None:
         """Foreign interface is not adopted or removed."""
-        manifest = {'config_sha256': '0' * 64}
+        manifest = {'config_sha256': '0' * 64, 'multi_queue': True}
         for link in (
             {'ifname': 'nat46', 'linkinfo': {'info_kind': 'dummy'}},
             {
@@ -146,12 +147,40 @@ class Nat46Tests(unittest.TestCase):
                 'ifalias': 'lanrith-nat46:' + '0' * 64,
                 'linkinfo': {'info_kind': 'tun', 'info_data': {'type': 'tun', 'user': 10}},
             },
+            {
+                'ifname': 'nat46',
+                'ifalias': 'lanrith-nat46:' + '0' * 64,
+                'linkinfo': {
+                    'info_kind': 'tun',
+                    'info_data': {'type': 'tun', 'user': 20, 'persist': True, 'multi_queue': False},
+                },
+            },
         ):
             with (
                 patch.object(translation_runtime, 'run', return_value=[link]),
                 self.assertRaises(ReleaseError),
             ):
                 translation_runtime.existing(manifest, 20)
+
+    def test_exclusive_tun_creation_matches_the_selected_tayga_binary(self) -> None:
+        """Only the native NAT46 service needs a multi-queue TUN with packet information."""
+        for backend, expected_flags in (('tun', 0x8101), ('legacy', 0x9001)):
+            files = config.render(declaration(), access_backend=backend)
+            manifest = json.loads(files['usr/share/lanrith/nat46.json'])
+
+            with (
+                self.subTest(backend=backend),
+                patch.object(Path, 'open'),
+                patch.object(translation_runtime.fcntl, 'ioctl') as ioctl,
+                patch.object(translation_runtime.socket, 'if_nametoindex', return_value=17),
+                patch.object(translation_runtime, 'run'),
+            ):
+                translation_runtime.create_link(manifest, 20)
+
+            self.assertEqual(
+                ioctl.call_args_list[0].args[1:],
+                (0x400454CA, struct.pack('16sH', b'nat46', expected_flags)),
+            )
 
     def test_render_is_independent_of_nat64_and_preserves_all_maps(self) -> None:
         """Render is independent of NAT64 and preserves all maps."""
