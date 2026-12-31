@@ -1,0 +1,242 @@
+"""Run a local policy component against this Lanrith compiler in offline QEMU guests."""
+
+from __future__ import annotations
+
+import argparse
+import re
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from automation.common import document, run
+from lanrith.build.executables import build_tool
+from lanrith.build.packages import policy_cargo
+from lanrith.contracts.release.release import canonical, file_record, read, require
+
+ROOT = Path(__file__).resolve().parents[2]
+SUITES = (
+    'owner',
+    'kernel',
+    'differential',
+    'retirement',
+    'protocols',
+    'service',
+    'installed',
+    'directory',
+    'radius',
+    'access',
+    'translation',
+    'tunnel',
+    'faults',
+)
+MAX_JSON = 2 * 1024 * 1024
+SUMMARY = 'policy-qualification.json'
+
+
+def revision(root: Path) -> str:
+    """Require immutable inputs and record both source identities."""
+
+    def git(*args: str) -> str:
+        return run(
+            build_tool('git'), *args, cwd=root, capture_output=True, text=True
+        ).stdout.strip()
+
+    require(
+        not git('status', '--porcelain', '--untracked-files=all'),
+        'Qualification needs a clean checkout.',
+    )
+    return git('rev-parse', 'HEAD')
+
+
+def selection(directory: Path, agent: str) -> dict:
+    """Check a local build manifest without claiming hosted workflow authentication."""
+    manifest = document(read(directory / 'component-release.json', MAX_JSON))
+    version = manifest['version']
+    require(
+        manifest['architecture'] == 'amd64'
+        and manifest['schema'] == 'lanrith-component-v1'
+        and manifest['source_commit'] == agent
+        and re.fullmatch(r'\d+\.\d+\.\d+', version),
+        'Wrong candidate version, architecture or source.',
+    )
+    packages = {f'{name}_{version}_amd64.deb' for name in policy_cargo.COMMANDS}
+    require(
+        set(manifest['files'])
+        == packages | {'THIRD-PARTY-NOTICES', 'security.txt', 'sbom.cdx.json'},
+        'Incomplete local policy component.',
+    )
+    for name, record in manifest['files'].items():
+        require(
+            file_record(directory / name) == {**record, 'name': name}
+            and set(record) == {'size', 'sha256'},
+            'Mismatched component file.',
+        )
+    return {
+        'source_commit': agent,
+        'workflow_commit': agent,
+        'tag': 'v' + version,
+        'files': {key: record['sha256'] for key, record in manifest['files'].items()},
+    }
+
+
+def unpack(directory: Path, work: Path, pin: dict) -> dict:
+    """Verify the crates, command inventory, alias and current advisories without installing."""
+    commands = work / 'commands'
+    commands.mkdir()
+    reports = {}
+    for name in sorted(policy_cargo.COMMANDS):
+        package = directory / (name + '_' + pin['tag'][1:] + '_amd64.deb')
+        root = work / name
+        run(build_tool('dpkg-deb'), '--extract', package, root)
+        evidence = policy_cargo.assess(root, package, name, pin)
+        for command in evidence['binary_sha256']:
+            shutil.copyfile(root / 'usr/bin' / command, commands / command)
+        reports[name] = {
+            key: evidence[key]
+            for key in (
+                'package_sha256',
+                'cargo_lock_sha256',
+                'advisory_feed_sha256',
+                'binary_sha256',
+                'rustc',
+            )
+        }
+    return reports
+
+
+def receipt(output: Path, name: str, inputs: dict) -> dict:
+    """Reject skips and any console, guest input, base or binary substitution."""
+    prefix = output / name
+    console = prefix.with_suffix('.log')
+    source = prefix.with_suffix('.inputs.json')
+    result = document(read(prefix.with_suffix('.result.json'), MAX_JSON))
+    expected = {
+        'suite': name,
+        'result': 'pass',
+        'console_sha256': file_record(console)['sha256'],
+        'inputs_sha256': file_record(source)['sha256'],
+    }
+    require(result == expected, 'VM proof does not match its console and inputs.')
+    guest = document(read(source, MAX_JSON))
+    require(
+        guest['base_sha256'] == inputs['base_sha256']
+        and guest['suite'] == name
+        and guest['commit'] == inputs['agent']
+        and guest['sources']['Cargo.lock'] == inputs['lock_sha256'],
+        'VM used another component, suite or Debian image.',
+    )
+    observed = {
+        path.removeprefix('usr/bin/'): digest
+        for path, digest in guest['files'].items()
+        if path.startswith('usr/bin/router-policy-')
+    }
+    require(observed == inputs['commands'], 'Guest did not use exactly the verified binary set.')
+    return result
+
+
+def exercise(args: argparse.Namespace, work: Path, report: dict) -> None:
+    """Use fresh synthetic inputs, never a host interface or production configuration."""
+    fixtures = work / 'fixtures'
+    run(
+        sys.executable,
+        'qualification/fixtures.py',
+        '--lanrith',
+        ROOT,
+        '--output',
+        fixtures,
+        cwd=args.agent,
+    )
+    guest = work / 'vm'
+    for name in args.suite or SUITES:
+        try:
+            run(
+                sys.executable,
+                'qualification/vm.py',
+                '--base',
+                args.base,
+                '--base-sha256',
+                args.base_sha256,
+                '--work',
+                guest,
+                '--suite',
+                name,
+                '--fixtures',
+                fixtures,
+                '--binaries',
+                work / 'commands',
+                cwd=args.agent,
+                timeout=600,
+            )
+            report['results'][name] = receipt(guest, name, report)
+        finally:
+            for suffix in ('.log', '.inputs.json', '.result.json'):
+                evidence = guest / (name + suffix)
+                if evidence.is_file():
+                    shutil.copyfile(evidence, args.output / evidence.name)
+            (args.output / SUMMARY).write_bytes(canonical(report))
+
+
+def qualify(args: argparse.Namespace) -> None:
+    """Keep failed or partial runs distinguishable from a full functional run."""
+    if args.suite:
+        require(len(set(args.suite)) == len(args.suite), 'Repeated VM suite.')
+    args.output.mkdir(parents=True, exist_ok=False)
+    agent = revision(args.agent)
+    report = {
+        'schema': 1,
+        'kind': 'local-functional',
+        'status': 'incomplete',
+        'production_approved': False,
+        'hosted_attestations_verified': False,
+        'agent': agent,
+        'lanrith': revision(ROOT),
+        'base_sha256': args.base_sha256,
+        'lock_sha256': file_record(args.agent / 'Cargo.lock')['sha256'],
+        'release_sha256': file_record(args.packages / 'component-release.json')['sha256'],
+        'results': {},
+    }
+    (args.output / SUMMARY).write_bytes(canonical(report))
+    require(file_record(args.base)['sha256'] == args.base_sha256, 'Unrecognized base digest.')
+    pin = selection(args.packages, agent)
+    with tempfile.TemporaryDirectory() as tmp:
+        work = Path(tmp)
+        report['packages'] = unpack(args.packages, work, pin)
+        require(
+            all(
+                p['cargo_lock_sha256'] == report['lock_sha256'] for p in report['packages'].values()
+            ),
+            'Package dependencies differ from the reviewed commit.',
+        )
+        report['commands'] = {
+            name: digest
+            for package in report['packages'].values()
+            for name, digest in package['binary_sha256'].items()
+        }
+        exercise(args, work, report)
+
+    require(
+        revision(args.agent) == agent and revision(ROOT) == report['lanrith'], 'Changed checkout.'
+    )
+    for name in report['results']:
+        receipt(args.output, name, report)
+    report['status'] = 'pass' if set(report['results']) == set(SUITES) else 'partial'
+    (args.output / SUMMARY).write_bytes(canonical(report))
+
+
+def main() -> None:
+    """Run only on clean, reviewed candidate source and locally built Debian packages."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    for key in ('base', 'packages', 'agent', 'output'):
+        parser.add_argument('--' + key, required=True, type=Path)
+    parser.add_argument('--base-sha256', required=True)
+    parser.add_argument('--suite', action='append', choices=SUITES)
+    args = parser.parse_args()
+    for key in ('base', 'packages', 'agent', 'output'):
+        setattr(args, key, getattr(args, key).absolute())
+    qualify(args)
+
+
+if __name__ == '__main__':
+    main()
