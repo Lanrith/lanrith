@@ -146,7 +146,8 @@ def component_selection(repo: str, tag: str) -> dict:
                 {
                     n: r['sha256']
                     for n, r in manifest['files'].items()
-                    if n.endswith('_amd64.deb') or n == 'security.txt'
+                    if n.endswith('_amd64.deb')
+                    or n in ('security.txt', 'sbom.cdx.json', 'THIRD-PARTY-NOTICES')
                 }
             )
         require(

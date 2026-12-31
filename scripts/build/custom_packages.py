@@ -25,6 +25,7 @@ from lanrith.build.packages import (
     embedded,
     go_security,
     npm_advisories,
+    policy_cargo,
     published,
     remediation,
 )
@@ -304,6 +305,17 @@ def _scan_component_packages(work: Path, output: Path, scanner: str) -> dict:
             continue
         tree = work / name
         run('dpkg-deb', '--extract', str(package), str(tree))
+        if name.startswith('router-policy-'):
+            selection = json.loads((ROOT / 'build-inputs.json').read_bytes())['component_releases'][
+                'router-policy-agent'
+            ]
+            if (
+                'sbom.cdx.json' in selection['files']
+                or (tree / 'usr/share/doc' / name / 'cargo.json').exists()
+            ):
+                require(name not in reports, 'Repeated Rust policy package.')
+                reports[name] = policy_cargo.assess(tree, package, name, selection)
+                continue
         directory = tree / 'usr/bin'
         files = list(directory.iterdir())
         for path in files:

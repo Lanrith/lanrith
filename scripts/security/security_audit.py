@@ -26,6 +26,7 @@ from lanrith.build.packages import (
     embedded,
     go_security,
     npm_advisories,
+    policy_cargo,
     published,
     remediation,
 )
@@ -327,6 +328,24 @@ def _scan_debian_packages(
     return data, failures, scanner_errors
 
 
+def rust_subjects(components: dict) -> dict:
+    """Select all the retained Rust subjects before invoking any Go scanner."""
+    result = {}
+    for package, commands in policy_cargo.COMMANDS.items():
+        report = components.get(package, {})
+        if report.get('distribution') == policy_cargo.DISTRIBUTION:
+            require(
+                set(report['binary_sha256']) == commands and report['queries'],
+                'Incomplete Rust binary or dependency coverage.',
+            )
+            result.update(report['binary_sha256'])
+    require(
+        not result or set(result) == set.union(*policy_cargo.COMMANDS.values()),
+        'Mixed Rust and legacy policy packages.',
+    )
+    return result
+
+
 def _scan_go_binaries(
     work: Path, destination: Path, old: dict, failures: list[str], scanner_errors: list[str]
 ) -> Path:
@@ -344,7 +363,14 @@ def _scan_go_binaries(
         ),
     )
     require(members == expected_binaries, 'Retained binary scan coverage is incomplete.')
+    subjects = rust_subjects(old['custom']['components'])
     for binary in binaries.iterdir():
+        if binary.name in subjects:
+            require(
+                file_record(binary)['sha256'] == subjects[binary.name],
+                'Retained Rust binary changed after packaging.',
+            )
+            continue
         scan = _run(
             'govulncheck', '-json', '-mode=binary', str(binary), capture_output=True, check=False
         )
@@ -416,6 +442,15 @@ def _dependency_advisories(
 ) -> None:
     components = old['custom']['components']
     pam, alloy = components['pam-rssh'], components['alloy']
+    if rust_subjects(components):
+        queries = components['router-policy-helper']['queries']
+        require(
+            all(components[package]['queries'] == queries for package in policy_cargo.COMMANDS),
+            'Rust packages disagree on dependency identity.',
+        )
+        found, errors = dependency_scan(queries, 'policy-cargo', destination, vendor=False)
+        failures.extend(found)
+        scanner_errors.extend(errors)
     for package, queries, name in (
         (pam, pam['queries'], 'pam-dependencies'),
         (alloy, alloy['java_agent']['queries'], 'alloy-embedded-java'),
