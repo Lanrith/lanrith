@@ -101,3 +101,40 @@ def group_placement() -> dict:
     }
     radius['fallback'] = {'enabled': True, 'clients': ['wired-switch']}
     return value
+
+
+def scoped() -> dict:
+    """Serve two wired ports and two SSIDs without consulting the policy directory."""
+    value = declaration()
+    radius = value['identity']['radius']
+    value['identity'] = {'radius': radius}
+    value['access'] = {'default': 'deny', 'rules': []}
+    del radius['fallback']
+    del radius['clients']['wired-switch']['port']
+    radius['clients']['wireless']['address'] = '192.168.10.49'
+    wireless = {'nas': 'wireless', 'networks': ['home', 'devices']}
+    wired = {'nas': 'wired-switch', 'networks': ['home', 'devices']}
+    radius['admission'] = {
+        'provider_response_seconds': 1,
+        'nas_retry_seconds': 5,
+        'scopes': {
+            'camera': {**wired, 'port': 5, 'outage_cache': True},
+            'fixed': {
+                **wired,
+                'port': 6,
+                'placement': 'fixed',
+                'expected_network': 'devices',
+                'on_upstream_reject': 'accept_local',
+                'outage_cache': True,
+            },
+            'wifi-camera': {**wireless, 'ssid': 'Camera', 'placement': 'fixed'},
+            'wifi-guest': {
+                **wireless,
+                'ssid': 'Guest',
+                'on_upstream_reject': 'accept_local',
+                'default_placement': 'network',
+                'default_network': 'devices',
+            },
+        },
+    }
+    return value

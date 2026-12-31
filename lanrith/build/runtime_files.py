@@ -36,6 +36,9 @@ STEADY_MODULES = (
     'runtime/dhcp/kea_observer.py',
     'runtime/directory/directory_runtime.py',
     'runtime/directory/placement.py',
+    'runtime/radius/admission.py',
+    'runtime/radius/decision.py',
+    'runtime/radius/journal.py',
     'runtime/observations/dns_metadata.py',
     'runtime/observations/dns_observations_runtime.py',
     'runtime/observations/firewall_metadata.py',
@@ -147,6 +150,11 @@ OPTIONAL_MODULES = {
         'runtime/metrics/router_metrics_runtime.py',
         'runtime/metrics/query.py',
         'runtime/metrics/readers.py',
+    ),
+    'etc/systemd/system/freeradius.service.d/65-lanrith-scopes.conf': (
+        'runtime/radius/admission.py',
+        'runtime/radius/decision.py',
+        'runtime/radius/journal.py',
     ),
     'usr/share/lanrith/radius-placement.json': (
         'runtime/directory/placement.py',

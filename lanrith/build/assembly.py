@@ -974,6 +974,8 @@ def _install_runtime_commands(overlay: Path, value: dict) -> None:
                 library / 'directory-health', 'directory.directory_runtime', isolated=True
             )
 
+    if (overlay / 'etc/systemd/system/freeradius.service.d/65-lanrith-scopes.conf').is_file():
+        _write_runtime_command(library / 'radius-admission', 'radius.admission', isolated=True)
     if (overlay / 'usr/share/lanrith/radius-placement.json').is_file():
         _write_runtime_command(library / 'radius-placement', 'directory.placement', isolated=True)
     if policy_enabled:

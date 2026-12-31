@@ -1135,6 +1135,7 @@ def finalize_image(
         ('router-metrics', 'runtime/metrics/router_metrics_runtime.py'),
         ('ntp-health', 'runtime/ntp/ntp_health_runtime.py'),
         ('directory-health', 'runtime/directory/directory_runtime.py'),
+        ('radius-admission', 'runtime/radius/admission.py'),
         ('radius-placement', 'runtime/directory/placement.py'),
         ('policy-status', 'runtime/policy/status.py'),
         ('policy-runtime', 'runtime/policy/policy_runtime.py'),
