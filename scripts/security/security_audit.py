@@ -387,11 +387,9 @@ def _scan_go_binaries(
     return binaries
 
 
-def _native_advisories(components: dict, failures: list[str], waiting: list) -> None:
-    for repository, patched in (
-        ('FDio/vpp', {'GHSA-rc9p-89wj-mx7h'}),
-        ('apalrd/tayga', set()),
-    ):
+def native_advisories(components: dict, failures: list[str], waiting: list) -> None:
+    """Recheck current advisories against the native sources retained for this build."""
+    for repository in ('FDio/vpp', 'apalrd/tayga'):
         feed = json.loads(
             _run(
                 'gh',
@@ -402,10 +400,17 @@ def _native_advisories(components: dict, failures: list[str], waiting: list) -> 
             ).stdout
         )
         waiting.extend(record for record in feed if remediation.source_unfixed(record))
-        if repository == 'FDio/vpp' and 'upstream_version' in components['vpp']:
+        if repository == 'apalrd/tayga':
+            try:
+                advisories.source_coverage(
+                    feed, components['tayga-internal'].get('source_fix_ancestry', {})
+                )
+            except (ReleaseError, ValueError, KeyError):
+                failures.append('native-upstream-advisory')
+        elif 'upstream_version' in components['vpp']:
             advisories.check_vpp(feed, components['vpp']['upstream_version'])
         elif not all(
-            record.get('ghsa_id') in patched or remediation.source_unfixed(record)
+            record.get('ghsa_id') == 'GHSA-rc9p-89wj-mx7h' or remediation.source_unfixed(record)
             for record in feed
         ):
             failures.append('native-upstream-advisory')
@@ -519,7 +524,7 @@ def main() -> None:
             data, failures, scanner_errors = _scan_debian_packages(work, destination, item)
             binaries = _scan_go_binaries(work, destination, old, failures, scanner_errors)
             source_waiting = []
-            _native_advisories(old['custom']['components'], failures, source_waiting)
+            native_advisories(old['custom']['components'], failures, source_waiting)
             require(
                 embedded.verify(
                     binaries / 'alloy',

@@ -438,6 +438,7 @@ class TunPolicyTests(unittest.TestCase):
         for name in ('nat64', 'nat64-internal'):
             unit = files['usr/lib/systemd/system/lanrith-' + name + '.service']
 
+            self.assertIn('TasksMax=65\n', unit)
             self.assertIn('User=lanrith-' + name, unit)
             self.assertIn('CapabilityBoundingSet=\n', unit)
             self.assertIn(

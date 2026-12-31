@@ -135,7 +135,6 @@ def _disable_optional_units(root: Path) -> None:
         'frr.service',
         'kea-dhcp4-server.service',
         'suricata.service',
-        'tayga.service',
         'avahi-daemon.service',
         'avahi-daemon.socket',
         'prometheus-node-exporter.service',

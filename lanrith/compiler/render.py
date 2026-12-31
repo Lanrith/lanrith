@@ -437,7 +437,7 @@ def render(
     files.update(radius.render(value))
     files.update(journal.render(value))
     files.update(logs.render(value))
-    files.update(discovery.render(value, retained_allocations, access_backend=access_backend))
+    files.update(discovery.render(value, retained_allocations))
     files.update(snmp.render(value))
     files.update(bindings.render(value))
     files.update(credential_config.render(value))

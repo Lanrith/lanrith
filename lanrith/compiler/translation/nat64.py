@@ -372,11 +372,7 @@ def render(value: dict, retained: dict | None = None) -> dict:
                         'configuration_file': '/run/lanrith-'
                         + manifest['interface']
                         + '/tayga.conf',
-                        'executable': (
-                            '/usr/lib/lanrith/tayga-internal'
-                            if manifest['interface'] == 'nat64-internal'
-                            else '/usr/sbin/tayga'
-                        ),
+                        'executable': '/usr/lib/lanrith/tayga-internal',
                         'username': 'lanrith-' + manifest['interface'],
                         **(
                             {

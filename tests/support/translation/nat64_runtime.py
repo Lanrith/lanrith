@@ -27,6 +27,7 @@ MAX_COMPONENTS = 4
 MAX_IDENTITY_BYTES = 4096
 START_TIME_INDEX = 19
 MIN_EXECUTABLE_BYTES = 4
+TAYGA = '/usr/lib/lanrith/tayga-internal'
 
 
 def runtime_contract(manifest: dict) -> dict:
@@ -49,16 +50,11 @@ def runtime_contract(manifest: dict) -> dict:
     component = matches[0]
     legacy = {'id', 'status_directory', 'configuration_file', 'executable', 'username'}
     integrated = legacy | {'pending_family', 'pending_table', 'pending_set'}
-    expected_executable = (
-        '/usr/lib/lanrith/tayga-internal'
-        if manifest['interface'] == 'nat64-internal'
-        else '/usr/sbin/tayga'
-    )
     require(
         set(component) in (legacy, integrated)
         and component['status_directory'] == '/run/lanrith-' + manifest['interface']
         and component['configuration_file'] == component['status_directory'] + '/tayga.conf'
-        and component['executable'] == expected_executable
+        and component['executable'] == TAYGA
         and component['username'] == 'lanrith-' + manifest['interface'],
         'NAT64 runtime component changed.',
     )
@@ -341,18 +337,13 @@ def status(manifest: dict, component: dict | None = None) -> None:
         ),
         'NAT64 translator privileges differ from the required account.',
     )
-    binary = (
-        '/usr/lib/lanrith/tayga-internal'
-        if manifest['interface'] == 'nat64-internal'
-        else '/usr/sbin/tayga'
-    )
-    image = Path(binary).stat()
+    image = Path(TAYGA).stat()
     require(
         (observation['executable_device'], observation['executable_inode'])
         == (image.st_dev, image.st_ino),
         'NAT64 translator executable identity changed.',
     )
-    expected = [binary, '--nodetach', '--config', str(runtime / 'tayga.conf')]
+    expected = [TAYGA, '--nodetach', '--config', str(runtime / 'tayga.conf')]
     require(
         process.joinpath('cmdline').read_bytes().split(b'\0')
         == [part.encode() for part in expected] + [b''],
@@ -402,13 +393,8 @@ def supervise(manifest: dict, *, stop: Callable[[], bool] | None = None) -> None
                 current, changed = publish(manifest, component, current, directory, runtime)
                 if changed or child is None:
                     terminate()
-                    binary = (
-                        '/usr/lib/lanrith/tayga-internal'
-                        if name == 'nat64-internal'
-                        else '/usr/sbin/tayga'
-                    )
                     child = subprocess.Popen(
-                        [binary, '--nodetach', '--config', str(runtime / 'tayga.conf')],
+                        [TAYGA, '--nodetach', '--config', str(runtime / 'tayga.conf')],
                         user=account.pw_uid,
                         group=account.pw_gid,
                         extra_groups=[],

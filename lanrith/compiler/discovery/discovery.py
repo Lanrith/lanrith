@@ -300,9 +300,7 @@ def _forbidden(value: dict, publisher: dict | None) -> list:
     return list(dict.fromkeys(str(ip.ip_network(prefix)) for prefix in result))
 
 
-def _translators(
-    value: dict, retained_allocations: dict | None, access_backend: str
-) -> dict | None:
+def _translators(value: dict, retained_allocations: dict | None) -> dict | None:
     components = {
         item['interface']: item for item in translation.manifests(value, retained_allocations)
     }
@@ -319,9 +317,7 @@ def _translators(
             'interface': nat46['interface'],
             'unit': nat46['unit'],
             'config': nat46['config'],
-            'binary': '/usr/lib/lanrith/tayga-internal'
-            if access_backend == 'tun'
-            else '/usr/sbin/tayga',
+            'binary': '/usr/lib/lanrith/tayga-internal',
             'ipv4': nat46['ipv4'],
             'ipv6': nat46['ipv6'],
             'prefix': nat46['prefix'],
@@ -341,9 +337,7 @@ def _translators(
     }
 
 
-def router_manifest(
-    value: dict, retained_allocations: dict | None = None, *, access_backend: str = 'tun'
-) -> dict:
+def router_manifest(value: dict, retained_allocations: dict | None = None) -> dict:
     """Describe the network attachments and policy for the discovery service."""
     settings = value['services']['discovery']
     publisher = _publisher(value)
@@ -404,7 +398,7 @@ def router_manifest(
             'clients': publisher['clients'],
             'source': publisher['name'],
         }
-    translators = _translators(value, retained_allocations, access_backend)
+    translators = _translators(value, retained_allocations)
     if translators:
         manifest['translators'] = translators
     return manifest
@@ -705,13 +699,11 @@ def firewall_rules(value: dict, direction: str) -> list:
     return result
 
 
-def render(
-    value: dict, retained_allocations: dict | None = None, *, access_backend: str = 'tun'
-) -> dict:
+def render(value: dict, retained_allocations: dict | None = None) -> dict:
     """Generate the configuration, policy and units needed for discovery."""
     if not active(value):
         return {}
-    router = router_manifest(value, retained_allocations, access_backend=access_backend)
+    router = router_manifest(value, retained_allocations)
     dns = dns_manifest(value)
     interfaces = ' '.join(
         '--interface=' + network['name'] + ':routable' for _, network in selected(value)
