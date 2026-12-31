@@ -89,13 +89,40 @@ def _initiate(prefix: str, family: int) -> list[str]:
     return result
 
 
+def _independent_packets(prefix: str, family: int) -> list[str]:
+    """Require separate initiation rights for uncorrelated portless traffic."""
+    packet = 'ip' if family == IPV4 else 'ip6'
+    keys = {
+        'original': _tuple(family, 'original', 'reply proto-src'),
+        'reply': (
+            f'iif . oif . ct reply {packet} saddr . ct original {packet} saddr . '
+            'ct protocol . ct original proto-src'
+        ),
+    }
+    result = [f' chain {prefix}_packet{family} {{', '  ct state related return']
+    for direction, key in keys.items():
+        result.extend(
+            [
+                f'  ct direction {direction} meta mark set {key} map @{prefix}_start{family}',
+                (
+                    f'  ct direction {direction} meta mark & {MASK} == {DYNAMIC} '
+                    f'meta mark set meta mark . {key} map @{prefix}_check{family} '
+                    f'goto {prefix}_bound{family}'
+                ),
+            ]
+        )
+    return [*result, ' }']
+
+
 def _check(prefix: str, family: int, mappings: list) -> list[str]:
     flow = _flow(family)
     name = f'{prefix}_check{family}'
     packet = 'ip' if family == IPV4 else 'ip6'
     result = [
+        *_independent_packets(prefix, family),
         f' chain {prefix}_path{family} {{',
         f'  ct mark != 0 ct mark & 0xe0000000 != {DYNAMIC} return',
+        (f'  ct protocol != {{ tcp, udp, sctp, icmp, ipv6-icmp }} goto {prefix}_packet{family}'),
         f'  ct mark & 0xe0000000 == {DYNAMIC} {flow} @r3_flow{family} jump {prefix}_match{family}',
         '  ct state related return',
         '  meta mark != 0 return',
