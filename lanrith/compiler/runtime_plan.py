@@ -14,6 +14,7 @@ from lanrith.compiler.network import live, networkd, pppoe, selectors
 from lanrith.compiler.network import uplink as wan_config
 from lanrith.compiler.ntp import upstreams
 from lanrith.compiler.policy import additive_units
+from lanrith.compiler.routing import routing
 from lanrith.compiler.validation import enabled
 from lanrith.contracts.release.release import canonical, require
 
@@ -23,11 +24,8 @@ if TYPE_CHECKING:
 
 def require_runtime(value: dict, target_facts: dict | None = None) -> None:
     """Keep contracts from being mistaken for admitted runtime implementations."""
+    routing.require_reply_guard(value)
     missing = []
-    if value.get('routing', {}).get('asymmetric_replies') and not value.get('identity', {}).get(
-        'policy', {}
-    ).get('enabled', False):
-        missing.append('asymmetric replies without the policy guard runtime')
     if any(
         interface.get('owner') == 'vpp' for interface in value['hardware']['interfaces'].values()
     ):

@@ -9,11 +9,12 @@ from pathlib import Path
 from lanrith.compiler import render, runtime_plan
 from lanrith.compiler.credentials import credential_config
 from lanrith.compiler.firewall.additive import extension
-from lanrith.compiler.policy import additive, additive_units
+from lanrith.compiler.policy import additive, additive_units, admission_review
 from lanrith.contracts.release.release import ReleaseError
 from scripts.qualify.policy_preview import write
 from tests.support.policy.additive import enforce, preview, site, translated_site
 from tests.support.radius.declarations import scoped
+from tests.support.routing import declarations as routing
 
 CONFIG = 'etc/router-policy-agent/agent-v1.json'
 READER = 'etc/router-policy-agent/reader-v1.json'
@@ -23,8 +24,104 @@ PREVIEW = 'usr/lib/lanrith-build/additive-preview.json'
 UNITS = additive_units.UNITS
 
 
+def _transit_site() -> dict:
+    """Keep admission on the device network and route replies through a separate LAN."""
+    value = site()
+    for scope in value['identity']['radius']['admission']['scopes'].values():
+        scope['networks'] = ['devices']
+    topology = routing.declaration()
+    value['groups'] = topology['groups']
+    value['routing'] = {
+        'bgp': topology['routing']['bgp'],
+        'asymmetric_replies': [
+            {
+                'authorization': 'owner',
+                'mode': mode,
+                'from': {'network': 'home', 'addresses': 'fd42:1234:5678:10::/64'},
+                'to': {'network': 'home', 'group': 'work'},
+            }
+            for mode in ('tcp_dsr', 'icmp_echo_reply')
+        ],
+    }
+    return value
+
+
 class AdditiveTests(unittest.TestCase):
     """Ensure a missing or stale owner approval never enables permission writes."""
+
+    def test_independent_ipv6_returns_survive_migration(self) -> None:
+        """Admit only reviewed return traffic on a separate transit attachment."""
+        value = _transit_site()
+        files = render.render(value)
+        plan = preview(json.loads(files[CONFIG]))
+        plan['admission'] = admission_review.projection(render.normalize(value))
+        enforce(value, plan, 'c' * 64)
+        active = render.render(value)
+
+        for rules in (
+            files['etc/nftables.conf'],
+            files[additive.SHADOW_RULES],
+            active['etc/nftables.conf'],
+        ):
+            self.assertIn('tcp flags & (syn | ack | rst) == ack goto tp_asymmetric_allow', rules)
+            self.assertIn('icmpv6 type echo-reply goto tp_asymmetric_allow', rules)
+            self.assertLess(
+                rules.index('jump tp_asymmetric'), rules.index('ct state invalid,untracked drop')
+            )
+
+    def test_transit_return_requires_disjoint_authorized_endpoints(self) -> None:
+        """A declaration cannot replace the previous guard on a device network."""
+        for fault in (
+            'implicit',
+            'unknown',
+            'admitted',
+            'unattached',
+            'overlap',
+            'unrouted',
+            'inactive',
+        ):
+            value = _transit_site()
+            reply = value['routing']['asymmetric_replies'][0]
+            if fault == 'implicit':
+                del reply['authorization']
+            elif fault == 'unknown':
+                reply['authorization'] = 'automatic'
+            elif fault == 'admitted':
+                value['identity']['radius']['admission']['scopes']['camera']['networks'].append(
+                    'home'
+                )
+            elif fault == 'unattached':
+                reply['from']['addresses'] = 'fd42:1234:5678:50::1'
+            elif fault == 'overlap':
+                reply['to'] = reply['from'].copy()
+            elif fault == 'unrouted':
+                del value['routing']['bgp']
+            elif fault == 'inactive':
+                value['identity']['additive'] = {'mode': 'disabled'}
+
+            with self.subTest(fault=fault), self.assertRaisesRegex(ReleaseError, 'asymmetric repl'):
+                render.render(value)
+
+    def test_routed_prefix_cannot_cover_a_protected_route(self) -> None:
+        """Check more specific admission and service routes inside a transit prefix."""
+        for fault in ('service', 'admission'):
+            value = _transit_site()
+            value['networks']['home']['routed_prefixes'] = value['groups']['work']
+            if fault == 'service':
+                nodes = value['routing']['bgp']['peer_groups']['nodes']
+                value['groups']['service'] = ['fd42:1234:5678:400::1']
+                nodes['import'] = [{'purpose': 'service', 'group': 'service', 'exact': True}]
+            else:
+                del value['routing']['bgp']
+                value['routing']['static_routes'] = [
+                    {'network': 'devices', 'to': 'fd42:1234:5678:400::1', 'on_link': True}
+                ]
+
+            with (
+                self.subTest(fault=fault),
+                self.assertRaisesRegex(ReleaseError, 'Owner asymmetric'),
+            ):
+                render.render(value)
 
     def test_default_and_explicit_disabled(self) -> None:
         """Keep the scoped proxy available when no firewall enrollment is selected."""

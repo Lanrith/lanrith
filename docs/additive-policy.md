@@ -43,12 +43,20 @@ scopes:
 
 The first port requires an approved upstream VLAN. The second accepts an
 omitted assignment or a matching VLAN and always strips the override.
-The guest SSID gives a verified rejection ordinary access to devices.
-**That includes a disabled account.** Omit this exception to reject by
-default. Neither local admission nor a wired outage cache hit qualifies
-for directory grants. A local device can still be the peer of an eligible
-camera. Check the actual DHCP, DNS, time service and static permissions
-on every selected network.
+FreeRADIUS makes the final decision for each scope. The guest scope
+turns a verified upstream Access-Reject into a local Access-Accept on
+`devices`. **This includes unknown and disabled accounts.** Omit
+`on_upstream_reject` to keep the default rejection. A challenge, invalid
+reply or timeout cannot trigger this exception. Local admission and
+outage cache hits never qualify a device for directory grants. A local
+device can still be the peer of an eligible camera. Check the actual
+DHCP, DNS, time service and static permissions on every selected network.
+
+The same placement and rejection settings work on a switch or an AP.
+For roaming, declare the SSID with the same policy on each trusted
+sender. FreeRADIUS returns the sender's Proxy-State values in order
+and leaves them out of its separate upstream request, as permitted by
+[RFC 2865 section 2.3](https://www.rfc-editor.org/rfc/rfc2865.html#section-2.3).
 
 A wired selector uses NAS-Port. A wireless selector accepts the exact
 SSID bytes or a six-octet BSSID followed by a colon and that SSID. Use
@@ -83,6 +91,15 @@ Disable the legacy `identity.policy` configuration explicitly. Keep
 required denials in ordinary ordered access rules. An explicit catch-all
 deny also prevents a dynamic grant. Only previously unmatched routed
 traffic reaches the additional firewall check.
+
+Review any `routing.asymmetric_replies` separately. The legacy policy
+guards these exceptions by default. To retain an independent return
+path in shadow or enforce mode, explicitly set `authorization: owner` on
+each reviewed exception. This allows the specified IPv6 TCP ACK or ICMP
+echo reply before the invalid-packet drop, without a directory check.
+Both endpoints must use the same ordinary transit attachment, with an
+attached source and a disjoint routed destination. Admission networks
+and their prefixes are ineligible. The exception never creates a route.
 
 ~~~sh
 umask 077

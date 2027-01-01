@@ -137,7 +137,11 @@ def validate_declaration(value: dict) -> None:
         _validate_peer_group(value, bgp.get('network'), group, seen)
 
     for entry in intent.sequence(settings.get('asymmetric_replies', []), 64):
-        intent.fields(entry, {'name', 'mode', 'from', 'to'}, {'mode', 'from', 'to'})
+        intent.fields(
+            entry, {'name', 'mode', 'from', 'to', 'authorization'}, {'mode', 'from', 'to'}
+        )
+        if 'authorization' in entry:
+            require(entry['authorization'] == 'owner', 'Unknown asymmetric reply authorization.')
         if 'name' in entry:
             text(entry['name'], 96)
         require(
@@ -183,6 +187,101 @@ def routed_sources(value: dict, network: str) -> list:
         if attachment(value, group) == network:
             result.extend(str(p) for p, _, _ in imports(value, group))
     return list(dict.fromkeys(result))
+
+
+def _transit_prefixes(value: dict, name: str) -> set[intent.IPNetwork]:
+    """Return networks routed through this attachment, excluding service imports."""
+    prefixes = {ip.ip_network(p) for p in value['networks'][name].get('routed_prefixes', [])}
+    for group in groups(value).values():
+        if attachment(value, group) == name:
+            prefixes.update(
+                p for p, _, rule in imports(value, group) if rule['purpose'] == 'network'
+            )
+    return prefixes
+
+
+def _protected_prefixes(value: dict, devices: set[str]) -> set[intent.IPNetwork]:
+    """Exclude admission addresses and service imports, including more specific routes."""
+    protected = set()
+    for name in devices:
+        network = value['networks'][name]
+        for field in ('addresses', 'additional_subnets', 'routed_prefixes'):
+            protected.update(ip.ip_interface(p).network for p in network.get(field, []))
+        # A delegated prefix may change after compilation. A disjoint global
+        # range cannot be established from the current lease alone.
+        if 'gua_subnet_id' in network:
+            protected.add(ip.ip_network('2000::/3'))
+    for route in value['routing'].get('static_routes', []):
+        if route['network'] in devices:
+            protected.update(selectors.prefixes(value, route['to']))
+    for group in groups(value).values():
+        admitted = attachment(value, group) in devices
+        protected.update(
+            p for p, _, rule in imports(value, group) if admitted or rule['purpose'] == 'service'
+        )
+    return protected
+
+
+def _transit_reply(
+    value: dict, reply: dict, devices: set[str], protected: set[intent.IPNetwork]
+) -> bool:
+    sources = selectors.endpoints(value, reply['from'])
+    targets = selectors.endpoints(value, reply['to'])
+    if any(set(item) != {'network', 'addresses'} for item in sources + targets):
+        return False
+    links = {item['network'] for item in sources + targets}
+    if len(links) != 1 or links & devices:
+        return False
+
+    name = links.pop()
+    network = selectors.selected_network(value, name)
+    if network.get('role') == 'management' or 'namespace' in network:
+        return False
+
+    connected = {ip.ip_interface(a).network for a in network['addresses']}
+    routed = _transit_prefixes(value, name)
+    local = {ip.ip_network(p) for item in sources for p in item['addresses']}
+    remote = {ip.ip_network(p) for item in targets for p in item['addresses']}
+    if not local or not remote or any(a.overlaps(b) for a in local for b in remote):
+        return False
+
+    unicast = (ip.ip_network('fc00::/7'), ip.ip_network('2000::/3'))
+    return all(
+        any(p.subnet_of(block) for block in unicast)
+        and not any(p.overlaps(q) for q in protected)
+        and any(p.subnet_of(q) for q in coverage if q.version == intent.IPV6)
+        for prefixes, coverage in ((local, connected), (remote, routed))
+        for p in prefixes
+    )
+
+
+def require_reply_guard(value: dict) -> None:
+    """Keep the legacy guard unless every return path is independently authorized."""
+    replies = value.get('routing', {}).get('asymmetric_replies', [])
+    if not replies:
+        return
+
+    identity = value.get('identity', {})
+    if identity.get('policy', {}).get('enabled'):
+        require(
+            all('authorization' not in reply for reply in replies),
+            'Legacy asymmetric replies must retain the identity guard.',
+        )
+        return
+
+    require(
+        identity.get('additive', {}).get('mode') in ('shadow', 'enforce')
+        and all(reply.get('authorization') == 'owner' for reply in replies),
+        'Cannot install asymmetric replies without a policy guard or explicit owner authorization.',
+    )
+    scopes = identity['radius']['admission']['scopes']
+    devices = {n for scope in scopes.values() for n in scope['networks']}
+    protected = _protected_prefixes(value, devices)
+    require(
+        all(_transit_reply(value, reply, devices, protected) for reply in replies),
+        'Owner asymmetric replies require separate attached and routed IPv6 prefixes '
+        'on a transit link outside admission.',
+    )
 
 
 def service_clients(value: dict, feature: str) -> list:

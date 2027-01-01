@@ -35,6 +35,58 @@ class ScopedAdmissionTests(unittest.TestCase):
             self.scopes['fixed']['links']['devices'], {'interface': 'lan.22', 'parent': 'lan'}
         )
 
+    def test_keep_proxy_state_on_the_client_hop(self) -> None:
+        """Only the local server needs the sender's ordered Proxy-State attributes."""
+        files = radius.render(self.value)
+        prefix = 'etc/freeradius/3.0/'
+        site = files[prefix + 'sites-enabled/default']
+        request = files[prefix + 'mods-config/attr_filter/lanrith_request']
+        reply = files[prefix + 'mods-config/attr_filter/lanrith_reply']
+
+        self.assertIn(
+            'lanrith_request_filter', site.split('pre-proxy {')[1].split('post-proxy {')[0]
+        )
+        self.assertNotIn('request:Proxy-State', site)
+        for attributes in (request, reply):
+            self.assertNotIn('Proxy-State', attributes)
+            self.assertIn('Message-Authenticator =* ANY', attributes)
+
+    def test_placement_and_final_decision_are_independent_of_the_medium(self) -> None:
+        """The same scope works on a port and on the same SSID from two APs."""
+        owner = scoped()
+        service = owner['identity']['radius']
+        service['clients']['second'] = dict(
+            service['clients']['wireless'], address='192.168.10.50', credential='second_ap'
+        )
+        common = {'networks': ['devices']}
+        service['admission']['scopes'] = {
+            'port': {**common, 'nas': 'wired-switch', 'port': 5},
+            'east': {**common, 'nas': 'wireless', 'ssid': 'Devices'},
+            'west': {**common, 'nas': 'second', 'ssid': 'Devices'},
+        }
+
+        for local in (False, True):
+            if local:
+                for entry in service['admission']['scopes'].values():
+                    entry.update(
+                        on_upstream_reject='accept_local',
+                        default_placement='network',
+                        default_network='devices',
+                    )
+            policies = radius.manifest(render.normalize(owner))['scopes']
+            rejected = Decision('local_default', 22) if local else Decision()
+            for name, policy in policies.items():
+                for response, expected in [
+                    (Response('accept', 22), Decision('upstream', 22)),
+                    (Response('accept', 1), Decision()),
+                    (Response('reject'), rejected),
+                    (Response('timeout'), Decision()),
+                    (Response('challenge'), Decision()),
+                    (Response('invalid'), Decision()),
+                ]:
+                    with self.subTest(name=name, local=local, response=response):
+                        self.assertEqual(decide(policy, response, None, None, 0), expected)
+
     def test_invalid_combinations(self) -> None:
         """No missing or ambiguous selector may select a more permissive service."""
         for scope, change in [
