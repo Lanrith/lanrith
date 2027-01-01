@@ -60,7 +60,7 @@ class Nat64RuntimeClockTests(unittest.TestCase):
                     'read_bytes',
                     {
                         'return_value': (
-                            b'/usr/sbin/tayga\0--nodetach\0--config\0'
+                            b'/usr/lib/lanrith/tayga-internal\0--nodetach\0--config\0'
                             b'/run/lanrith-nat64/tayga.conf\0'
                         )
                     },

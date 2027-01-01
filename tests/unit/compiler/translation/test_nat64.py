@@ -198,7 +198,7 @@ class Nat64Tests(unittest.TestCase):
                         'id': 'nat64',
                         'status_directory': '/run/lanrith-nat64',
                         'configuration_file': '/run/lanrith-nat64/tayga.conf',
-                        'executable': '/usr/sbin/tayga',
+                        'executable': '/usr/lib/lanrith/tayga-internal',
                         'username': 'lanrith-nat64',
                     },
                     {

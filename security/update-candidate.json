@@ -1,33 +1,223 @@
 {
-  "base_sha": "b0070c045b51ad6a29a4325a7db5af90cd52158f",
-  "candidate_id": "92b88fa3fda69fae50b30171823ca3f40595292d37d913f2fb422620620f97a4",
+  "base_sha": "c842a927f296d789e71a2ba511dcd111b509fce5",
+  "candidate_id": "6d18c47005a0f265f187f888acd6a4c75e9f4120f6b61490ad98e1d2ec3ee97a",
   "changes": {
     "build-inputs.json": {
-      "after_sha256": "d2302c73b2d567d1811bd531a1059b5478e35717f13be20c27f64b86febf87a4",
-      "before_sha256": "4f0e09f70c0aa3d6add878e50022e9195f554b2d5a27e926c19f4e5c3494e33b"
+      "after_sha256": "57974444dde74f76655a4b56ed1845ab2d8a8f41d9cf01a6f536a46a0750cf3a",
+      "before_sha256": "52778e3c6cc65430c6d16ff89a30b1383753c952308bfe50235503ff3346fe4a"
     },
-    "security/policy.json": {
-      "after_sha256": "e99ed00a105da63e6f547b7a049d7c716a3dc8fd6af5f0245a99f1f53872a57f",
-      "before_sha256": "e03fae034a350c5bf42d465a0c68a111f4b825b34f665b67c3811a9166c7e802"
+    "builders/build-inputs.lock": {
+      "after_sha256": "a982ba3d9db33af521c5f92bc855cae2649b479a8f435e868061517a8afd05d6",
+      "before_sha256": "3d01011b32831fc7a7ddaa20283ec5b0e83158e07c2ee5a996b3c3a416900216"
     }
   },
-  "created_at": "2026-12-22T19:07:55.519342+00:00",
+  "created_at": "2027-01-01T07:22:49.924914+00:00",
   "kind": "security-update-candidate",
   "policy_sha256": "f5004eb2aeec6de5878de328b99307c1f04444290cfbee9a29edab95cd75ea13",
-  "producer_sha": "b0070c045b51ad6a29a4325a7db5af90cd52158f",
+  "producer_sha": "c842a927f296d789e71a2ba511dcd111b509fce5",
   "reasons": [
     {
-      "ecosystem": "Lanrith",
-      "evidence_sha256": "d14178341f37284c2624c5eb5f8b50710e67185c86a4eef4ac7cb665eaa3a4d7",
-      "fixed": "v0.1.26",
-      "id": "Lanrith/router-policy-agent@v0.1.26",
-      "installed": "v0.1.25",
-      "package": "router-policy-agent",
-      "source": "https://github.com/Lanrith/router-policy-agent/releases/tag/v0.1.26",
-      "type": "qualified-component-update"
+      "ecosystem": "Debian",
+      "evidence_sha256": "737d019d247113bf86bc17a902ce32488b89c2d3a273819ff16118551e3fc080",
+      "fixed": "6.12.124-1",
+      "id": "CVE-2025-68304",
+      "installed": "6.12.123-1",
+      "package": "linux",
+      "source": "https://security-tracker.debian.org/tracker/data/json",
+      "type": "debian-security-fix"
+    },
+    {
+      "ecosystem": "Debian",
+      "evidence_sha256": "2fb8e5656edc43b553610a3b99344c360430b40b9f2f092b3b1f1a7fcb5de39c",
+      "fixed": "6.12.124-1",
+      "id": "CVE-2026-146253",
+      "installed": "6.12.123-1",
+      "package": "linux",
+      "source": "https://security-tracker.debian.org/tracker/data/json",
+      "type": "debian-security-fix"
+    },
+    {
+      "ecosystem": "Debian",
+      "evidence_sha256": "e7a586234153ef43e134f589bf7e786fc4424c2de76235d2093dc049bc3dd8f3",
+      "fixed": "6.12.124-1",
+      "id": "CVE-2026-146366",
+      "installed": "6.12.123-1",
+      "package": "linux",
+      "source": "https://security-tracker.debian.org/tracker/data/json",
+      "type": "debian-security-fix"
+    },
+    {
+      "ecosystem": "Debian",
+      "evidence_sha256": "541422015bd124b5ff4e4d5e4b660e91c450634e87ac5dcd6544e4e4e5e52bbc",
+      "fixed": "6.12.124-1",
+      "id": "CVE-2026-157798",
+      "installed": "6.12.123-1",
+      "package": "linux",
+      "source": "https://security-tracker.debian.org/tracker/data/json",
+      "type": "debian-security-fix"
+    },
+    {
+      "ecosystem": "Debian",
+      "evidence_sha256": "26ba7b088dc5523230b90f7fd053f128826998cd49ac9286f018fe2b2e24d11d",
+      "fixed": "6.12.124-1",
+      "id": "CVE-2026-157800",
+      "installed": "6.12.123-1",
+      "package": "linux",
+      "source": "https://security-tracker.debian.org/tracker/data/json",
+      "type": "debian-security-fix"
+    },
+    {
+      "ecosystem": "Debian",
+      "evidence_sha256": "38d430f715ad16d3f08ed9d9dc869a6ad4157ae4c9620770d21dca5999af7ac6",
+      "fixed": "6.12.124-1",
+      "id": "CVE-2026-157801",
+      "installed": "6.12.123-1",
+      "package": "linux",
+      "source": "https://security-tracker.debian.org/tracker/data/json",
+      "type": "debian-security-fix"
+    },
+    {
+      "ecosystem": "Debian",
+      "evidence_sha256": "5a0c5dadeb17ef0c4b21106e6308632fec22748f4331d5419deebadff2a716cf",
+      "fixed": "6.12.124-1",
+      "id": "CVE-2026-157802",
+      "installed": "6.12.123-1",
+      "package": "linux",
+      "source": "https://security-tracker.debian.org/tracker/data/json",
+      "type": "debian-security-fix"
+    },
+    {
+      "ecosystem": "Debian",
+      "evidence_sha256": "aea172999d6e83380fcf37d70ddceb61ae583284bc7faff75b6b7d792e15ab64",
+      "fixed": "6.12.124-1",
+      "id": "CVE-2026-157814",
+      "installed": "6.12.123-1",
+      "package": "linux",
+      "source": "https://security-tracker.debian.org/tracker/data/json",
+      "type": "debian-security-fix"
+    },
+    {
+      "ecosystem": "Debian",
+      "evidence_sha256": "f9a7286f78f0ac35bf9fa4097e5a674a9f05ec8a8fdc28a1a1498696c3eda485",
+      "fixed": "6.12.124-1",
+      "id": "CVE-2026-157825",
+      "installed": "6.12.123-1",
+      "package": "linux",
+      "source": "https://security-tracker.debian.org/tracker/data/json",
+      "type": "debian-security-fix"
+    },
+    {
+      "ecosystem": "Debian",
+      "evidence_sha256": "04ff2b683960b85f0e49fc9ecf7668aaf769bf40b4bb834d2123a9a0690f30d2",
+      "fixed": "6.12.124-1",
+      "id": "CVE-2026-157826",
+      "installed": "6.12.123-1",
+      "package": "linux",
+      "source": "https://security-tracker.debian.org/tracker/data/json",
+      "type": "debian-security-fix"
+    },
+    {
+      "ecosystem": "Debian",
+      "evidence_sha256": "7858dfe8456d745af3e4f833c9d02b968e09b0a4957af6fb8d29fb38689c0d68",
+      "fixed": "6.12.124-1",
+      "id": "CVE-2026-157827",
+      "installed": "6.12.123-1",
+      "package": "linux",
+      "source": "https://security-tracker.debian.org/tracker/data/json",
+      "type": "debian-security-fix"
+    },
+    {
+      "ecosystem": "Debian",
+      "evidence_sha256": "ea44f6c0fc12a30c88a3301c058f3cf41b27743107cfd1c904b530d6908acf3e",
+      "fixed": "6.12.124-1",
+      "id": "CVE-2026-157833",
+      "installed": "6.12.123-1",
+      "package": "linux",
+      "source": "https://security-tracker.debian.org/tracker/data/json",
+      "type": "debian-security-fix"
+    },
+    {
+      "ecosystem": "Debian",
+      "evidence_sha256": "262d080e5c0ef6397debd00a5cf9b192d5be68c13c17e4d30c135652fc9f3fc6",
+      "fixed": "6.12.124-1",
+      "id": "CVE-2026-157834",
+      "installed": "6.12.123-1",
+      "package": "linux",
+      "source": "https://security-tracker.debian.org/tracker/data/json",
+      "type": "debian-security-fix"
+    },
+    {
+      "ecosystem": "Debian",
+      "evidence_sha256": "4ec7c6afa02188bdb8d6df65312e3a6b746f3c208098fb2cd8340bb35012f44d",
+      "fixed": "6.12.124-1",
+      "id": "CVE-2026-157835",
+      "installed": "6.12.123-1",
+      "package": "linux",
+      "source": "https://security-tracker.debian.org/tracker/data/json",
+      "type": "debian-security-fix"
+    },
+    {
+      "ecosystem": "Debian",
+      "evidence_sha256": "e8c2196792956d49486ffb5b7e261fbfef024ea933f424c091032624d605553f",
+      "fixed": "6.12.124-1",
+      "id": "CVE-2026-157836",
+      "installed": "6.12.123-1",
+      "package": "linux",
+      "source": "https://security-tracker.debian.org/tracker/data/json",
+      "type": "debian-security-fix"
+    },
+    {
+      "ecosystem": "Debian",
+      "evidence_sha256": "9489dd9167f9c0d479f0a2bf283e41da2efb1ffc77e8d3072e5ffa75507a93c7",
+      "fixed": "6.12.124-1",
+      "id": "CVE-2026-157837",
+      "installed": "6.12.123-1",
+      "package": "linux",
+      "source": "https://security-tracker.debian.org/tracker/data/json",
+      "type": "debian-security-fix"
+    },
+    {
+      "ecosystem": "Debian",
+      "evidence_sha256": "55b329a36f948b7378c3ecf55bc69babb96215f53a1859f0d8a2cd74d707085e",
+      "fixed": "6.12.124-1",
+      "id": "CVE-2026-157838",
+      "installed": "6.12.123-1",
+      "package": "linux",
+      "source": "https://security-tracker.debian.org/tracker/data/json",
+      "type": "debian-security-fix"
+    },
+    {
+      "ecosystem": "Debian",
+      "evidence_sha256": "ae8b7baca2ae762e23ce2f2f61197b9bcdb3b7c15bd44240f080628fac8f9a3c",
+      "fixed": "6.12.124-1",
+      "id": "CVE-2026-157841",
+      "installed": "6.12.123-1",
+      "package": "linux",
+      "source": "https://security-tracker.debian.org/tracker/data/json",
+      "type": "debian-security-fix"
+    },
+    {
+      "ecosystem": "Debian",
+      "evidence_sha256": "5f2b24912fc311fbe05df762a5db2fba184e5cf612e55a22476a1c5e97d6c87f",
+      "fixed": "6.12.124-1",
+      "id": "CVE-2026-161603",
+      "installed": "6.12.123-1",
+      "package": "linux",
+      "source": "https://security-tracker.debian.org/tracker/data/json",
+      "type": "debian-security-fix"
+    },
+    {
+      "ecosystem": "Debian",
+      "evidence_sha256": "ff384ca235a3c0204132efe20a2da7b0115fbff79eba835b10430514db74a361",
+      "fixed": "6.12.124-1",
+      "id": "CVE-2026-161604",
+      "installed": "6.12.123-1",
+      "package": "linux",
+      "source": "https://security-tracker.debian.org/tracker/data/json",
+      "type": "debian-security-fix"
     }
   ],
-  "remediation_id": "security-15d723c91a4e28ea4099",
+  "remediation_id": "security-f08a8e4032e8654410cb",
   "repository": "Lanrith/lanrith",
   "requires_human": false,
   "schema": 1

@@ -335,9 +335,6 @@ def render_native(value: dict, retained: dict | None = None) -> dict:
                 f'd {state} 0750 {account} {account} -\n'
             )
         files['usr/lib/systemd/system/lanrith-' + name + '-network.service'] = network_unit(name)
-        # The existing admitted 0.9.6 package installs this path. All three
-        # components use it; package/path renaming is independent of behavior.
-        binary = '/usr/lib/lanrith/tayga-internal'
         files['usr/lib/systemd/system/lanrith-' + name + '.service'] = (
             '[Unit]\nDescription=Translate IP packets with TAYGA\n'
             f'Requires=lanrith-{name}-network.service nftables.service\n'
@@ -346,11 +343,12 @@ def render_native(value: dict, retained: dict | None = None) -> dict:
             f'[Service]\nType=exec\nUser={account}\nGroup={account}\n'
             'Environment=PYTHONPATH=/usr/lib/lanrith\n'
             f'ExecStartPre=+/usr/bin/python3 -m lanrith.translation_runtime reset {name}\n'
-            f'ExecStart={binary} --nodetach --config {manifest["config"]}\n'
+            f'ExecStart=/usr/lib/lanrith/tayga-internal --nodetach --config {manifest["config"]}\n'
             f'ExecStopPost=+/usr/bin/python3 -m lanrith.translation_runtime reset {name}\n'
             'Restart=on-failure\nRestartSec=2s\nNoNewPrivileges=yes\n'
             'KillMode=control-group\nTimeoutStartSec=15s\nTimeoutStopSec=15s\n'
-            'MemoryMax=128M\nMemorySwapMax=0\nTasksMax=16\nLimitNOFILE=256\n'
+            # TAYGA starts one worker per online CPU (up to 64) plus its main thread.
+            'MemoryMax=128M\nMemorySwapMax=0\nTasksMax=65\nLimitNOFILE=256\n'
             'CapabilityBoundingSet=\nAmbientCapabilities=\nProtectSystem=strict\n'
             'ProtectHome=yes\nPrivateTmp=yes\n'
             + (f'ReadWritePaths={state}\n' if manifest['component'] == 'nat64' else '')
