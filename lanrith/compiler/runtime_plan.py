@@ -6,6 +6,7 @@ import ipaddress
 from typing import TYPE_CHECKING
 
 from lanrith.compiler import intent
+from lanrith.compiler.discovery import discovery
 from lanrith.compiler.dns import authoritative, authoritative_migration, dns64
 from lanrith.compiler.fancontrol import fancontrol_config
 from lanrith.compiler.hardware import hardware_config
@@ -158,13 +159,14 @@ def required_units(
     if target_facts is not None:
         units.append('lanrith-hardware-ownership.service')
     units.extend(_observability_units(value))
-    if value['services'].get('discovery', {}).get('enabled'):
+    if discovery.active(value):
         units += [
             'avahi-daemon.service',
             'discovery-bridge-publisher.service',
             'discovery-bridge-collector.service',
-            'discovery-bridge-dns.service',
         ]
+        if discovery.dns_active(value):
+            units.append('discovery-bridge-dns.service')
     return sorted(set(units))
 
 

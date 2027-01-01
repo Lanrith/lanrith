@@ -13,13 +13,15 @@ from lanrith.compiler.firewall.sets import values
 from lanrith.compiler.network import selectors
 from lanrith.compiler.routing import routing
 from lanrith.compiler.translation import translation
-from lanrith.compiler.validation import domain, enabled
+from lanrith.compiler.validation import domain, enabled, integer
 from lanrith.contracts.release.release import ReleaseError, canonical, require
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Iterable
 
 
+MAX_DNS_LABEL = 63
+MAX_DNS_WIRE_NAME = 255
 MAX_LOCAL_CLIENTS = 64
 MAX_SOURCE_PREFIXES = 128
 MAX_REVERSE_PREFIXES_PER_VIEW = 8
@@ -50,6 +52,18 @@ def validate(value: dict) -> None:
         ),
         'Local Avahi clients require distinct Unix accounts and a status, browse or publish role.',
     )
+    scoped = 'sharing' in discovery
+    if scoped:
+        require(
+            'configuration' not in discovery, 'Sharing requires the built-in discovery service.'
+        )
+        integer(discovery.get('revision', 1), 1, (1 << 64) - 1)
+    else:
+        require(
+            'workload_readers' not in discovery and 'revision' not in discovery,
+            'Readers and policy revisions need explicit sharing.',
+        )
+
     if 'configuration' not in discovery:
         intent.fields(
             discovery,
@@ -61,6 +75,9 @@ def validate(value: dict) -> None:
                 'additional_sources',
                 'browse',
                 'external_publishers',
+                'sharing',
+                'workload_readers',
+                'revision',
                 'exclude',
                 'views',
                 'default_view',
@@ -94,16 +111,9 @@ def validate(value: dict) -> None:
         for browse in intent.sequence(discovery.get('browse', []), 64):
             require(
                 isinstance(browse, str)
-                and re.fullmatch(r'_[a-zA-Z0-9_-]{1,63}\._(?:tcp|udp)', browse),
+                and re.fullmatch(r'_[a-zA-Z0-9_-]{1,62}\._(?:tcp|udp)', browse),
                 'Invalid discovery browse type.',
             )
-        for publisher in intent.named(discovery.get('external_publishers', {}), 64).values():
-            intent.fields(
-                publisher, {'network', 'clients', 'addresses'}, {'network', 'clients', 'addresses'}
-            )
-            selectors.selected_network(value, publisher['network'])
-            selectors.endpoints(value, publisher['clients'])
-            selectors.endpoints(value, publisher['addresses'])
         for prefix in intent.sequence(discovery.get('exclude', []), 64):
             intent.network(prefix)
         views = intent.named(discovery.get('views', {}), 64)
@@ -115,6 +125,232 @@ def validate(value: dict) -> None:
             ),
             'Invalid discovery views.',
         )
+        _validate_peers(value, discovery)
+
+
+def _validate_peers(value: dict, settings: dict) -> None:
+    scoped = 'sharing' in settings
+    fields = {'network', 'clients', 'addresses'}
+    if scoped:
+        fields.add('fingerprint')
+    for publisher in intent.named(
+        settings.get('external_publishers', {}), 1 if scoped else 64
+    ).values():
+        intent.fields(publisher, fields, fields)
+        selectors.selected_network(value, publisher['network'])
+        selectors.endpoints(value, publisher['clients'])
+        selectors.endpoints(value, publisher['addresses'])
+    if not scoped:
+        return
+
+    fields = {'network', 'clients', 'fingerprint'}
+    for reader in intent.named(settings.get('workload_readers', {}), 1).values():
+        intent.fields(reader, fields, fields)
+        selectors.selected_network(value, reader['network'])
+        selectors.endpoints(value, reader['clients'])
+
+    paths = _grants(settings)
+    _peers(value, paths)
+    require(
+        not settings.get('direct_readers') or any(r['to'] == 'dns' for r in paths),
+        'Direct readers require a discovery DNS grant.',
+    )
+
+
+def _filters(rule: dict) -> dict:
+    hosts_only = intent.boolean(rule.get('hosts_only', False))
+    if 'services' in rule:
+        require(not hosts_only, 'Conflicting discovery filters.')
+        for name in intent.sequence(rule['services'], 128, 1):
+            require(
+                isinstance(name, str) and re.fullmatch(r'_[a-zA-Z0-9_-]{1,62}\._(?:tcp|udp)', name),
+                'Invalid service filter.',
+            )
+
+    for name in intent.sequence(rule.get('deny', []), 128):
+        require(isinstance(name, str) and '\\' not in name, 'Invalid discovery exclusion.')
+        labels = name.removesuffix('.').split('.')
+        if labels[-1].lower() != 'local':
+            labels.append('local')
+        lengths = [len(label.encode()) for label in labels]
+        require(
+            all(1 <= size <= MAX_DNS_LABEL for size in lengths)
+            and sum(lengths) + len(labels) < MAX_DNS_WIRE_NAME,
+            'Invalid discovery exclusion.',
+        )
+    for port in intent.sequence(rule.get('deny_ports', []), 128):
+        integer(port, 1, 65535)
+
+    families = intent.sequence(rule.get('endpoints', ['v4', 'v6']), 2, 1)
+    require(
+        all(family in ('v4', 'v6') for family in families) and len(families) == len(set(families)),
+        'Invalid endpoint families.',
+    )
+    result = {**rule, 'endpoints': families}
+    if 'deny' in rule:
+        result['deny'] = [name.removesuffix('.') for name in rule['deny']]
+    if 'deny_addresses' in rule:
+        result['deny_addresses'] = [
+            str(intent.network(address)) for address in intent.sequence(rule['deny_addresses'], 128)
+        ]
+    return result
+
+
+def _grants(settings: dict) -> list[dict]:
+    networks = set(settings.get('networks', []))
+    readers = set(settings.get('workload_readers', {}))
+    producers = set(settings.get('external_publishers', {}))
+    require(
+        len(networks | readers | producers | {'dns'})
+        == len(settings.get('networks', [])) + len(readers) + len(producers) + 1,
+        'Discovery identities must be distinct.',
+    )
+    paths = set()
+    result = []
+    for rule in intent.sequence(settings['sharing'], 512):
+        intent.fields(
+            rule,
+            {
+                'from',
+                'to',
+                'services',
+                'endpoints',
+                'deny',
+                'deny_ports',
+                'deny_addresses',
+                'hosts_only',
+            },
+            {'from', 'to'},
+        )
+        source, destination = rule['from'], rule['to']
+        require(
+            isinstance(source, str)
+            and isinstance(destination, str)
+            and source in networks | producers
+            and destination in networks | readers | {'dns'}
+            and source != destination
+            and (source, destination) not in paths,
+            'Invalid discovery path.',
+        )
+        paths.add((source, destination))
+        if source in producers:
+            require(
+                destination != 'dns' and 'services' in rule, 'Require explicit producer services.'
+            )
+        if destination == 'dns':
+            require(
+                not settings.get('views') or source in settings['views'].values(),
+                'Missing discovery zone.',
+            )
+        result.append(_filters(rule))
+    return result
+
+
+def _peers(value: dict, paths: list[dict]) -> list[dict]:
+    settings = value['services']['discovery']
+    result = []
+    for field, writer, port in (
+        ('workload_readers', False, 9443),
+        ('external_publishers', True, 9444),
+    ):
+        for name, peer in settings.get(field, {}).items():
+            require(
+                isinstance(peer['fingerprint'], str)
+                and re.fullmatch('[a-fA-F0-9]{64}', peer['fingerprint']),
+                'Missing discovery peer fingerprint.',
+            )
+            require(
+                any(rule['from' if writer else 'to'] == name for rule in paths),
+                'Discovery peer needs an explicit grant.',
+            )
+
+            resolved = _listener(value, peer)
+            host = ip.ip_address(resolved['host'])
+            address = f'[{host}]:{port}' if host.version == intent.IPV6 else f'{host}:{port}'
+            result.append(
+                {
+                    'scope': name,
+                    'writer': writer,
+                    'listen': address,
+                    'clients': resolved['clients'],
+                    'fingerprint': peer['fingerprint'].lower(),
+                    'tls': {
+                        key: f'/etc/discovery-bridge/tls/{key}.pem'
+                        for key in ('ca', 'certificate', 'key')
+                    },
+                }
+            )
+
+    require(
+        len({p['fingerprint'] for p in result}) == len(result),
+        'Reader and producer credentials must differ.',
+    )
+    return result
+
+
+def _scoped_manifest(value: dict, sources: dict, excluded: list, browse: list[str]) -> dict:
+    settings = value['services']['discovery']
+    dns = dns_manifest(value) if dns_active(value) else None
+    zones = {item['source']: item for item in dns['links']} if dns else {}
+    links = []
+    for key, network in selected(value):
+        interface = network['name']
+        link = {
+            'id': key,
+            'interface': interface,
+            'prefixes': sources[interface],
+            'families': sorted({f'v{ip.ip_network(n).version}' for n in sources[interface]}),
+            'exclude': [str(n) for n in excluded],
+        }
+        if interface in zones:
+            view = zones[interface]
+            link.update(
+                zone=view['host_domain'], reverse=[reverse_zone(p) for p in view['prefixes']]
+            )
+        links.append(link)
+
+    producer = _publisher(value)
+    prefixes = [ip.ip_network(prefix) for group in sources.values() for prefix in group]
+    if producer:
+        require(
+            0 < len(producer['sources']) <= MAX_SOURCE_PREFIXES,
+            'A discovery producer requires between 1 and 128 source prefixes.',
+        )
+        prefixes.extend(ip.ip_network(prefix) for prefix in producer['sources'])
+    require(
+        all(network.prefixlen > 0 for network in prefixes)
+        and not any(a.overlaps(b) for i, a in enumerate(prefixes) for b in prefixes[i + 1 :]),
+        'Discovery requires distinct native and producer prefixes.',
+    )
+
+    manifest = {
+        'revision': settings.get('revision', 1),
+        'links': links,
+        'browse': browse,
+        'sharing': _grants(settings),
+        'workloads': list(settings.get('workload_readers', {})),
+        'producers': [{'id': producer['name'], 'prefixes': producer['sources']}]
+        if producer
+        else [],
+    }
+    if manifest['workloads'] or producer:
+        manifest['peers'] = '/etc/discovery-bridge/peers.json'
+    if dns:
+        bindings = []
+        for listener in dns['listeners']:
+            host = ip.ip_address(listener['host'])
+            bindings.append(f'[{host}]:53' if host.version == intent.IPV6 else f'{host}:53')
+
+        manifest['dns'] = [
+            {
+                'id': 'dns',
+                'listen': bindings[0],
+                'also_listen': bindings[1:],
+                'clients': dns['clients'],
+                'ns': dns['nameservers'][0],
+            }
+        ]
+    return manifest
 
 
 def _prefix_key(value: str) -> tuple[int, int, int]:
@@ -125,6 +361,14 @@ def _prefix_key(value: str) -> tuple[int, int, int]:
 def active(value: dict) -> bool:
     """Check whether the owner enabled service discovery."""
     return value['services'].get('discovery', {}).get('enabled', False)
+
+
+def dns_active(value: dict) -> bool:
+    """Serve discovery DNS only for explicitly granted sources in scoped mode."""
+    if not active(value):
+        return False
+    settings = value['services']['discovery']
+    return 'sharing' not in settings or any(rule['to'] == 'dns' for rule in _grants(settings))
 
 
 def _native_prefixes(network: dict, *, additional: bool = True) -> list:
@@ -229,6 +473,9 @@ def views(value: dict) -> tuple:
     settings = value['services']['discovery']
     configured = settings.get('views') or {key: key for key in settings['networks']}
     default = settings.get('default_view', next(iter(configured)))
+    if 'sharing' in settings:
+        granted = {r['from'] for r in _grants(settings) if r['to'] == 'dns'}
+        configured = {name: source for name, source in configured.items() if source in granted}
     return configured, default
 
 
@@ -241,16 +488,20 @@ def _publisher(value: dict) -> dict | None:
     if not publishers:
         return None
     name, settings = next(iter(publishers.items()))
-    clients = sorted(
-        {str(prefix) for prefix in selectors.prefixes(value, settings['clients'])},
-        key=_prefix_key,
-    )
     sources = sorted(
         {str(prefix) for prefix in selectors.prefixes(value, settings['addresses'])},
         key=_prefix_key,
     )
+    return {'name': name, 'sources': sources, **_listener(value, settings)}
+
+
+def _listener(value: dict, settings: dict) -> dict:
+    clients = sorted(
+        {str(prefix) for prefix in selectors.prefixes(value, settings['clients'])},
+        key=_prefix_key,
+    )
     families = {ip.ip_network(prefix).version for prefix in clients}
-    require(len(families) == 1, 'A discovery publisher needs one client address family.')
+    require(len(families) == 1, 'A discovery peer needs one client address family.')
     family = next(iter(families))
     network = value['networks'][settings['network']]
     reachable = [ip.ip_interface(address).network for address in network['addresses']]
@@ -267,22 +518,19 @@ def _publisher(value: dict) -> dict | None:
             )
             for client in clients
         ),
-        'Discovery publisher clients must use their declared attachment or an admitted routed '
-        'source.',
+        'Discovery peer clients must use their declared attachment or an admitted routed source.',
     )
     hosts = [
         str(ip.ip_interface(address).ip)
         for address in network['addresses']
         if ip.ip_interface(address).version == family
     ]
-    require(hosts, 'A discovery publisher needs a gateway address in its client family.')
+    require(hosts, 'A discovery peer needs a gateway address in its client family.')
     return {
-        'name': name,
         'network': settings['network'],
         'interface': network['name'],
         'host': hosts[0],
         'clients': clients,
-        'sources': sources,
     }
 
 
@@ -293,6 +541,8 @@ def _forbidden(value: dict, publisher: dict | None) -> list:
     for key, network in value['networks'].items():
         if key not in selected_keys and network.get('forwarding', True):
             result += _native_prefixes(network)
+    for reader in settings.get('workload_readers', {}).values():
+        result.extend(str(prefix) for prefix in selectors.prefixes(value, reader['clients']))
     if publisher:
         result += publisher['clients']
     for component in intent.translations(value).values():
@@ -358,6 +608,9 @@ def router_manifest(value: dict, retained_allocations: dict | None = None) -> di
         pairs * (1 + len(browse)) <= MAX_BROWSE_WATCHES,
         'Discovery configured browse watches exceed the 512 permanent browser budget.',
     )
+    if 'sharing' in settings:
+        return _scoped_manifest(value, sources, excluded, browse)
+
     manifest = {
         'enabled': True,
         'interfaces': [
@@ -425,6 +678,17 @@ def dns_manifest(value: dict) -> dict:
         and len(set(configured_views.values())) == len(configured_views),
         'Discovery DNS supports up to 12 views with a distinct collected link for each.',
     )
+    if 'sharing' in settings:
+        for label in (*configured_views, 'discovery-proxy'):
+            child = label + '.' + domain
+            require(
+                '_' not in child and len(child) + 1 <= MAX_DNS_WIRE_NAME,
+                'Invalid scoped discovery zone.',
+            )
+        require(
+            'discovery-proxy' not in configured_views,
+            'Discovery nameserver must be outside the delegated zones.',
+        )
     links = []
     for name, key in configured_views.items():
         links.append(
@@ -459,7 +723,9 @@ def dns_manifest(value: dict) -> dict:
         'collector_user': COLLECTOR,
         'nameservers': ['discovery-proxy.' + domain],
         'mailbox': 'hostmaster.' + '.'.join(domain.split('.')[1:]),
-        'default_source': value['networks'][configured_views[default]]['name'],
+        'default_source': value['networks'][configured_views[default]]['name']
+        if default in configured_views
+        else None,
         'links': links,
     }
 
@@ -528,6 +794,9 @@ def resolver_configuration(value: dict, *, private: bool = False) -> str:
     chained = dns64.private_active(value) and not private
     settings = value['services']['discovery']
     configured_views, default = views(value)
+    if not configured_views:
+        return ''
+
     domain = settings['domain'].rstrip('.') + '.'
     lines = ['server:', *resolver_budget(value, private=private)]
     if private:
@@ -596,6 +865,9 @@ def avahi_bus_policy(value: dict) -> str:
         PUBLISHER: 'publish',
         **value['services']['discovery'].get('local_clients', {}),
     }
+    if 'sharing' in value['services']['discovery']:
+        methods['browse'] += ('Server.RecordBrowserNew', 'Server.GetVersionString')
+        methods['publish'] += ('Server.GetVersionString', 'EntryGroup.GetState')
     for user, role in sorted(clients.items()):
         lines += [f'  <policy user="{user}">', deny]
         for method in ('Server.GetState', *methods[role]):
@@ -688,8 +960,29 @@ def firewall_rules(value: dict, direction: str) -> list:
                     f'{spelling} daddr {multicast} {spelling} {ttl} 255 '
                     'udp sport 5353 udp dport 5353 accept'
                 )
+    if direction == 'input':
+        result.extend(_listener_rules(value))
+    return result
+
+
+def _listener_rules(value: dict) -> list:
+    result = []
     publisher = _publisher(value)
-    if direction == 'input' and publisher:
+    settings = value['services']['discovery']
+    if 'sharing' in settings:
+        for peer in _peers(value, _grants(settings)):
+            host, port = peer['listen'].rsplit(':', 1)
+            host = host.strip('[]')
+            spelling = 'ip' if ip.ip_address(host).version == intent.IPV4 else 'ip6'
+            field = 'external_publishers' if peer['writer'] else 'workload_readers'
+            key = settings[field][peer['scope']]['network']
+            interface = value['networks'][key]['name']
+            result.append(
+                f'  iifname "{interface}" {spelling} saddr {values(peer["clients"])} '
+                f'{spelling} daddr {host} tcp dport {port} accept'
+            )
+        return result
+    if publisher:
         family = ip.ip_address(publisher['host']).version
         spelling = 'ip' if family == intent.IPV4 else 'ip6'
         result.append(
@@ -704,7 +997,6 @@ def render(value: dict, retained_allocations: dict | None = None) -> dict:
     if not active(value):
         return {}
     router = router_manifest(value, retained_allocations)
-    dns = dns_manifest(value)
     interfaces = ' '.join(
         '--interface=' + network['name'] + ':routable' for _, network in selected(value)
     )
@@ -718,17 +1010,8 @@ def render(value: dict, retained_allocations: dict | None = None) -> dict:
         + interfaces
         + ' --timeout=90\n'
     )
-    dns_clients = dns['clients']
-    dns_unit = (
-        '[Unit]\nRequires=lanrith-services.service discovery-bridge-collector.service\n'
-        'After=lanrith-services.service discovery-bridge-collector.service\n'
-        'BindsTo=lanrith-services.service nftables.service\n[Service]\n'
-        'NetworkNamespacePath=/run/netns/lanrith-services\nIPAddressDeny=any\n'
-        + ''.join('IPAddressAllow=' + prefix + '\n' for prefix in dns_clients)
-    )
     files = {
         'etc/discovery-bridge/router.json': canonical(router).decode(),
-        'etc/discovery-bridge/dns.json': canonical(dns).decode(),
         'etc/avahi/avahi-daemon.conf': avahi_configuration(value),
         'etc/dbus-1/system.d/lanrith-avahi.conf': avahi_bus_policy(value),
         # Type=dbus orders Avahi against the socket, not the bus daemon.
@@ -736,17 +1019,33 @@ def render(value: dict, retained_allocations: dict | None = None) -> dict:
         'etc/systemd/system/avahi-daemon.service.d/60-lanrith.conf': (
             '[Unit]\nRequires=dbus.service\nAfter=dbus.service\n'
         ),
-        'etc/unbound/unbound.conf.d/61-lanrith-discovery.conf': resolver_configuration(value),
         'etc/systemd/system/discovery-bridge-collector.service.d/60-lanrith.conf': collector,
         'etc/systemd/system/discovery-bridge-publisher.service.d/60-lanrith.conf': (
             '[Unit]\nRequires=avahi-daemon.service nftables.service systemd-networkd.service\n'
             'After=avahi-daemon.service nftables.service systemd-networkd.service\n'
             'BindsTo=nftables.service\n'
         ),
-        'etc/systemd/system/discovery-bridge-dns.service.d/60-lanrith.conf': dns_unit,
     }
     if router.get('translators', {}).get('nat46'):
         files['usr/lib/tmpfiles.d/80-lanrith-discovery.conf'] = (
             'd /var/lib/tayga-nat46 0750 root root -\n'
+        )
+    if 'peers' in router:
+        peers = _peers(value, router['sharing'])
+        files['etc/discovery-bridge/peers.json'] = canonical(peers).decode()
+
+    if dns_active(value):
+        dns = router if 'sharing' in router else dns_manifest(value)
+        clients = dns['dns'][0]['clients'] if 'sharing' in router else dns['clients']
+        files['etc/discovery-bridge/dns.json'] = canonical(dns).decode()
+        files['etc/unbound/unbound.conf.d/61-lanrith-discovery.conf'] = resolver_configuration(
+            value
+        )
+        files['etc/systemd/system/discovery-bridge-dns.service.d/60-lanrith.conf'] = (
+            '[Unit]\nRequires=lanrith-services.service discovery-bridge-collector.service\n'
+            'After=lanrith-services.service discovery-bridge-collector.service\n'
+            'BindsTo=lanrith-services.service nftables.service\n[Service]\n'
+            'NetworkNamespacePath=/run/netns/lanrith-services\nIPAddressDeny=any\n'
+            + ''.join('IPAddressAllow=' + prefix + '\n' for prefix in clients)
         )
     return files

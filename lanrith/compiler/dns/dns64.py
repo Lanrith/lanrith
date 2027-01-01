@@ -24,7 +24,7 @@ def local_zones(value: dict) -> list[str]:
 
 def private_active(value: dict) -> bool:
     """Return whether local authoritative or discovery records require private synthesis."""
-    return active(value) and (authoritative.active(value) or discovery.active(value))
+    return active(value) and (authoritative.active(value) or discovery.dns_active(value))
 
 
 def validate_startup(value: dict) -> None:
@@ -106,7 +106,7 @@ def reverse_stubs(value: dict) -> dict[str, list[str]]:
         for name in local_zones(value):
             if ('.' + name.lower()).endswith('.in-addr.arpa'):
                 stubs[name.lower() + '.'] = [target]
-    if discovery.active(value):
+    if discovery.dns_active(value):
         for link in discovery.dns_manifest(value)['links']:
             for network in link['prefixes']:
                 if isinstance(ip.ip_network(network), ip.IPv4Network):
@@ -129,7 +129,7 @@ def reverse_configuration(value: dict, stubs: dict[str, list[str]]) -> str:
         '  local-zone: "." refuse',
         f'  local-zone: "{zone}" transparent',
     ]
-    if discovery.active(value):
+    if discovery.dns_active(value):
         lines.extend(discovery.resolver_budget(value, private=True))
     for name, targets in sorted(stubs.items()):
         lines += [
@@ -238,7 +238,7 @@ def render(value: dict) -> dict[str, str]:
     text += f'forward-zone:\n  name: "."\n  forward-addr: {target}\n' + stubs
     if reverse:
         text += reverse_forward(value)
-    if discovery.active(value):
+    if discovery.dns_active(value):
         text += discovery.resolver_configuration(value, private=True)
     dependencies = 'lanrith-services.service' + (
         ' named.service' if authoritative.active(value) else ''

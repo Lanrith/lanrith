@@ -29,7 +29,7 @@ def attached(value: dict) -> bool:
         any(value['services'][name]['enabled'] for name in ('dns', 'ntp'))
         or value.get('identity', {}).get('radius', {}).get('enabled', False)
         or value.get('observability', {}).get('logs', {}).get('enabled', False)
-        or discovery.active(value)
+        or discovery.dns_active(value)
         or metrics.active(value)
         or snmp.active(value)
     )
@@ -209,7 +209,7 @@ def topology(value: dict) -> dict:
         active.append('radius')
     if value.get('observability', {}).get('logs', {}).get('enabled', False):
         active.append('logs')
-    if discovery.active(value):
+    if discovery.dns_active(value):
         active.append('discovery')
     pools = intent.service_networks(value)
     dependency_routes = []
