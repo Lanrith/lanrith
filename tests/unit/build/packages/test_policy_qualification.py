@@ -22,7 +22,11 @@ class CandidateTests(unittest.TestCase):
     def setUp(self) -> None:
         """Write a minimal isolated guest receipt and a separate expected identity."""
         self.path = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        harness = {'qualification/vm.py': BASE, 'qualification/guest.py': LOCK}
+        modules = {
+            'qualification/diagnostics.py': BINARY,
+            'qualification/suites/access.py': LOCK,
+        }
+        harness = {'qualification/vm.py': BASE, 'qualification/guest.py': LOCK, **modules}
         self.inputs = {
             'reviewed_sources': {'workspace': {'Cargo.lock': LOCK}, 'guest': harness},
             'commands': {COMMAND: BINARY},
@@ -32,7 +36,7 @@ class CandidateTests(unittest.TestCase):
         }
         self.guest = {
             'files': {
-                **harness,
+                **modules,
                 'usr/bin/' + COMMAND: BINARY,
                 'init': LOCK,
                 'suite': hashlib.sha256(b'access').hexdigest(),
@@ -91,6 +95,26 @@ class CandidateTests(unittest.TestCase):
             with self.subTest(key=key), self.assertRaises(ReleaseError):
                 runner.receipt(self.path, 'access', self.inputs)
             self.guest[key] = original
+
+    def test_guest_checks_only_the_exact_reviewed_modules(self) -> None:
+        """Rehashing a modified overlay cannot hide omissions, additions or host tools."""
+        files = self.guest['files']
+        for path in ('qualification/diagnostics.py', 'qualification/suites/access.py'):
+            with self.subTest(missing=path), self.assertRaises(ReleaseError):
+                self.guest['files'] = {key: value for key, value in files.items() if key != path}
+                self.write()
+                runner.receipt(self.path, 'access', self.inputs)
+
+        for path in (
+            'qualification/suites/access.py',
+            'qualification/suites/extra.py',
+            'qualification/diagnostics.py',
+            'qualification/vm.py',
+        ):
+            with self.subTest(changed=path), self.assertRaises(ReleaseError):
+                self.guest['files'] = files | {path: BASE}
+                self.write()
+                runner.receipt(self.path, 'access', self.inputs)
 
     def test_combine_revalidates_each_result_and_rejects_reuse(self) -> None:
         """A completed subset is usable only once and only for its original candidate."""

@@ -184,6 +184,14 @@ def verify_inputs(guest: dict, name: str, inputs: dict) -> None:
     """Check the measured guest and source identities against the selection."""
     expected = inputs['reviewed_sources']
     harness = expected['guest']
+    # Review every harness source, but only ship the guest scenarios and
+    # diagnostics. The builder and PID 1 are measured independently below.
+    modules = {
+        path: digest for path, digest in harness.items() if path.startswith('qualification/suites/')
+    }
+    require(bool(modules), 'No guest scenarios to review.')
+    modules['qualification/diagnostics.py'] = harness['qualification/diagnostics.py']
+
     files = guest['files']
     require(
         all(
@@ -195,7 +203,7 @@ def verify_inputs(guest: dict, name: str, inputs: dict) -> None:
         and guest['sources']['Cargo.lock'] == inputs['lock_sha256']
         and files.get('init') == harness['qualification/guest.py']
         and files.get('suite') == hashlib.sha256(name.encode()).hexdigest()
-        and {k: v for k, v in files.items() if k.startswith('qualification/')} == harness,
+        and {k: v for k, v in files.items() if k.startswith('qualification/')} == modules,
         'Guest image or reviewed sources differ.',
     )
 
