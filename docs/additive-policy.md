@@ -133,66 +133,17 @@ another lookup. Partial prefixes, port ranges and relay mappings use
 disjoint interval lookups. All paths retain the identity and final delivery
 checks. A different object layout requires the matching compiler and writer.
 
-## Qualify a local package set
+## Verify the paired packages
 
-Use clean paired source revisions and the digest of the isolated Debian
-base. The project must have passed the pinned Python checks. Select new
-private output directories for every run.
+Use the matching agent checkout's `qualification/README.md` for the
+offline package, VM and provider commands. Lanrith's
+[suite reviewer](../scripts/qualify/policy_agent.py) checks the component
+manifest, dependency assessment, guest inputs, results and packet controls
+against both source revisions. Keep each run in a separate private
+directory. A partial result or a local functional pass cannot authorize
+a production deployment.
 
-~~~sh
-python3 scripts/qualify/policy_agent.py --agent "$AGENT_TREE" \
-  --base "$BASE" --base-sha256 "$BASE_SHA256" --packages "$PACKAGES" \
-  --output "$GUEST_EVIDENCE"
-python3 scripts/qualify/policy_agent.py --agent "$AGENT_TREE" \
-  --base "$BASE" --base-sha256 "$BASE_SHA256" --packages "$PACKAGES" \
-  --output "$PROVIDER_EVIDENCE" --provider openldap --provider samba_ad \
-  --provider authentik --authentik-cache "$PRIVATE_PRELOADED_CACHE"
-~~~
-
-The first run checks the package payloads in disposable offline QEMU
-guests. The rollback case alone shares an anonymous temporary filesystem
-across three distinct kernel boots. The second run verifies isolated local
-providers and keeps its results separate. Both runs record source, package
-and binary hashes. Provider-only checks and selected guest subsets have
-partial overall status. No local receipt approves production.
-
-For the kernel and fault trials the reviewer requires measurements of
-all four permission timers at both withdrawal settings. The full
-observation interval must fit the allowed expiry window. It checks
-live TCP and UDP delivery close to the cutoff and an independent control.
-The paired agent also provides a rootless Debian package lifecycle test.
-Its separate receipt covers installation, reinstallation and purge.
-
-The differential guest opens two TCP streams in each address family. The
-sender permits both ports and the receiver permits only the first. The
-reviewer checks both withdrawal orders on IPv4 and IPv6. It compares
-existing sockets with fresh attempts after reordering, duplicate grants,
-removal and unequal expiry. A separate TCP connection and simultaneous
-UDP controls must keep working throughout the trial.
-
-The mandatory `session_reuse` guest keeps one independently allowed
-NAT64 transfer running and opens new connections to the same service
-throughout a NAS session-ID conflict. The reviewer checks both translation
-legs in both directions, the withdrawal bound, a sample after the cutoff
-and the continued retirement of the old connection after a fresh admission.
-The admission matrix covers 14 wired and wireless scopes in each mode.
-The reviewer compares the paired responses, checks their retry budget
-and verifies delivered traffic, replies and permitted controls for each
-scope and after both final Stops.
-
-For long guest lists, select separate groups with repeated `--suite`
-options and a fresh output directory per group. Supply the same agent,
-base, digest and packages with a new output directory and one
-`--combine DIRECTORY` per completed group. Provider evidence can be
-included in the same review. The reviewer independently rescans the
-packages, requires identical candidate and advisory records, rejects
-duplicate or unfinished selections, and rechecks every copied console
-and receipt. A combined pass requires every guest. Preserve incomplete
-and failed attempts separately when investigating a failure.
-
-Keep the existing release pin until an attested Rust publication passes
-all component admission checks. Consult the paired agent's
-`docs/qualification.md` and `docs/physical-evidence.md` for the
-procedure matrix and signed evidence requirements. Microsoft AD, actual
-NASes, real upgrade and rollback slots and the measured physical trials
-remain separate gates. Use only explicitly isolated lab equipment.
+Select only an attested component release in `build-inputs.json`. Keep the
+previous signed image available. Check the agent's `qualification/evidence.md`
+for the lab evidence contract before qualifying a deployment on isolated
+equipment.
