@@ -38,7 +38,7 @@ def proxy_configuration(policy: dict, secrets: dict[str, str]) -> str:
         '    require_message_authenticator = yes',
         *(
             ['    response_window = ' + str(proxy['response_window']), '    status_check = none']
-            if policy['fallback_clients']
+            if policy['fallback_clients'] or 'scopes' in policy
             else []
         ),
         '}',

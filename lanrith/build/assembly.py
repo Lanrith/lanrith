@@ -505,6 +505,11 @@ class _Workspace:
                 'Recovery fallback lacks a state compatibility contract.',
             )
             image_contract.compatible(installed['image_contract'], previous['image_contract'])
+            raw = release.read(self.fallback_release / 'release.json', release.MAX_MANIFEST_BYTES)
+            require(release.document(raw) == previous, 'Signed policy fallback changed.')
+            image_contract.check_policy_predecessor(
+                installed['image_contract'], hashlib.sha256(raw).hexdigest()
+            )
             installed['recovery_state'] = {
                 'image_contract': image_contract.core(installed['image_contract']),
                 'fallback_contract': image_contract.core(previous['image_contract']),
@@ -647,7 +652,15 @@ class _Workspace:
         # Unmask the complete stack, but only start it through its timer and
         # socket/device activation. No policy worker orders multi-user.target.
         auxiliaries = set(runtime_plan.policy_services(self.value))
-        if auxiliaries:
+        if 'router-policy-facts.service' in auxiliaries:
+            auxiliaries.add('router-policy-start.target')
+            if 'router-policy-helper.service' in auxiliaries:
+                withdraw = 'router-policy-before-sleep.service'
+                auxiliaries.add(withdraw)
+                link = self.units / 'sleep.target.requires' / withdraw
+                link.parent.mkdir(parents=True, exist_ok=True)
+                link.symlink_to('/usr/lib/systemd/system/' + withdraw)
+        elif auxiliaries:
             auxiliaries.update(
                 {'lanrith-policy-helper-requests.socket', 'lanrith-policy-helper-status.socket'}
             )
@@ -974,6 +987,10 @@ def _install_runtime_commands(overlay: Path, value: dict) -> None:
                 library / 'directory-health', 'directory.directory_runtime', isolated=True
             )
 
+    if (overlay / 'usr/share/lanrith/policy-evidence-v1.json').is_file():
+        _write_runtime_command(library / 'policy-facts', 'policy.facts', isolated=True)
+    if (overlay / 'etc/systemd/system/freeradius.service.d/65-lanrith-scopes.conf').is_file():
+        _write_runtime_command(library / 'radius-admission', 'radius.admission', isolated=True)
     if (overlay / 'usr/share/lanrith/radius-placement.json').is_file():
         _write_runtime_command(library / 'radius-placement', 'directory.placement', isolated=True)
     if policy_enabled:
@@ -1271,6 +1288,35 @@ def _kernel_arguments(value: dict, target_facts: dict | None) -> str:
     return kernel
 
 
+def _compiled_policy(overlay: Path, metadata: Path) -> list[Path]:
+    compiled = []
+    if (metadata / 'policy-evidence-v1.json').is_file():
+        compiled.extend(
+            [
+                metadata / 'policy-evidence-v1.json',
+                metadata / 'policy-v3.nft',
+                overlay / 'etc/nftables.conf',
+                overlay / 'etc/router-policy-agent/agent-v1.json',
+                overlay / 'etc/router-policy-agent/reader-v1.json',
+                overlay / 'usr/lib/sysusers.d/85-lanrith-additive.conf',
+            ]
+        )
+        for directory, pattern in (
+            ('usr/lib/systemd/system', 'router-policy-*'),
+            ('usr/lib/tmpfiles.d', '85-lanrith-additive.conf'),
+        ):
+            compiled.extend(p for p in (overlay / directory).glob(pattern) if p.is_file())
+    if (overlay / 'usr/lib/sysusers.d/lanrith-evidence.conf').is_file():
+        compiled.extend(
+            [
+                overlay / 'usr/lib/sysusers.d/lanrith-evidence.conf',
+                overlay / 'etc/systemd/system/freeradius.service.d/65-lanrith-scopes.conf',
+                metadata / 'radius.json',
+            ]
+        )
+    return compiled
+
+
 def _write_finalizer(destination: Path, value: dict) -> None:
     finalize = Path(__file__).with_name('finalize_image.py')
     require(finalize.is_file(), 'Native final-tree verification is missing.')
@@ -1318,6 +1364,7 @@ def _write_finalizer(destination: Path, value: dict) -> None:
             compiled.append(path)
     if (overlay / 'etc/fancontrol').is_file():
         compiled.append(overlay / 'etc/fancontrol')
+    compiled.extend(_compiled_policy(overlay, metadata))
     compiled.extend(metadata / name for name in value.get('runtime', {}).get('trust', {}))
     for path in compiled:
         expected[str(path.relative_to(overlay))] = release.file_record(path)['sha256']
@@ -1607,6 +1654,12 @@ def measured_policy_digest(uki: Path) -> str:
     return measured_boot.policy_digest(bytes.fromhex(entry['hash']))
 
 
+def verify_update_uki(uki: Path, policy: dict) -> None:
+    """Bind a candidate to the measured boot policy before authorizing its manifest."""
+    observation = measured_boot.verify(uki, policy, calculate=measured_policy_digest)
+    require(observation['signatures'] == 1, 'The UKI authorizes additional TPM unlock phases.')
+
+
 def update_payload(destination: Path, identity: dict, output: Path) -> dict:
     """Copy the checked steady-update partition artifacts into the release directory."""
     return _payload(destination, identity, output, recovery=False)
@@ -1716,10 +1769,7 @@ def _payload(destination: Path, identity: dict, output: Path, *, recovery: bool)
     )
     policy = json.loads((destination / 'mkosi.extra/usr/share/lanrith/installed.json').read_bytes())
     if not recovery and policy.get('tpm_policy'):
-        observation = measured_boot.verify(
-            output / selected['uki'], policy['tpm_policy'], calculate=measured_policy_digest
-        )
-        require(observation['signatures'] == 1, 'The UKI authorizes additional TPM unlock phases.')
+        verify_update_uki(output / selected['uki'], policy['tpm_policy'])
     with disks[0].open('rb') as raw:
         for artifact in manifest['artifacts']:
             if artifact['role'] not in GUIDS:

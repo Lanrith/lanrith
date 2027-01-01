@@ -90,6 +90,9 @@ def require_enabled(directories: dict, key: str) -> None:
 def selected(value: dict) -> dict | None:
     """Look up the directory used by the firewall policy reader or VLAN placement."""
     identity = value.get('identity', {})
+    additive = identity.get('additive', {})
+    if additive.get('mode') in ('shadow', 'enforce'):
+        return identity['directories'][additive['directory']]
     policy = identity.get('policy', {})
     if policy.get('enabled', False):
         return identity['directories'][policy['directory']]

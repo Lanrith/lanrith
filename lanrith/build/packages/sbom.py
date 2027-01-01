@@ -3,6 +3,7 @@
 import hashlib
 from urllib.parse import quote
 
+from lanrith.build.packages import policy_cargo
 from lanrith.contracts.release.release import canonical, require
 
 
@@ -129,6 +130,35 @@ class _PackageGraph:
         for query in report['java_agent']['queries']:
             self.depends(beyla, 'Maven', query['package']['name'], query['version'])
 
+    def component(self, component: str, parent: str, report: dict, required: set) -> None:
+        if (
+            component in policy_cargo.COMMANDS
+            and report.get('distribution') == policy_cargo.DISTRIBUTION
+        ):
+            self.policy(parent, report)
+            return
+        graphs = report.get('go_modules', {})
+        if component in required - {'alloy', 'pam-rssh'}:
+            require(graphs, 'A required custom component has no Go dependency inventory.')
+        self.go_binaries(parent, graphs)
+        if component == 'alloy':
+            self.alloy(parent, report)
+        if component == 'pam-rssh':
+            self.cargo(parent, report)
+
+    def policy(self, parent: str, report: dict) -> None:
+        require(
+            report['crates'] and len(report['crates']) == len(report['queries']),
+            'Missing Rust policy dependencies.',
+        )
+        self.depends(parent, 'Build tool', 'rustc', report['rustc'])
+        for crate in report['crates']:
+            name, version = crate['name'], crate['version']
+            self.depends(parent, 'crates.io', name, version, license_name=crate['license'])
+            record = self.packages['crates.io', name, version]
+            record['licenseDeclared'] = crate['license']
+            record['checksums'] = [{'algorithm': 'SHA256', 'checksumValue': crate['sha256']}]
+
     def cargo(self, parent: str, report: dict) -> None:
         for query in report['queries']:
             if 'package' in query:
@@ -174,14 +204,7 @@ def document(inventory: dict, custom: dict, version: str, digest: str, stamp: st
             if component != 'pam-rssh':
                 continue
             parent = graph.add('Git', 'https://github.com/z4yx/pam_rssh', report['source_commit'])
-        graphs = report.get('go_modules', {})
-        if component in required - {'alloy', 'pam-rssh'}:
-            require(graphs, 'A required custom component has no Go dependency inventory.')
-        graph.go_binaries(parent, graphs)
-        if component == 'alloy':
-            graph.alloy(parent, report)
-        if component == 'pam-rssh':
-            graph.cargo(parent, report)
+        graph.component(component, parent, report, required)
     for identifier in identities.values():
         graph.relationships.add(('SPDXRef-DOCUMENT', 'DESCRIBES', identifier))
     identity = hashlib.sha256(

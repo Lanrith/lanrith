@@ -8,7 +8,7 @@ from lanrith.compiler import intent
 from lanrith.compiler.credentials import bindings
 from lanrith.compiler.directory import directory_config
 from lanrith.compiler.network import selectors, service_plane
-from lanrith.compiler.radius import placement
+from lanrith.compiler.radius import placement, scoped_site, scopes
 from lanrith.compiler.routing import routing
 from lanrith.compiler.validation import enabled, integer, text
 from lanrith.contracts.release.release import canonical, require
@@ -185,11 +185,16 @@ def validate(value: dict) -> None:
         attachments += [ip.ip_network(a) for a in radius_network.get('additional_subnets', [])]
         attachments += [ip.ip_network(a) for a in radius_network.get('routed_prefixes', [])]
         attachments += [ip.ip_network(a) for a in routing.routed_sources(value, radius['network'])]
-        _validate_admission(value, radius)
+        require(isinstance(radius.get('admission', {}), dict), 'Invalid admission configuration.')
+        if 'scopes' not in radius.get('admission', {}):
+            _validate_admission(value, radius)
 
     clients = _validate_clients(radius, attachments)
     if 'proxy' in radius:
         _validate_proxy(radius, attachments)
+    if enabled(radius) and 'scopes' in radius.get('admission', {}):
+        scopes.resolve(value)
+        return
     fallback = radius.get('fallback', {})
     intent.fields(
         fallback, {'enabled', 'clients', 'provider_response_seconds', 'nas_retry_seconds'}
@@ -254,6 +259,8 @@ def manifest(value: dict) -> dict:
         if 'port' in client:
             item['port'] = client['port']
         clients.append(item)
+    if 'scopes' in radius['admission']:
+        return scopes.manifest(value, clients, listeners)
     fallback = radius.get('fallback', {})
     policy = {
         'schema_version': 1,
@@ -580,7 +587,7 @@ def render(value: dict) -> dict:
         'ProtectKernelTunables=yes\nProtectKernelModules=yes\nProtectKernelLogs=yes\n'
         'Restart=on-failure\nRestartSec=2s\n'
     )
-    return {
+    files = {
         **(placement.render(value, admission) if 'vlan_groups' in admission else {}),
         'usr/share/lanrith/radius.json': canonical(policy).decode(),
         'etc/freeradius/3.0/clients.conf': (
@@ -594,13 +601,20 @@ def render(value: dict) -> dict:
             '# EAP is intentionally disabled by the Lanrith MAB policy.\n'
         ),
         'etc/freeradius/3.0/mods-enabled/lanrith_accounting': _accounting(),
-        'etc/freeradius/3.0/mods-enabled/lanrith_mab_cache': _cache(policy['admission_vlan']),
+        'etc/freeradius/3.0/mods-enabled/lanrith_mab_cache': (
+            _cache(policy['admission_vlan']) if 'scopes' not in policy else ''
+        ),
         'etc/freeradius/3.0/sites-enabled/inner-tunnel': (
             '# The EAP inner tunnel is intentionally disabled by the Lanrith MAB policy.\n'
         ),
-        'etc/freeradius/3.0/sites-enabled/default': _site(policy, binding),
+        'etc/freeradius/3.0/sites-enabled/default': (
+            _site(policy, binding) if 'scopes' not in policy else ''
+        ),
         'etc/freeradius/3.0/sites-enabled/lanrith_mab_fallback': (
             'server lanrith_mab_fallback {\n    authorize {\n        reject\n    }\n}\n'
         ),
         'etc/systemd/system/freeradius.service.d/60-lanrith.conf': unit,
     }
+    if 'scopes' in policy:
+        files.update(scoped_site.render(policy, _mab_validation()))
+    return files

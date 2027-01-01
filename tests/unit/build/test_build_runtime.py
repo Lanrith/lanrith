@@ -14,14 +14,16 @@ from pathlib import Path
 from unittest.mock import patch
 
 from lanrith.build import assembly as build
-from lanrith.build import runtime_files
+from lanrith.build import finalize_image, runtime_files
 from lanrith.build.finalize_image import remove_obsolete_helpers, remove_vpp_hugepage_default
 from lanrith.compiler import render as config
 from lanrith.compiler import runtime_plan
 from lanrith.contracts.release.release import ReleaseError
 from lanrith.runtime.policy import policy_runtime
 from tests.native.boot import boot_health
+from tests.native.policy import policy_image
 from tests.native.translation.nat64_native import declaration as nat64_declaration
+from tests.support.credentials.certificates import self_signed_rsa
 from tests.support.network.intent import minimal
 from tests.support.policy.policy_agent import declaration
 
@@ -100,6 +102,66 @@ class CompiledRuntimeTests(unittest.TestCase):
 
             with self.assertRaises(ValueError):
                 remove_obsolete_helpers(root)
+
+    def test_rust_image_rejects_unreviewed_legacy_delegation(self) -> None:
+        """Keep the migration guard even when the selected owner has no additive settings."""
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            marker = root / 'usr/share/router-policy-agent/additive-v1'
+            baseline = root / 'usr/lib/lanrith-build/policy-baseline.json'
+            marker.parent.mkdir(parents=True)
+            baseline.parent.mkdir(parents=True)
+            marker.write_text('additive-v1\n')
+            baseline.write_text('{}')
+
+            with self.assertRaisesRegex(ValueError, 'Legacy delegation must be reviewed'):
+                finalize_image.finalize_additive(root)
+
+            self.assertEqual(baseline.read_text(), '{}')
+
+    def test_policy_image_fixture_selects_shadow_without_legacy_delegation(self) -> None:
+        """Build the actual qualification fixture and check its inactive forwarding path."""
+        with tempfile.TemporaryDirectory() as temporary:
+            secret = Path(temporary)
+            self_signed_rsa(secret / 'test.key', secret / 'test.crt', common_name='test')
+            value = policy_image.declaration(secret)
+
+            files = config.render(value)
+
+            self.assertNotIn('usr/lib/lanrith-build/policy-baseline.json', files)
+            self.assertNotIn('r3_fallback', files['etc/nftables.conf'])
+            self.assertIn('jump r3_fallback', files[policy_image.SHADOW_RULES])
+            self.assertEqual(
+                json.loads(files['etc/router-policy-agent/agent-v1.json'])['mode'], 'shadow'
+            )
+            self.assertIn('usr/share/lanrith/nat46.json', files)
+            self.assertIn('usr/share/lanrith/nat64.json', files)
+
+    def test_only_consumed_additive_inputs_leave_the_image(self) -> None:
+        """Remove the empty build directory and fail closed on an unexpected input."""
+        for name in ('additive-shadow.nft', 'additive-preview.json', 'unexpected'):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                site = root / 'usr/share/lanrith/policy-evidence-v1.json'
+                scratch = root / 'usr/lib/lanrith-build'
+                site.parent.mkdir(parents=True)
+                site.write_text('{}')
+                scratch.mkdir(parents=True)
+                (scratch / name).touch()
+
+                with (
+                    patch.object(finalize_image, '_policy_capability'),
+                    patch.object(finalize_image, '_directory_authorities'),
+                    patch.object(finalize_image, '_private_policy_files'),
+                    patch.object(subprocess, 'run'),
+                ):
+                    if name == 'unexpected':
+                        with self.assertRaises(OSError):
+                            finalize_image.finalize_additive(root)
+                        self.assertTrue((scratch / name).is_file())
+                    else:
+                        finalize_image.finalize_additive(root)
+                        self.assertFalse(scratch.exists())
 
     def test_policy_runtime_uses_only_private_compiled_json_and_systemd_credentials(self) -> None:
         """Policy runtime uses only private compiled JSON and systemd credentials."""

@@ -149,7 +149,8 @@ def refresh_components(selection: dict) -> None:
                     {
                         name: record['sha256']
                         for name, record in manifest['files'].items()
-                        if name.endswith('_amd64.deb') or name == 'security.txt'
+                        if name.endswith('_amd64.deb')
+                        or name in ('security.txt', 'sbom.cdx.json', 'THIRD-PARTY-NOTICES')
                     }
                 )
             require(

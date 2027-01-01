@@ -160,6 +160,21 @@ def contract(
         ssh.update(writes=receipt_format, **admin.get('host_key_pin', {'generation': rotation}))
     state['ssh_identity'] = ssh
 
+    # The immutable overlay selects the component. Never let a base archive
+    # declare a legacy policy implementation compatible on its own.
+    state.pop('router_policy', None)
+    identity = value.get('identity', {})
+    if not identity.get('policy', {}).get('enabled'):
+        settings = identity.get('additive', {})
+        policy = {
+            'writes': image_contract.POLICY_INERT,
+            'reads': [image_contract.POLICY_INERT, image_contract.POLICY_HISTORY],
+        }
+        if settings.get('mode') == 'enforce':
+            policy['writes'] = image_contract.POLICY_HISTORY
+            policy['previous_image'] = settings.get('migration', {}).get('previous_image')
+        state['router_policy'] = policy
+
     for name, digest in integrations.items():
         release.require(
             re.fullmatch(r'[a-z][a-z0-9_-]{0,53}', name), 'Invalid state consumer identity.'

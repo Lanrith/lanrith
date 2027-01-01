@@ -12,6 +12,8 @@ from lanrith.contracts.release.release import MAX_DEPLOYMENT_SEQUENCE, require
 
 HEX = re.compile(r'[0-9a-f]{64}\Z')
 FORMAT = re.compile(r'[a-z0-9][a-z0-9._:-]{0,159}\Z')
+POLICY_HISTORY = 'lanrith-policy-v3-history-v1'
+POLICY_INERT = 'lanrith-policy-inert-v1'
 SSH_V1 = 'openssh-host-keys-v1'
 SSH_V2 = 'openssh-host-keys-v2.'
 AUTHORITIES = {'manifest', 'secure_boot', 'verity', 'pcr_policy'}
@@ -46,6 +48,51 @@ def local_recovery(contract: dict) -> bool:
     return contract.get('recovery') == {'mode': 'local-v1'}
 
 
+def _consumer_fields(name: str) -> set[str]:
+    base = {'reads', 'writes'}
+    if name == 'ssh_identity':
+        return base | {'generation', 'fingerprint'}
+    if name == 'router_policy':
+        return base | {'previous_image'}
+    return base
+
+
+def _policy_contract(item: dict) -> None:
+    formats = {POLICY_INERT, POLICY_HISTORY}
+    require(
+        item['writes'] in formats
+        and set(item['reads']) == formats
+        and (
+            (
+                item['writes'] == POLICY_HISTORY
+                and isinstance(item.get('previous_image'), str)
+                and HEX.fullmatch(item['previous_image'])
+            )
+            or (item['writes'] == POLICY_INERT and 'previous_image' not in item)
+        ),
+        'Invalid rollback and emergency disable contract.',
+    )
+
+
+def check_policy_reader(writer: dict, reader: dict) -> None:
+    """Require inert or compatible fallback code for enforcing slots."""
+    if writer['state'].get('router_policy', {}).get('writes') == POLICY_HISTORY:
+        require(
+            POLICY_HISTORY in reader['state'].get('router_policy', {}).get('reads', []),
+            'Fallback lacks the shared policy history and emergency disable contract.',
+        )
+
+
+def check_policy_predecessor(candidate: dict, manifest_sha256: str) -> None:
+    """Compare the reviewed predecessor with the authenticated fallback manifest."""
+    policy = candidate['state'].get('router_policy', {})
+    if policy.get('writes') == POLICY_HISTORY:
+        require(
+            manifest_sha256 == policy['previous_image'],
+            'Fallback differs from the policy migration preview.',
+        )
+
+
 def validate(value: dict) -> dict:
     """Check the image target, state consumers, authorities and optional fallback binding."""
     fields = {'schema', 'machine_id', 'state', 'trust'}
@@ -71,13 +118,7 @@ def validate(value: dict) -> dict:
             isinstance(name, str)
             and re.fullmatch(r'[a-z][a-z0-9_-]{0,63}', name)
             and isinstance(item, dict)
-            and {'writes', 'reads'}
-            <= set(item)
-            <= (
-                {'writes', 'reads', 'generation', 'fingerprint'}
-                if name == 'ssh_identity'
-                else {'writes', 'reads'}
-            )
+            and {'writes', 'reads'} <= set(item) <= _consumer_fields(name)
             and isinstance(item['writes'], str)
             and FORMAT.fullmatch(item['writes'])
             and isinstance(item['reads'], list)
@@ -87,6 +128,8 @@ def validate(value: dict) -> dict:
             and item['writes'] in item['reads'],
             'Invalid state reader/writer contract.',
         )
+        if name == 'router_policy':
+            _policy_contract(item)
         if name == 'ssh_identity' and ('generation' in item or 'fingerprint' in item):
             require(
                 item['writes'].startswith(SSH_V2)
@@ -178,6 +221,8 @@ def compatible(current: dict, candidate: dict) -> None:
         'authority.',
     )
 
+    check_policy_reader(current, candidate)
+    check_policy_reader(candidate, current)
     check_ssh_reader(current, candidate)
     check_ssh_reader(candidate, current)
 

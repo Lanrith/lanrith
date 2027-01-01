@@ -34,7 +34,7 @@ class _RunningSlot(NamedTuple):
     accepted: Path
 
 
-def _local_fallback(installed: dict, running: _RunningSlot, digest: str) -> None:
+def _local_fallback(installed: dict, running: _RunningSlot, digest: str, candidate: dict) -> None:
     """Verify the source slot before any writes and preserve its exact identity for rollback."""
     rows = update.geometry(running.disk)
     disk = slot_evidence.disk_identity(rows, installed)
@@ -45,6 +45,7 @@ def _local_fallback(installed: dict, running: _RunningSlot, digest: str) -> None
         and prior.slot['uki_name'] == running.accepted.name,
         'Local release does not match the accepted installation.',
     )
+    image_contract.check_policy_predecessor(candidate, prior.digest)
     slot_evidence.check_partitions(prior, rows, running=set(running.active))
     require(
         update.geometry(running.disk) == rows
@@ -178,7 +179,7 @@ def stage_locked(directory: Path, installed_path: Path) -> dict:
             raw = read(directory / 'release.json', release.MAX_MANIFEST_BYTES)
             require(release.document(raw) == manifest, 'Admitted manifest changed.')
             digest = hashlib.sha256(raw).hexdigest()
-            _local_fallback(installed, running, digest)
+            _local_fallback(installed, running, digest, manifest['image_contract'])
         else:
             recovery_admission(installed, manifest, running)
         admitted_rows = update.geometry(disk)

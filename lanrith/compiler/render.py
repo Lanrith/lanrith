@@ -27,7 +27,7 @@ from lanrith.compiler.network import declaration as network_declaration
 from lanrith.compiler.network import live, networkd, service_plane
 from lanrith.compiler.network.selectors import validate_groups
 from lanrith.compiler.ntp import upstreams
-from lanrith.compiler.policy import policy_agent
+from lanrith.compiler.policy import additive, policy_agent
 from lanrith.compiler.radius import radius
 from lanrith.compiler.routing import routing
 from lanrith.compiler.snmp import snmp
@@ -344,12 +344,13 @@ def normalize(value: dict) -> dict:
     routing.validate(value)
     live.validate(value)
     identity = value.get('identity', {})
-    intent.fields(identity, {'directories', 'radius', 'policy'})
+    intent.fields(identity, {'directories', 'radius', 'policy', 'additive'})
     directory_config.validate(identity)
     policy_agent.validate_identity(value)
     if any(rule.get('allow_unbound_destination') for rule in value['access'].get('rules', [])):
         tun_policy.reserved_connections(tun_policy.Compiler(value))
     radius.validate(value)
+    additive.validate(value)
 
     resolver.validate(value)
     upstreams.validate(value)
@@ -435,6 +436,9 @@ def render(
         )
     files.update(directory_config.render(value))
     files.update(radius.render(value))
+    files.update(
+        additive.render(value, files['etc/nftables.conf'], access_backend, retained_allocations)
+    )
     files.update(journal.render(value))
     files.update(logs.render(value))
     files.update(discovery.render(value, retained_allocations))

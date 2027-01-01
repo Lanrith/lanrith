@@ -15,11 +15,14 @@ from contextlib import ExitStack, nullcontext
 from pathlib import Path
 from unittest.mock import patch
 
+from lanrith.build import assembly
+from lanrith.build.boot import boot_policy
 from lanrith.build.release.signing import sign
 from lanrith.contracts.release import release
 from lanrith.runtime.boot import measured_boot
-from lanrith.runtime.update import image_operation, update
+from lanrith.runtime.update import image_operation, staging, update
 from tests.support.credentials.certificates import self_signed_rsa
+from tests.support.network.intent import minimal
 
 
 def _create_staging_authority(root: Path) -> tuple[Path, Path, bytes, bytes]:
@@ -48,12 +51,28 @@ def _signed_pcr_sections(image: Path, key: Path, der: bytes, public: bytes) -> d
     return {b'.pcrpkey': public, b'.pcrsig': json.dumps({'sha256': [entry]}).encode()}
 
 
+def _staging_paths(root: Path) -> tuple[Path, Path, Path]:
+    """Prepare the private inbox and accepted EFI image in a temporary tree."""
+    source = root / 'update-inbox/17'
+    source.mkdir(parents=True, mode=0o700)
+    accepted = root / 'EFI/Linux/lanrith_10.efi'
+    accepted.parent.mkdir(parents=True)
+    accepted.write_bytes(b'accepted')
+    pending = accepted.with_name('lanrith_17+3.efi')
+    return source, accepted, pending
+
+
 def _write_installed_policy(root: Path, public: bytes, cert: Path, accepted: Path) -> Path:
     policy = {'signed_pcrs': [11], 'public_key_sha256': hashlib.sha256(public).hexdigest()}
+    base = root / 'base.tar'
+    base.write_bytes(b'synthetic-base')
+    contract = boot_policy.contract(minimal(), base, cert, public, {})
+
     installed = root / 'installed.json'
     installed.write_text(
         json.dumps(
             {
+                'image_contract': contract,
                 'state_directory': str(root),
                 'uki_name': accepted.name,
                 'certificate': str(cert),
@@ -73,6 +92,26 @@ def _stage_fixture_partitions(source: Path) -> tuple[dict, dict, dict]:
     partition = {'number': 5, 'label': 'l_17_root', 'uuid': 'fixture'}
     planned = {'sequence': 17, 'image_id': 'lanrith', 'partitions': {'root': partition}}
     return roles, planned, partition
+
+
+def _sign_candidate(source: Path, roles: dict, image: Path, installed: Path, key: Path) -> None:
+    """Use the same measurement gate as assembly before signing the approved bytes."""
+    policy = json.loads(installed.read_bytes())
+    assembly.verify_update_uki(image, policy['tpm_policy'])
+    manifest = release.unsigned_manifest(
+        source,
+        identity=release.ManifestIdentity(
+            purpose='update',
+            version='0.1.0',
+            sequence=17,
+            configuration_sha256='a' * 64,
+        ),
+        files={**roles, 'uki': image.name},
+        image_contract=policy['image_contract'],
+    )
+    (source / 'release.json').write_bytes(release.canonical(manifest))
+    (source / 'release.json.sig').unlink(missing_ok=True)
+    sign(source, key)
 
 
 class MeasuredContentTests(unittest.TestCase):
@@ -293,18 +332,15 @@ class MeasuredContentTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             cert, key, public, der = _create_staging_authority(root)
-            source = root / 'update-inbox/17'
-            source.mkdir(parents=True, mode=0o700)
-            accepted = root / 'EFI/Linux/lanrith_10.efi'
-            accepted.parent.mkdir(parents=True)
-            accepted.write_bytes(b'accepted')
-            pending = accepted.with_name('lanrith_17+3.efi')
+            source, accepted, pending = _staging_paths(root)
             installed = _write_installed_policy(root, public, cert, accepted)
             names = (b'.linux', b'.initrd', b'.pcrpkey', b'.pcrsig')
             image, _ = self.fixture(source, names, overrides={b'.pcrpkey': public})
 
             pieces = _signed_pcr_sections(image, key, der, public)
             roles, planned, partition = _stage_fixture_partitions(source)
+            image, _ = self.fixture(source, names, overrides=pieces)
+            _sign_candidate(source, roles, image, installed, key)
 
             def command(args: Sequence[str | Path], **_kwargs: object) -> str | None:
                 if args[0] == 'systemctl':
@@ -328,19 +364,6 @@ class MeasuredContentTests(unittest.TestCase):
                     overrides=pieces if valid else {**pieces, b'.initrd': b'newer initrd'},
                 )
 
-                manifest = release.unsigned_manifest(
-                    source,
-                    identity=release.ManifestIdentity(
-                        purpose='update',
-                        version='0.1.0',
-                        sequence=17,
-                        configuration_sha256='a' * 64,
-                    ),
-                    files={**roles, 'uki': image.name},
-                )
-                (source / 'release.json').write_bytes(release.canonical(manifest))
-                (source / 'release.json.sig').unlink(missing_ok=True)
-                sign(source, key)
                 mutations = []
                 with self.subTest(valid=valid), ExitStack() as stack:
                     for name, result in (
@@ -349,9 +372,13 @@ class MeasuredContentTests(unittest.TestCase):
                         ('root_disk', ('/fixture', set())),
                         ('geometry', [partition]),
                         ('plan', planned),
-                        ('transfers', {}),
                     ):
                         stack.enter_context(patch.object(update, name, return_value=result))
+                    # No firmware variables, real disk or recovery slot in this fixture.
+                    recover = stack.enter_context(patch.object(staging, 'recovery_admission'))
+                    stack.enter_context(
+                        patch.object(staging, 'UPDATE_DISK', root / 'transfer-disk')
+                    )
                     stack.enter_context(patch.object(update, 'command', side_effect=command))
                     stack.enter_context(patch.object(update, 'IMAGE_LOCK_DIR', root))
                     stack.enter_context(patch.object(Path, 'is_mount', return_value=True))
@@ -361,12 +388,18 @@ class MeasuredContentTests(unittest.TestCase):
                     select = stack.enter_context(patch.object(update, 'select_boot_once'))
                     if valid:
                         self.assertEqual(image_operation.stage_locked(source, installed), planned)
+                        recover.assert_called_once()
                         self.assertEqual(mutations, ['label', 'transfer'])
                         select.assert_called_once_with(pending)
                     else:
+                        # The build rejects altered measurements. An alteration after
+                        # signing must also stop the installed updater before any writes.
                         with self.assertRaisesRegex(release.ReleaseError, 'not covered'):
+                            _sign_candidate(source, roles, image, installed, key)
+                        with self.assertRaisesRegex(release.ReleaseError, 'size or digest'):
                             image_operation.stage_locked(source, installed)
                         self.assertFalse(mutations)
+                        recover.assert_not_called()
                         write.assert_not_called()
                         select.assert_not_called()
 

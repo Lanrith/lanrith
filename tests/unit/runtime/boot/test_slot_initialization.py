@@ -161,6 +161,8 @@ class Slots(unittest.TestCase):
         source = root / 'state/update-inbox/11'
         source.mkdir(mode=0o700, parents=True)
         (root / 'state').chmod(0o700)
+        self.policy['image_contract'] = self.contract
+        self.manifest['image_contract'] = copy.deepcopy(self.contract)
         path = root / 'installed.json'
         path.write_bytes(release.canonical(self.policy))
         esp = root / 'esp'
@@ -197,6 +199,7 @@ class Slots(unittest.TestCase):
                     patch.object(update, 'command', command),
                     patch.object(update, 'require_default'),
                     patch.object(staging, 'verify', return_value=self.manifest),
+                    patch.object(staging, 'recovery_admission'),
                     patch.object(update, 'root_disk', return_value=(self.disk, self.active)),
                     patch.object(update, 'geometry', geometry),
                     patch.object(Path, 'is_mount', return_value=True),
@@ -271,8 +274,15 @@ class Slots(unittest.TestCase):
             state_contract.remember(installed)
         self.assertEqual(path.read_bytes(), previous)
         self.assertTrue((self.directory / '.state-contract.json.pending').exists())
+        # The intent is synced first, then the published contract.
         with (
-            patch.object(slot_state, 'sync_directory', side_effect=OSError('after rename')),
+            patch.object(slot_state, 'sync_directory', side_effect=OSError('before rename')),
+            self.assertRaises(OSError),
+        ):
+            state_contract.remember(installed)
+        self.assertEqual(path.read_bytes(), previous)
+        with (
+            patch.object(slot_state, 'sync_directory', side_effect=[None, OSError('after rename')]),
             self.assertRaises(OSError),
         ):
             state_contract.remember(installed)
@@ -291,6 +301,30 @@ class Slots(unittest.TestCase):
         self.assertFalse((self.directory / '.state-contract.json.pending').exists())
 
         self._check_retained_state_rejections(path, installed)
+
+    @unittest.skipUnless(os.geteuid() == 0, 'protected native metadata')
+    def test_inert_rollback_preserves_policy_history_on_disk(self) -> None:
+        """An inert rollback cannot remove the requirement for a history-aware reader."""
+        enforcing = copy.deepcopy(self.contract)
+        enforcing['state']['router_policy'] = {
+            'reads': [image_contract.POLICY_INERT, image_contract.POLICY_HISTORY],
+            'writes': image_contract.POLICY_HISTORY,
+            'previous_image': 'd' * 64,
+        }
+        inert = copy.deepcopy(enforcing)
+        policy = inert['state']['router_policy']
+        policy['writes'] = image_contract.POLICY_INERT
+        del policy['previous_image']
+        installed = {'state_directory': str(self.directory), 'image_contract': enforcing}
+
+        state_contract.remember(installed)
+        installed['image_contract'] = inert
+        state_contract.remember(installed)
+
+        self.assertEqual(state_contract.retained(installed), enforcing)
+        with self.assertRaisesRegex(release.ReleaseError, 'emergency disable'):
+            state_contract.admission(installed, self.contract)
+        self.assertEqual(state_contract.retained(installed), enforcing)
 
     def _check_health_freshness(self, health: Path) -> None:
         for changed in (
