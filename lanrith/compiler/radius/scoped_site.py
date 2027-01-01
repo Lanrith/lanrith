@@ -301,6 +301,9 @@ def render(policy: dict, validation: str) -> dict[str, str]:
         ]
     )
     site = re.sub(r'(\&\&|\|\|)\n +', r'\1 ', site)
+    # RFC 2865 section 2.3 permits a separate upstream transaction. The
+    # FreeRADIUS core echoes the original Proxy-State list to the NAS. Keep
+    # that list and the optional proxy marker out of the upstream request.
     attributes = [
         'User-Name',
         'User-Password',
@@ -312,7 +315,6 @@ def render(policy: dict, validation: str) -> dict[str, str]:
         'NAS-IP-Address',
         'Service-Type',
         'Message-Authenticator',
-        'Proxy-State',
     ]
     allowed = ',\n'.join('    ' + name + ' =* ANY' for name in attributes)
     cache = bool(policy['fallback_clients'])
