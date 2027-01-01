@@ -658,7 +658,8 @@ def asymmetric_definitions(value: dict) -> list:
 
     These replies can be invalid to conntrack because their request traversed
     another router. Source validation and management isolation precede this
-    chain; current physical identity still applies before its accept verdict.
+    chain. Legacy policy checks identity before accepting. The additive
+    runtime requires explicit owner authorization on a separate transit link.
     """
     replies = value.get('routing', {}).get('asymmetric_replies', [])
     if not replies:

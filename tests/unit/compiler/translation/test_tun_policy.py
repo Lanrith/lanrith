@@ -501,6 +501,10 @@ class TunPolicyTests(unittest.TestCase):
         self.assertIn('chain tp_asymmetric_allow {\n  jump tp_identity\n  accept', code)
         self.assertNotIn('ipv4_addr', code)
 
+        raw['routing']['asymmetric_replies'][0]['authorization'] = 'owner'
+        with self.assertRaisesRegex(ReleaseError, 'retain the identity guard'):
+            config.render(raw)
+
     def test_unrecoverable_callback_mac_is_rejected_rather_than_ignored(self) -> None:
         """Unrecoverable callback MAC is rejected rather than ignored."""
         value = config.normalize(nat64_declaration())
