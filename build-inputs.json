@@ -15,17 +15,17 @@
     },
     "router-policy-agent": {
       "files": {
-        "component-release.json": "ee856e5ae094f24df9ea23f2f26e7997e9bd5bfccb2d0d26a412d6a5b3944e76",
-        "router-policy-collector_0.1.26_amd64.deb": "9d2a3ae151bad0b067c226db6663e4227853109eb731441262fe6623e6721cd2",
-        "router-policy-helper_0.1.26_amd64.deb": "c8752cfbb4c7e85ee1db0bac41a334b8743955035f9971dee608fe96ce2b548b",
-        "router-policy-reader_0.1.26_amd64.deb": "a067e22e67e5a741c5100ea2da2dbfc2364e87e81748c36925f7e490536225ee",
-        "security.txt": "4e3b01226d3ad718f898a577b1515805e6791df56e6acdfec2245ac65fbaf642",
-        "update-record.json": "7170b735d3d6a56549945a2977779f632df367d9f89a1aa0906b730aca44b499"
+        "component-release.json": "1fc4fb93264c88cce69aad140f701a4254d57b0aa94731ddd4162c4041493064",
+        "router-policy-collector_0.1.27_amd64.deb": "ef732ec8baefd8a477c72b374f3a81e4085a17421e7b12be012cbbbfa888e2d0",
+        "router-policy-helper_0.1.27_amd64.deb": "716448cff8e3288a04edd8b61637cf408ca056f86a5489e15159980fe97c772a",
+        "router-policy-reader_0.1.27_amd64.deb": "26a892e47f2ce37dd4bf69824b1ea0463332107d96e80f412b87fe782843f3ed",
+        "security.txt": "e53f0f3ff80545760a87106dac1219d88550f2b48b35e88b432aa1b88be1bdf5",
+        "update-record.json": "5374583a1653de703ee0fcddf675b45cb8f97ae236f67256441d514cc2822baa"
       },
       "repository": "Lanrith/router-policy-agent",
-      "source_commit": "8b6eefad3459b16b177f35fe7c3c32b3d4273108",
-      "tag": "v0.1.26",
-      "workflow_commit": "8b6eefad3459b16b177f35fe7c3c32b3d4273108"
+      "source_commit": "a5e9993182d14766cb6523612b92fac185e8eb93",
+      "tag": "v0.1.27",
+      "workflow_commit": "a5e9993182d14766cb6523612b92fac185e8eb93"
     }
   },
   "custom_package_inputs": {
