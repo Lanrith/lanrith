@@ -438,6 +438,9 @@ def finalize_additive(root: Path) -> None:
     finally:
         preview.unlink(missing_ok=True)
         (root / 'usr/lib/lanrith-build/additive-shadow.nft').unlink(missing_ok=True)
+    # The runtime boundary rejects even an empty build directory. Preserve
+    # unexpected inputs and fail the build instead of deleting them.
+    preview.parent.rmdir()
     _private_policy_files(root)
 
 
