@@ -222,7 +222,7 @@ def add_delegation(value: dict, zone: str, entry: dict, records: dict) -> None:
     """Add the declared delegation and its associated publication records."""
     service = value['services'].get('discovery', {})
     require(
-        discovery.active(value)
+        discovery.dns_active(value)
         and 'configuration' not in service
         and service['domain'].rstrip('.').lower() == zone.lower()
         and not entry.get('persistent'),

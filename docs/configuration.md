@@ -455,9 +455,56 @@ in this list. Omit `publish_browse` to publish only referrals and nameserver
 addresses. To admit an independent resolver, declare its source in both
 `services.dns.authoritative.direct_readers` and `services.discovery.direct_readers`,
 for example `[{network: home, addresses: 192.168.10.23}]`. A child reader can
-query all configured discovery views. With the lists omitted, ordinary clients
+query the discovery views granted to that listener. With the lists omitted, ordinary clients
 use the managed recursive resolver. Choose a forward domain outside `local.` and
 `arpa.` and map each DNS view to a distinct collected link.
+
+**Discovery sharing for the Rust candidate.** This opt-in requires the matching
+Discovery Bridge v2 protocol and managed Avahi package in an isolated lab.
+The existing platform package pin still selects the legacy implementation.
+Omit `sharing` for the legacy compiler. An empty `sharing` list grants no paths.
+This example uses the generated DNS service and three existing LAN keys.
+
+```yaml
+services:
+  discovery:
+    enabled: true
+    revision: 1
+    domain: devices.example.test
+    alias_prefix: bridge
+    networks: [trusted, untrusted, infra]
+    browse: [_esphomelib._tcp, _home-assistant._tcp]
+    views: {trusted: trusted, untrusted: untrusted, infrastructure: infra}
+    default_view: untrusted
+    sharing:
+      - {from: untrusted, to: trusted}
+      - {from: infra, to: trusted, services: [_ipp._tcp, _smb._tcp]}
+```
+
+Only the two declared LAN paths are active. To include
+`infrastructure.devices.example.test.` and its reverse zones in the managed
+resolver, add `{from: infra, to: dns}`. A view label or a default alone grants
+no access. Each source and destination pair can appear once. Limit a path
+with `services` or `hosts_only: true`, select `endpoints` from `v4` and
+`v6`, and exclude names, ports or prefixes with `deny`, `deny_ports` and
+`deny_addresses`. Increase the positive integer revision on policy changes.
+
+For TCP 9443, define one named `workload_readers` entry with `network`,
+`clients` and `fingerprint`, then grant a path to its name. For TCP 9444,
+define one named `external_publishers` entry with those fields plus
+`addresses` for its service VIPs. Grant a path from the publisher and list
+its permitted services. Each fingerprint is the 64-digit hexadecimal SHA-256
+digest of a different client certificate in DER form. Supply the collector's
+`ca.pem`, `certificate.pem` and `key.pem` under `/etc/discovery-bridge/tls/`
+through the lab's credential provisioning process. Application traffic still
+requires its own access policy.
+
+Inspect the generated `router.json`, optional `dns.json` and `peers.json`,
+firewall rules and resolver zones before installation. See the
+[synthetic declarations](../tests/support/discovery/declarations.py) and
+[compiler tests](../tests/unit/compiler/discovery/test_sharing.py). The
+candidate handles native addresses and a single DNS audience. Translator
+sampling, signed image boot and rollback still require qualification.
 
 BIND reads zones without an update publisher directly from
 `/usr/share/lanrith/zones/db.<zone>`, including zones declared

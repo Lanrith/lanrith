@@ -48,3 +48,32 @@ def declaration() -> dict:
         },
     }
     return value
+
+
+def sharing_declaration() -> dict:
+    """Declare a LAN-only topology with two directional paths into trusted."""
+    value = declaration()
+    value['networks']['home']['vlan'] = 10
+    # Network keys have a 12-character limit. DNS labels are independent.
+    networks = ['trusted', 'untrusted', 'infra']
+    for key, number in zip(networks, (20, 30, 40), strict=True):
+        value['networks'][key] = {
+            'interface': 'lan',
+            'vlan': number,
+            'ipv4': f'10.17.{number}.0/24',
+        }
+
+    value['services']['discovery'] = {
+        'enabled': True,
+        'domain': 'devices.example.test',
+        'alias_prefix': 'bridge',
+        'networks': networks,
+        'browse': ['_esphomelib._tcp', '_home-assistant._tcp'],
+        'views': {'trusted': 'trusted', 'untrusted': 'untrusted', 'infrastructure': 'infra'},
+        'default_view': 'untrusted',
+        'sharing': [
+            {'from': 'untrusted', 'to': 'trusted'},
+            {'from': 'infra', 'to': 'trusted', 'services': ['_ipp._tcp', '_smb._tcp']},
+        ],
+    }
+    return value
