@@ -143,6 +143,8 @@ def verify_console(path: Path, name: str, guest: dict) -> None:
     expected = [name]
     if name in policy_traffic.GUARDS:
         policy_traffic.verify_timers(lines, name)
+    if name == 'differential':
+        policy_traffic.verify_union(lines)
     if name == 'session_reuse':
         policy_traffic.verify_reuse(lines)
     if name == 'radius_matrix':

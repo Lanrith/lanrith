@@ -31,6 +31,14 @@ VETO = 9002
 GUARDS = {'kernel': 2000, 'faults': 1800}
 MAX_EARLY_MS = 150
 BUSY_MS = 350
+UNION_PORTS = (443, 444)
+UNION_ORDERS = [(family, order) for family in (4, 6) for order in ('sender', 'receiver')]
+UNION_EARLY_MS = 150
+UNION_SHORT_MS = 850
+MS = 1_000_000
+MAX_PORT = 65535
+UNION_FINISH_MS = 750
+CONTROL_PORT = 9010
 
 
 def observations(lines: list[bytes]) -> list[dict]:
@@ -157,7 +165,7 @@ def check_packet(row: dict, port: int, *, allowed: bool) -> None:
             row.get(key) is allowed
             for key in ('expected', 'delivered', 'expected_reply', 'replied')
         ),
-        'Missing control or inconsistent forwarding during admission.',
+        'Missing control or inconsistent forwarding observation.',
     )
 
 
@@ -195,3 +203,120 @@ def verify_timers(lines: list[bytes], suite: str) -> None:
         ),
         'Missing renewal or continuous delivery near expiry.',
     )
+
+
+def union_plan(removed: str) -> list[tuple[str, int, bool]]:
+    """Derive expected TCP delivery and stream reuse from the T02 test sequence."""
+    # The sender covers both ports. Only port 443 has a second basis.
+    both = {443, 444}
+    narrow = {443}
+    first, survivor = (both, narrow) if removed == 'sender' else (narrow, both)
+    stages = [
+        (set(), 'fresh'),
+        (first, 'fresh'),
+        (both, 'open'),
+        (both, 'reordered'),
+        (survivor, 'withdrawn'),
+        (set(), 'closed'),
+        (both, 'open-timed'),
+        (survivor, 'expired'),
+        (survivor, 'renewed'),
+        (set(), 'closed-timed'),
+    ]
+    plan = []
+    for allowed, stage in stages:
+        plan.append(('control', CONTROL_PORT, True))
+        if stage in ('reordered', 'withdrawn', 'closed'):
+            plan.extend(('open', port, port in allowed) for port in UNION_PORTS)
+        if stage in ('expired', 'renewed', 'closed-timed'):
+            plan.extend(('open-timed', port, port in allowed) for port in UNION_PORTS)
+        label = stage if stage in ('open', 'open-timed') else 'fresh'
+        plan.extend((label, port, port in allowed) for port in UNION_PORTS)
+        if stage == 'open':
+            plan.append(('reverse', 443, False))
+    return plan
+
+
+def check_union_packets(rows: list[dict], family: int, removed: str) -> None:
+    """Distinguish an established connection from a replacement or a fresh attempt."""
+    expected = union_plan(removed)
+    require(len(rows) == len(expected), 'Missing endpoint union observations.')
+    streams = {}
+    endpoints = rows[0].get('source'), rows[0].get('target')
+    require(
+        all(isinstance(address, str) and address for address in endpoints)
+        and endpoints[0] != endpoints[1],
+        'Missing endpoints for the TCP union check.',
+    )
+    previous = 0
+    for index, (row, (name, port, allowed)) in enumerate(zip(rows, expected, strict=True)):
+        check_packet(row, port, allowed=allowed)
+        source = row.get('source_port')
+        initiator = int(name == 'reverse')
+        require(
+            row.get('family') == family
+            and row.get('initiator') == initiator
+            and row.get('destination') == 1 - initiator
+            and row.get('source') == endpoints[initiator]
+            and row.get('target') == endpoints[1 - initiator]
+            and row.get('service') == port
+            and row['start_ns'] >= previous
+            and positive(source)
+            and source <= MAX_PORT,
+            'Incorrect endpoint union path or timing.',
+        )
+        previous = row['finish_ns']
+        key = (name, port, index if name == 'fresh' else None)
+        require(streams.setdefault(key, source) == source, 'Established TCP stream replaced.')
+    require(len(set(streams.values())) == len(streams), 'Fresh TCP attempt reused a stream.')
+
+
+def verify_union(lines: list[bytes]) -> None:
+    """Check both orders, both families and a real expiry window before guard closure."""
+    rows = observations(lines)
+    marks = [i for i, row in enumerate(rows) if row.get('test') == 'T02']
+    labels = [
+        (rows[i].get('family'), rows[i].get('removed_first'), rows[i].get('step')) for i in marks
+    ]
+    require(
+        labels
+        == [
+            (family, order, step)
+            for family, order in UNION_ORDERS
+            for step in ('union_start', 'endpoint_union')
+        ],
+        'Missing or repeated endpoint union case.',
+    )
+    seen = set()
+    for (family, order), start, end in zip(UNION_ORDERS, marks[::2], marks[1::2], strict=True):
+        result = rows[end]
+        require(
+            (result.get('controls'), result.get('fresh'), result.get('existing')) == (10, 20, 12)
+            and positive(result.get('before_ms'))
+            and UNION_EARLY_MS < result['before_ms'] <= UNION_SHORT_MS
+            and type(result.get('after_ms')) is int
+            and positive(result.get('finish_ms'))
+            and 0 <= result['after_ms'] <= result['finish_ms'] < UNION_FINISH_MS,
+            'Endpoint union expiry window was not established.',
+        )
+        probes = [row for row in rows[start + 1 : end] if 'sequence' in row]
+        sequences = [row['sequence'] for row in probes]
+        require(
+            all(isinstance(s, str) and s and s not in seen for s in sequences)
+            and len(set(sequences)) == len(probes),
+            'Repeated endpoint union sequence.',
+        )
+        seen.update(sequences)
+        check_union_packets(probes, family, order)
+
+        # The eighth control starts the unrenewed check. The ninth follows
+        # a new publication. Account for one whole tick of sample rounding.
+        controls = [i for i, row in enumerate(probes) if row['port'] == CONTROL_PORT]
+        expiry, renewal = controls[7:9]
+        pause = probes[expiry]['start_ns'] - probes[expiry - 1]['finish_ns']
+        elapsed = probes[renewal - 1]['finish_ns'] - probes[expiry]['start_ns']
+        require(
+            pause >= (result['before_ms'] + result['after_ms'] - 1) * MS
+            and elapsed <= (result['finish_ms'] - result['after_ms'] + 1) * MS,
+            'Measured TCP packets do not bracket the reported expiry.',
+        )

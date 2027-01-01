@@ -163,6 +163,13 @@ live TCP and UDP delivery close to the cutoff and an independent control.
 The paired agent also provides a rootless Debian package lifecycle test.
 Its separate receipt covers installation, reinstallation and purge.
 
+The differential guest opens two TCP streams in each address family. The
+sender permits both ports and the receiver permits only the first. The
+reviewer checks both withdrawal orders on IPv4 and IPv6. It compares
+existing sockets with fresh attempts after reordering, duplicate grants,
+removal and unequal expiry. A separate TCP connection and simultaneous
+UDP controls must keep working throughout the trial.
+
 The mandatory `session_reuse` guest keeps one independently allowed
 NAT64 transfer running and opens new connections to the same service
 throughout a NAS session-ID conflict. The reviewer checks both translation
