@@ -62,7 +62,9 @@ def _validate_clients(radius: dict, attachments: list) -> dict:
     )
     for client in clients.values():
         intent.fields(
-            client, {'address', 'kind', 'port', 'transport', 'credential'}, {'address', 'kind'}
+            client,
+            {'address', 'kind', 'port', 'transport', 'credential', 'accounting_correlation'},
+            {'address', 'kind'},
         )
         intent.network(client['address'])
         require(client['kind'] in ('wired_mab', 'wireless_mac'), 'Unknown RADIUS client kind.')
@@ -75,6 +77,12 @@ def _validate_clients(radius: dict, attachments: list) -> dict:
             'A RADIUS UDP NAS client requires a shared-secret credential reference.',
         )
         bindings.validate_reference(client['credential'])
+        if 'accounting_correlation' in client:
+            require(
+                'scopes' in radius.get('admission', {})
+                and client['accounting_correlation'] in ('class', 'reply_username'),
+                'Use class or reply_username for a NAS with scoped RADIUS admission.',
+            )
         if 'port' in client:
             integer(client['port'], 1, 65535)
         if enabled(radius):
@@ -258,6 +266,8 @@ def manifest(value: dict) -> dict:
         }
         if 'port' in client:
             item['port'] = client['port']
+        if 'accounting_correlation' in client:
+            item['accounting_correlation'] = client['accounting_correlation']
         clients.append(item)
     if 'scopes' in radius['admission']:
         return scopes.manifest(value, clients, listeners)

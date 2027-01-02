@@ -26,7 +26,14 @@ REQUIRED = {
     'mapping',
     'generation',
 }
-FIELDS = REQUIRED | {'capacity', 'page_size', 'nas_interval_ms', 'timing', 'migration'}
+FIELDS = REQUIRED | {
+    'capacity',
+    'page_size',
+    'nas_interval_ms',
+    'timing',
+    'migration',
+    'nat64_sources',
+}
 TIMERS = {
     'directory_ms',
     'accounting_ms',
@@ -162,6 +169,7 @@ def validate(value: dict) -> None:
     )
     directory_config.require_enabled(identity.get('directories', {}), settings['directory'])
     _reader(settings, identity['directories'][settings['directory']])
+    translation.policy_sources(value)
 
 
 def _topology(value: dict, generation: int) -> dict:
@@ -224,15 +232,49 @@ def _migration(value: dict, settings: dict, install: dict, files: dict) -> None:
     install['migration'] = {key: migration[key] for key in required - {'preview'}}
 
 
-def _translators(value: dict, retained: dict | None) -> list:
+def _additional_peers(value: dict, topology: dict, sources: list[str]) -> list:
+    """Expose individual peers on secondary on-link subnets, never a new attachment."""
+    if not sources:
+        return []
+    gateways = {}
+    local = set()
+    for network in topology['networks']:
+        name = network['link']['network']
+        for address in intent.gateway_addresses(value['networks'][name]):
+            gateway = ipaddress.ip_interface(address)
+            local.add(gateway.ip)
+            gateways[name, gateway.network] = gateway
+    peers = []
+    for source in sources:
+        host = ipaddress.ip_address(source)
+        matches = [(name, prefix) for name, prefix in gateways if host in prefix]
+        require(
+            len(matches) == 1 and host not in local,
+            'Each policy NAT64 source needs one forwarding LAN and a non-router address.',
+        )
+        name, prefix = matches[0]
+        if prefix in map(
+            ipaddress.ip_network, value['networks'][name].get('additional_subnets', [])
+        ):
+            peers.append({'network': name, 'gateway': str(gateways[name, prefix]), 'host': source})
+    return peers
+
+
+def _translators(value: dict, retained: dict | None, sources: list[str]) -> list:
     result = []
     for manifest in translation.manifests(value, retained):
         name = manifest['interface']
         pairs = [(entry['ipv4'], entry['ipv6']) for entry in manifest['mappings'].values()]
-        pairs.extend(
-            (alias, original)
-            for original, alias in manifest['source_allocations'].get('active', {}).items()
-        )
+        if name == 'nat64-internal':
+            allocations = manifest['source_allocations']
+            reserved = allocations['reserved']
+            require(
+                reserved.keys() >= set(sources),
+                'Each policy NAT64 source needs a reserved private alias.',
+            )
+            pairs.extend(
+                (reserved[host], host) for host in allocations['active'].keys() | set(sources)
+            )
         result.append(
             {
                 'interface': name,
@@ -265,10 +307,12 @@ def render(value: dict, rules: str, backend: str, retained: dict | None = None) 
     directory = identity['directories'][settings['directory']]
     reader = _reader(settings, directory)
     interfaces = tun_policy.guard_interfaces(value)
-    translators = _translators(value, retained)
+    sources = translation.policy_sources(value)
+    translators = _translators(value, retained, sources)
     mappings = [row for component in translators for row in component['mappings']]
     extension = firewall.extension(interfaces, mappings)
     topology = _topology(value, settings['generation'])
+    peers = _additional_peers(value, topology, sources)
     installation = {
         'issuer': reader['issuer'],
         'directory_authority': hashlib.sha256(
@@ -295,6 +339,7 @@ def render(value: dict, rules: str, backend: str, retained: dict | None = None) 
             directory['ca_file'],
             translators,
             provider,
+            *([peers] if peers else []),
         ]
     )
     installation['owner_revision'] = hashlib.sha256(revision).hexdigest()
@@ -302,6 +347,7 @@ def render(value: dict, rules: str, backend: str, retained: dict | None = None) 
         'schema': 1,
         'interfaces': interfaces,
         'translators': translators,
+        **({'additional_peers': peers} if peers else {}),
         'topology': topology,
         'wan': uplink.links(value).logical,
         'provider': provider,

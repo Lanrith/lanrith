@@ -62,17 +62,28 @@ A wired selector uses NAS-Port. A wireless selector accepts the exact
 SSID bytes or a six-octet BSSID followed by a colon and that SSID. Use
 one consistent separator between BSSID octets. An ambiguous literal
 SSID cannot be configured with its shorter matching suffix on the same
-NAS. Check Class echo, Start, advancing Interim-Update, Stop and NAS
+NAS. Check the configured echo, Start, advancing Interim-Update, Stop and NAS
 restart messages with each actual device. Reserve the configured retry
 budget for the entire exchange. Test malformed replies and loss with
 and without a warm cache.
 
 An Accounting-Response only confirms that FreeRADIUS answered the request.
-Verify that the NAS returns the Access-Accept `Class` value unchanged in
+By default the NAS must return the Access-Accept `Class` value unchanged in
 Start, Interim-Update and Stop, as recommended by
 [RFC 2865 section 5.25](https://www.rfc-editor.org/rfc/rfc2865.html#section-5.25).
-If session updates omit `Class`, ordinary admission still works, but the
-agent cannot use those updates to grant or renew additional access.
+For a NAS that echoes the reply `User-Name` instead, set
+`accounting_correlation: reply_username` on its entry under
+`identity.radius.clients`. This applies to every scope on that sender.
+FreeRADIUS includes an opaque, single-admission name in Access-Accept as
+described in [RFC 2865 section 5.1](https://www.rfc-editor.org/rfc/rfc2865.html#section-5.1).
+It may replace a station label in the NAS or accounting UI. The original
+authentication request and directory identity are unchanged.
+
+The selected field must appear exactly once on each session record. In
+`reply_username` mode a returned `Class` must also agree. Missing, ambiguous
+or conflicting references cannot establish or renew a grant. The agent
+still checks the authenticated sender, original decision, session and
+ownership. Local and cached admissions cannot supply directory permissions.
 Check attribute presence without recording device identifiers or values.
 
 FreeRADIUS runs in the services network namespace. For each new decision,
@@ -107,6 +118,32 @@ set `source_service: radius` on the selected directory. This preserves the
 source address for connections from the reader to the pinned directory
 endpoint. Without this setting the reader uses the outgoing gateway address.
 Check the directory allowlist before switching modes.
+
+### IPv6 peers reaching IPv4 devices
+
+For private NAT64, list any additional IPv6 source hosts under
+`identity.additive.nat64_sources`. Each host needs a fixed alias in the
+private translator's reservations. For example, with an existing group of
+individual IPv6 addresses, add the following to `identity.additive`.
+
+~~~yaml
+nat64_sources:
+  - group: controllers
+~~~
+
+Use the real IPv6 host as the directory peer and the IPv4 device's service
+port in the grant. A reservation alone gives no permission. The compiler
+rejects unreserved hosts and subnet selectors. It leaves unselected retired
+aliases and the dynamic pool outside the additional policy. On a secondary
+on-link subnet, the observer checks the configured gateway, VLAN and direct
+route before reporting the individual peer. A missing or conflicting route
+withdraws that path.
+
+Shadow mode leaves forwarding unchanged. Before enforcement, check both
+directions for explicit denials. A policy-only mapping allows a marked reply
+to reach the normal policy checks. It never opens a new callback.
+
+### Service health and independent replies
 
 The clock observer runs as the chrony account. It passes time measurements
 to `router-policy-facts.service` without sharing the chrony command socket

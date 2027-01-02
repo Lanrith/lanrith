@@ -155,6 +155,73 @@ class AdditiveTests(unittest.TestCase):
         self.assertEqual(len(translators['nat64-internal']['mappings']), 1)
         self.assertEqual(len(translators['nat46']['mappings']), 1)
 
+    def test_reserved_policy_peers(self) -> None:
+        """Select only named mappings without opening callbacks or changing shadow traffic."""
+        value = translated_site()
+        host = 'fd42:1234:5678:33::2'
+        retired = 'fd42:1234:5678:33::3'
+        value['networks']['devices']['additional_subnets'] = ['fd42:1234:5678:33::/124']
+        value['translation']['nat64']['retained_allocations'] = {
+            host: '10.250.0.200',
+            retired: '10.250.0.201',
+        }
+        value['groups'] = {'controllers': [host, 'fd42:1234:5678:16::2']}
+        before = render.render(value)
+
+        value['identity']['additive']['nat64_sources'] = [{'group': 'controllers'}]
+        files = render.render(value)
+        facts = json.loads(files[EVIDENCE])
+        internal = next(t for t in facts['translators'] if t['interface'] == 'nat64-internal')
+
+        for name in ('etc/nftables.conf', 'etc/tayga-nat64-internal.conf'):
+            self.assertEqual(before[name], files[name])
+        self.assertNotEqual(json.loads(before[EVIDENCE])['owner_revision'], facts['owner_revision'])
+        self.assertEqual(len(internal['mappings']), 2)
+        self.assertEqual(
+            {row['ipv6'] for row in internal['mappings']}, {host, 'fd42:1234:5678:16::2'}
+        )
+        self.assertEqual(
+            facts['additional_peers'],
+            [{'network': 'devices', 'gateway': 'fd42:1234:5678:33::1/124', 'host': host}],
+        )
+        projected = files[additive.SHADOW_RULES]
+        boundary = projected.split(' chain tp_boundary {', 1)[1].split('\n }', 1)[0]
+        self.assertIn(
+            f'ip6 daddr {{ {host} }} ct direction reply ct state established '
+            'ct mark & 0xe0000000 == 0xa0000000 return',
+            boundary,
+        )
+        self.assertNotIn(retired, boundary)
+        self.assertEqual(
+            projected.split(' chain tp_transit {', 1)[1].split('\n }', 1)[0],
+            before[additive.SHADOW_RULES].split(' chain tp_transit {', 1)[1].split('\n }', 1)[0],
+        )
+
+    def test_invalid_policy_peers(self) -> None:
+        """Reject unresolved, unreserved, ambiguous and non-host source selectors."""
+        host = 'fd42:1234:5678:16::3'
+        for sources in (
+            [],
+            [host],
+            [host, host],
+            ['192.168.22.50'],
+            ['fd42:1234:5678:16::/64'],
+            [{'network': 'devices'}],
+            [{'group': 'missing'}],
+            ['any'],
+        ):
+            value = translated_site()
+            value['identity']['additive']['nat64_sources'] = sources
+            with self.subTest(sources=sources), self.assertRaises(ReleaseError):
+                render.render(value)
+
+        for invalid in ('fd42:1234:5678:16::1', 'fd42:1234:5678:40::3'):
+            value = translated_site()
+            value['identity']['additive']['nat64_sources'] = [invalid]
+            value['translation']['nat64']['retained_allocations'] = {invalid: '10.250.0.200'}
+            with self.subTest(invalid=invalid), self.assertRaises(ReleaseError):
+                render.render(value)
+
     def test_shadow(self) -> None:
         """Bind the reader independently and keep privileged workers out of shadow."""
         declaration = site()

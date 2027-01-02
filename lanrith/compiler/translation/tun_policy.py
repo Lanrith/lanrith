@@ -480,9 +480,18 @@ def _boundary_rules(compiler: Compiler) -> list[str]:
                 else []
             )
             condition = (' ip6 daddr != { ' + ', '.join(stable) + ' }') if stable else ''
-            # The additive writer can qualify an exact active mapping only.
-            # Its marks never exempt an opportunistic or retired allocation
-            # from the ordinary callback boundary.
+            # A policy-only alias is never eligible for a new callback. Send
+            # only marked replies back through the ordered vetoes and the
+            # writer's two-leg proof. Returning here does not accept traffic.
+            if component['interface'] == 'nat64-internal' and additive.enabled(compiler.value):
+                selected = translation.policy_sources(compiler.value)
+                peers = [host for host in selected if host not in compiler.allocations['active']]
+                if peers:
+                    lines.append(
+                        f'  iifname {device} ip6 daddr {{ {", ".join(peers)} }} '
+                        f'ct direction reply ct state established '
+                        f'ct mark & 0xe0000000 == {additive.DYNAMIC} return'
+                    )
             lines.append(
                 f'  iifname {device} meta nfproto ipv6 ct mark '
                 f'!= {{ {OWNER}, {DIRECTORY} }}{condition} drop'
