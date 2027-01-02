@@ -12,6 +12,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from lanrith.build import assembly as build
+from lanrith.build.finalize_image import verify_policy_access
 from lanrith.compiler.policy.additive import SHADOW_RULES
 from lanrith.contracts.release import release
 from tests.support.credentials.certificates import self_signed_rsa
@@ -117,13 +118,10 @@ def main() -> None:
         roots = list((assembly / 'output').glob(identity['image_id'] + '_1*.root.raw'))
         release.require(len(roots) == 1, 'Policy image has no unique split root filesystem.')
         root = work / 'root'
-        run(
-            'fsck.erofs',
-            '--extract=' + str(root),
-            '--no-preserve-owner',
-            '--no-preserve-perms',
-            str(roots[0]),
-        )
+        # Extract as root with the image's actual owners and modes. A root-only
+        # profile check cannot detect a missing directory search permission.
+        run('fsck.erofs', '--extract=' + str(root), str(roots[0]))
+        verify_policy_access(root)
         verify_profile(root, shadow)
         run(
             sys.executable,

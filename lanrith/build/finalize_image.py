@@ -362,6 +362,15 @@ def _private_policy_files(root: Path) -> None:
         for row in (root / 'etc/group').read_text().splitlines()
         if (fields := row.split(':')) and fields[2:3]
     }
+    directory = root / 'etc/router-policy-agent'
+    if (
+        directory.resolve() != directory
+        or not directory.is_dir()
+        or not groups['router-policy-ipc']
+    ):
+        msg = 'Unsafe policy configuration directory or missing worker group.'
+        raise ValueError(msg)
+
     for relative, group in (
         ('etc/router-policy-agent/reader-v1.json', 'router-policy-reader'),
         ('etc/router-policy-agent/agent-v1.json', 'router-policy-ipc'),
@@ -378,6 +387,36 @@ def _private_policy_files(root: Path) -> None:
             raise ValueError
         os.chown(path, 0, groups[group])
         path.chmod(0o640)
+
+    # The overlay starts root-only. Allow the workers to traverse the directory
+    # after each file has its own reader group, without granting a directory listing.
+    os.chown(directory, 0, groups['router-policy-ipc'])
+    directory.chmod(0o710)
+
+
+def verify_policy_access(root: Path) -> None:
+    """Open the finalized inputs with the packaged checker under the service accounts."""
+    for role in ('reader', 'collector', 'reconcile', 'helper'):
+        user = 'router-policy-' + role
+        checks = [('config', 'agent-v1.json')]
+        if role == 'reader':
+            checks.append(('provider', 'reader-v1.json'))
+        for action, name in checks:
+            subprocess.run(
+                [
+                    '/usr/sbin/chroot',
+                    f'--userspec={user}:router-policy-ipc',
+                    '--groups=router-policy-reader' if role == 'reader' else '--groups=',
+                    str(root),
+                    '/usr/bin/router-policy-check',
+                    action,
+                    '/etc/router-policy-agent/' + name,
+                ],
+                check=True,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                timeout=30,
+            )
 
 
 def finalize_additive(root: Path) -> None:
@@ -442,6 +481,7 @@ def finalize_additive(root: Path) -> None:
     # unexpected inputs and fail the build instead of deleting them.
     preview.parent.rmdir()
     _private_policy_files(root)
+    verify_policy_access(root)
 
 
 def finalize_policy(root: Path) -> None:
