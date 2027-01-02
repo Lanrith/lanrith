@@ -182,6 +182,48 @@ class EvidenceTests(unittest.TestCase):
             facts.corroborate(config, [claim], [row], TIME['utc_ms'])[0]['state'], 'disputed'
         )
 
+    def test_additional_peer(self) -> None:
+        """Require the exact address, link and route without promoting an entire subnet."""
+        config = owner()
+        gateway = 'fd42:1234:5678:33::1'
+        host = 'fd42:1234:5678:33::2'
+        config['additional_peers'] = [
+            {'network': 'devices', 'gateway': gateway + '/124', 'host': host}
+        ]
+        network = links()
+        network['lan.22']['addr_info'].append({'local': gateway})
+        direct = {'dst': 'fd42:1234:5678:33::/124', 'dev': 'lan.22'}
+
+        def peers(rows: list) -> list:
+            names = set(paths.verified(config['topology'], network))
+            view = paths.projection(config, network, routes() | {6: rows}, names, TIME)
+            return [r for r in view['routes'] if r['class'] == 'routed']
+
+        self.assertEqual(
+            peers([direct]), [{'interface': 'lan.22', 'prefix': host + '/128', 'class': 'routed'}]
+        )
+        for changes in (
+            [],
+            [direct, direct],
+            [direct | {'dev': 'lan.1'}],
+            [direct | {'gateway': 'fe80::1'}],
+            [direct | {'flags': ['linkdown']}],
+            [direct | {'nexthops': []}],
+            [direct | {'type': 'blackhole'}],
+            [direct, {'dst': host, 'dev': 'vpn'}],
+        ):
+            with self.subTest(changes=changes):
+                self.assertEqual(peers(changes), [])
+
+        network['lan.22']['addr_info'][-1]['tentative'] = True
+        self.assertEqual(peers([direct]), [])
+        network['lan.22']['addr_info'][-1]['tentative'] = False
+        network['lan.1']['addr_info'].append({'local': host})
+        self.assertEqual(peers([direct]), [])
+        network['lan.1']['addr_info'].pop()
+        network['lan.22']['link'] = 'other'
+        self.assertEqual(peers([direct]), [])
+
     def test_route_evidence(self) -> None:
         """Do not label internal or VPN paths as Internet, even on a private uplink."""
         config = owner()

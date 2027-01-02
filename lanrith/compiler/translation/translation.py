@@ -10,6 +10,7 @@ import re
 from collections.abc import Iterable, Sequence
 
 from lanrith.compiler import intent
+from lanrith.compiler.network import selectors
 from lanrith.compiler.network import uplink as wan_config
 from lanrith.compiler.translation import nat64_allocations, tun_policy
 from lanrith.contracts.release.release import (
@@ -21,6 +22,23 @@ from lanrith.contracts.release.release import (
 )
 
 MAX_RETAINED_RESERVATIONS = 4096
+
+
+def policy_sources(value: dict) -> list[str]:
+    """Select exact peers without activating an owner rule or allocating an alias."""
+    settings = value.get('identity', {}).get('additive', {})
+    if 'nat64_sources' not in settings:
+        return []
+    selected = intent.sequence(settings['nat64_sources'], minimum=1)
+    hosts = selectors.prefixes(value, selected)
+    require(
+        'nat64-internal' in intent.translations(value)
+        and 0 < len(hosts) <= intent.MAX_ENDPOINTS
+        and len(set(hosts)) == len(hosts)
+        and all(p.version == intent.IPV6 and p.prefixlen == p.max_prefixlen for p in hosts),
+        'Policy NAT64 sources require distinct IPv6 hosts and a private translator.',
+    )
+    return [str(p.network_address) for p in sorted(hosts)]
 
 
 def source_identities(value: dict) -> list:
@@ -43,7 +61,8 @@ def allocate(value: dict, retained: dict | None = None) -> dict:
     Existing allocations are private migration state, not owner permission. The
     caller must bind this input to the image provenance. Retired entries remain
     reserved in state and translator maps so the dynamic allocator cannot reuse
-    their addresses. Only active identities are candidates for access policy.
+    their addresses. Only active identities qualify for the ordinary callback
+    boundary. The additive compiler validates any separately selected peers.
     """
     retained = {} if retained is None else retained
     require(isinstance(retained, dict), 'Invalid retained translation allocations.')

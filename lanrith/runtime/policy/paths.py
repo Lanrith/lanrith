@@ -170,6 +170,54 @@ def difference(network: ip.IPv4Network | ip.IPv6Network, exclude: list) -> list:
     return pieces
 
 
+def _additional_peers(config: dict, links: dict, table: list, names: set, protected: list) -> list:
+    """Prove a selected host's exact secondary network and reject intervening routes."""
+    peers = config.get('additional_peers', [])
+    if not peers:
+        return []
+    interfaces = {
+        row['link']['network']: row['link']['interface'] for row in config['topology']['networks']
+    }
+    routes = [
+        (ip.ip_network(row['dst'], strict=False), row) for row in table if row['dst'] != 'default'
+    ]
+    local = {
+        ip.ip_address(entry['local'])
+        for link in links.values()
+        for entry in link.get('addr_info', [])
+        if 'local' in entry
+    }
+    selected = []
+    for peer in peers:
+        gateway = ip.ip_interface(peer['gateway'])
+        protected.append(gateway.network)
+        if peer['network'] not in names:
+            continue
+        interface = interfaces[peer['network']]
+        host = ip.ip_address(peer['host'])
+        matching = [
+            (prefix, row)
+            for prefix, row in routes
+            if prefix.prefixlen >= gateway.network.prefixlen and host in prefix
+        ]
+        if len(matching) != 1:
+            continue
+        prefix, route = matching[0]
+        if (
+            prefix == gateway.network
+            and host not in local
+            and gateway.ip in _usable(links[interface])
+            and route.get('dev') == interface
+            and route.get('type', 'unicast') == 'unicast'
+            and not route.get('flags')
+            and not {'via', 'gateway', 'nexthops', 'nhid', 'encap', 'from'}.intersection(route)
+        ):
+            selected.append(
+                {'interface': interface, 'prefix': str(ip.ip_network(host)), 'class': 'routed'}
+            )
+    return selected
+
+
 def _networks(config: dict, links: dict, tables: dict, names: set) -> tuple:
     selected = []
     protected = [ip.ip_network(item) for item in UNROUTABLE]
@@ -180,6 +228,7 @@ def _networks(config: dict, links: dict, tables: dict, names: set) -> tuple:
             for route in tables[family]
             if route['dst'] != 'default'
         )
+    selected.extend(_additional_peers(config, links, tables[6], names, protected))
     for network in config['topology']['networks']:
         name = network['link']['network']
         if name not in names:

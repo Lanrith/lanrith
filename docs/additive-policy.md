@@ -119,6 +119,32 @@ source address for connections from the reader to the pinned directory
 endpoint. Without this setting the reader uses the outgoing gateway address.
 Check the directory allowlist before switching modes.
 
+### IPv6 peers reaching IPv4 devices
+
+For private NAT64, list any additional IPv6 source hosts under
+`identity.additive.nat64_sources`. Each host needs a fixed alias in the
+private translator's reservations. For example, with an existing group of
+individual IPv6 addresses, add the following to `identity.additive`.
+
+~~~yaml
+nat64_sources:
+  - group: controllers
+~~~
+
+Use the real IPv6 host as the directory peer and the IPv4 device's service
+port in the grant. A reservation alone gives no permission. The compiler
+rejects unreserved hosts and subnet selectors. It leaves unselected retired
+aliases and the dynamic pool outside the additional policy. On a secondary
+on-link subnet, the observer checks the configured gateway, VLAN and direct
+route before reporting the individual peer. A missing or conflicting route
+withdraws that path.
+
+Shadow mode leaves forwarding unchanged. Before enforcement, check both
+directions for explicit denials. A policy-only mapping allows a marked reply
+to reach the normal policy checks. It never opens a new callback.
+
+### Service health and independent replies
+
 The clock observer runs as the chrony account. It passes time measurements
 to `router-policy-facts.service` without sharing the chrony command socket
 with policy workers. If the clock is untrusted, check both observers and
