@@ -11,7 +11,7 @@ import time
 from contextlib import suppress
 from pathlib import Path
 
-from lanrith.runtime.radius import journal, outage
+from lanrith.runtime.radius import journal, links, outage
 from lanrith.runtime.radius.decision import (
     MAX_SESSION_SECONDS,
     MAX_VLAN,
@@ -210,6 +210,8 @@ def main() -> int:
     policy = json.loads(POLICY.read_bytes())
     if action == 'bootstrap':
         journal.bootstrap(policy)
+    elif action == 'links':
+        links.serve(policy['scopes'])
     elif action == 'login':
         _login(policy, arguments)
     else:

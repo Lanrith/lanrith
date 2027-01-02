@@ -67,8 +67,18 @@ restart messages with each actual device. Reserve the configured retry
 budget for the entire exchange. Test malformed replies and loss with
 and without a warm cache.
 
-FreeRADIUS checks the local link, parent and VLAN when deciding a new
-admission. A down or mismatched network blocks a fixed expectation or a
+An Accounting-Response only confirms that FreeRADIUS answered the request.
+Verify that the NAS returns the Access-Accept `Class` value unchanged in
+Start, Interim-Update and Stop, as recommended by
+[RFC 2865 section 5.25](https://www.rfc-editor.org/rfc/rfc2865.html#section-5.25).
+If session updates omit `Class`, ordinary admission still works, but the
+agent cannot use those updates to grant or renew additional access.
+Check attribute presence without recording device identifiers or values.
+
+FreeRADIUS runs in the services network namespace. For each new decision,
+`lanrith-radius-links.service` checks the configured links, parents and VLANs
+in the router's network namespace. Its local socket accepts no query data.
+A missing observation or mismatched link blocks a fixed expectation or a
 configured local default until the mapping returns. A dynamic assignment
 also needs a usable link. A fixed scope without an expectation still
 strips the upstream VLAN. These checks run independently of the firewall
@@ -91,6 +101,18 @@ Disable the legacy `identity.policy` configuration explicitly. Keep
 required denials in ordinary ordered access rules. An explicit catch-all
 deny also prevents a dynamic grant. Only previously unmatched routed
 traffic reaches the additional firewall check.
+
+If the directory permits only the router's dedicated RADIUS service address,
+set `source_service: radius` on the selected directory. This preserves the
+source address for connections from the reader to the pinned directory
+endpoint. Without this setting the reader uses the outgoing gateway address.
+Check the directory allowlist before switching modes.
+
+The clock observer runs as the chrony account. It passes time measurements
+to `router-policy-facts.service` without sharing the chrony command socket
+with policy workers. If the clock is untrusted, check both observers and
+chrony's synchronization status. A running service alone does not establish
+that the reader can reach the provider or that its snapshot is current.
 
 Review any `routing.asymmetric_replies` separately. The legacy policy
 guards these exceptions by default. To retain an independent return

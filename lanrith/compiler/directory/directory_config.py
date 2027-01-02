@@ -41,14 +41,22 @@ def validate(identity: dict) -> None:
         )
         if 'source_service' in directory:
             radius = identity.get('radius', {})
+            policy = identity.get('additive', {})
+            reader = (
+                isinstance(policy, dict)
+                and policy.get('mode') in ('shadow', 'enforce')
+                and policy.get('directory') == name
+            )
             require(
                 directory['source_service'] == 'radius'
                 and isinstance(radius, dict)
                 and radius.get('enabled') is True
                 and isinstance(radius.get('admission'), dict)
-                and radius['admission'].get('directory') == name,
-                'A directory source service must be an enabled RADIUS service using that '
-                'directory.',
+                and (
+                    radius['admission'].get('directory') == name
+                    or (reader and 'scopes' in radius['admission'])
+                ),
+                'A directory source service requires enabled RADIUS and the selected directory.',
             )
         enabled(directory)
         url = urlsplit(text(directory['url']))

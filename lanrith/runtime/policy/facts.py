@@ -16,6 +16,7 @@ from lanrith.runtime.dhcp.kea_observer import unique
 from lanrith.runtime.policy import leases, paths
 
 ROOT = Path('/run/lanrith-policy')
+CLOCK = Path('/run/router-policy-clock/current')
 SITE = Path('/usr/share/lanrith/policy-evidence-v1.json')
 NAS = Path('/run/lanrith-nas/ownership.json')
 MAX_DATA = 16 * 1024 * 1024
@@ -28,6 +29,7 @@ LIMIT = 32768
 IPV6 = 6
 ERRORS = (
     OSError,
+    RecursionError,
     KeyError,
     ValueError,
     IndexError,
@@ -77,15 +79,14 @@ def read_snapshot(path: Path, uid: int) -> dict:
     raise ValueError
 
 
-def publish(name: str, data: dict, group: str | None = None) -> None:
+def publish(target: Path, data: dict, group: str | None = None) -> None:
     """Readers always see a complete old or new observation."""
-    target = ROOT / name
     pending = target.with_suffix('.new')
     pending.unlink(missing_ok=True)
     with pending.open('xb') as stream:
         stream.write(json.dumps(data, sort_keys=True, separators=(',', ':')).encode())
         if group:
-            os.fchown(stream.fileno(), 0, grp.getgrnam(group).gr_gid)
+            os.fchown(stream.fileno(), -1, grp.getgrnam(group).gr_gid)
         os.fchmod(stream.fileno(), 0o640 if group else 0o644)
     pending.replace(target)
 
@@ -109,16 +110,20 @@ def uncertainty(line: str) -> int:
     return math.ceil(1000 * (abs(correction) + delay / 2 + dispersion)) + 1
 
 
-def clock() -> dict:
-    """Consult only the local time daemon and measure observation latency."""
-    start = paths.now()
-    result = {
+def _untrusted() -> dict:
+    return {
         'schema': 1,
         'boot': paths.boot(),
-        'sampled': start,
+        'sampled': paths.now(),
         'synchronized': False,
         'uncertainty_ms': 0,
     }
+
+
+def clock() -> dict:
+    """Consult only the local time daemon and measure observation latency."""
+    result = _untrusted()
+    start = result['sampled']
     try:
         response = subprocess.run(
             ['/usr/bin/chronyc', '-n', '-c', '-h', '/run/chrony/chronyd.sock', 'tracking'],
@@ -137,6 +142,42 @@ def clock() -> dict:
     except ERRORS:
         return result
     return result
+
+
+def _clock_service() -> None:
+    # Only the daemon's own account can use its private command socket.
+    if os.getuid() != pwd.getpwnam('_chrony').pw_uid:
+        raise ValueError
+    while True:
+        publish(CLOCK, clock(), '_chrony')
+        time.sleep(0.2)
+
+
+def clock_proof() -> dict:
+    """Retain the original sampling time so a lost observer cannot refresh trust."""
+    try:
+        proof = read_snapshot(CLOCK, pwd.getpwnam('_chrony').pw_uid)
+        sampled = proof['sampled']
+        if (
+            proof['schema'] == 1
+            and proof['boot'] == paths.boot()
+            and proof['synchronized'] is True
+            and all(
+                type(n) is int and n >= 0
+                for n in (sampled['boot_ms'], sampled['utc_ms'], proof['uncertainty_ms'])
+            )
+            and 0 <= paths.now()['boot_ms'] - sampled['boot_ms'] <= FRESH_MS
+        ):
+            return {
+                'schema': 1,
+                'boot': proof['boot'],
+                'sampled': {'boot_ms': sampled['boot_ms'], 'utc_ms': sampled['utc_ms']},
+                'synchronized': True,
+                'uncertainty_ms': proof['uncertainty_ms'],
+            }
+    except ERRORS:
+        pass
+    return _untrusted()
 
 
 def _assigned() -> dict:
@@ -252,6 +293,10 @@ def collect(config: dict) -> tuple:
 
 def main() -> int:
     """Run one fixed local observation role chosen by the service unit."""
+    if sys.argv[1:] == ['clock']:
+        _clock_service()
+        return 1
+
     config = json.loads(SITE.read_bytes(), object_pairs_hook=unique)
     if sys.argv[1:] == ['leases']:
         leases.serve(config['subnets'])
@@ -263,13 +308,13 @@ def main() -> int:
     while True:
         start = time.monotonic()
         try:
-            proof = clock()
-            publish('clock.json', proof)
+            proof = clock_proof()
+            publish(ROOT / 'clock.json', proof)
             if not proof['synchronized']:
                 raise ValueError
             facts, projection = collect(config)
-            publish('routes.json', projection, 'router-policy-helper')
-            publish('facts.json', facts, 'router-policy-collector')
+            publish(ROOT / 'routes.json', projection, 'router-policy-helper')
+            publish(ROOT / 'facts.json', facts, 'router-policy-collector')
             failures = 0
         except ERRORS:
             for filename in ('facts.json', 'routes.json'):

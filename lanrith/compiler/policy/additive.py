@@ -102,7 +102,7 @@ def _mapping(settings: dict, directory: dict) -> None:
 
 def _reader(settings: dict, directory: dict) -> dict:
     require(
-        not {'mapping', 'search_mode', 'source_service'}.intersection(directory),
+        not {'mapping', 'search_mode'}.intersection(directory),
         'Migrate legacy directory options explicitly to the versioned reader.',
     )
     _mapping(settings, directory)
