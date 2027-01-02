@@ -8,7 +8,7 @@ from lanrith.compiler import render
 from lanrith.compiler.radius import observation, radius
 from lanrith.contracts.release.release import ReleaseError
 from lanrith.runtime.radius.decision import Decision, PortProof, Response, decide, remember
-from tests.support.radius.declarations import scoped
+from tests.support.radius.declarations import declaration, scoped
 
 
 class ScopedAdmissionTests(unittest.TestCase):
@@ -34,6 +34,41 @@ class ScopedAdmissionTests(unittest.TestCase):
         self.assertEqual(
             self.scopes['fixed']['links']['devices'], {'interface': 'lan.22', 'parent': 'lan'}
         )
+
+    def test_accounting_correlation_is_a_nas_capability(self) -> None:
+        """Only explicitly selected senders receive a second correlation field."""
+        site = 'etc/freeradius/3.0/sites-enabled/default'
+        baseline = radius.render(self.value)[site]
+        self.assertNotIn('Tmp-Integer-9 := 1', baseline)
+        for name in ('wired-switch', 'wireless'):
+            with self.subTest(client=name):
+                owner = scoped()
+                client = owner['identity']['radius']['clients'][name]
+                client['accounting_correlation'] = 'class'
+                self.assertEqual(radius.render(render.normalize(owner))[site], baseline)
+
+                client['accounting_correlation'] = 'reply_username'
+                value = render.normalize(owner)
+                generated = radius.render(value)[site]
+                expected = f'if ("%{{client:shortname}}" == "{name}")'
+                self.assertEqual(generated.count(expected), 2)
+                self.assertEqual(generated.count('Tmp-Integer-9 := 1'), 2)
+                self.assertEqual(generated.count('User-Name := "lr1-%{control:Tmp-String-4}"'), 2)
+                self.assertEqual(radius.manifest(value)['scopes'], self.scopes)
+
+    def test_accounting_correlation_rejects_unrecognized_or_legacy_options(self) -> None:
+        """Do not ignore a selected capability or accept a station-only match."""
+        for make, mode in [
+            (declaration, 'reply_username'),
+            (scoped, 'station'),
+            (scoped, ''),
+            (scoped, True),
+            (scoped, None),
+        ]:
+            owner = make()
+            owner['identity']['radius']['clients']['wireless']['accounting_correlation'] = mode
+            with self.subTest(source=make.__name__, mode=mode), self.assertRaises(ReleaseError):
+                render.normalize(owner)
 
     def test_keep_proxy_state_on_the_client_hop(self) -> None:
         """Only the local server needs the sender's ordered Proxy-State attributes."""

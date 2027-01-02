@@ -11,7 +11,7 @@ ACCT_FIELDS = (
     '%{client:shortname}',
     '%{request:Acct-Status-Type}',
     '%l',
-    '%{hex:&request:Class}',
+    '%{control:Tmp-String-5}',
     '%{hex:&request:Acct-Session-Id}',
     '%{control:Tmp-String-2}',
     '%{hex:&request:Calling-Station-Id}',
@@ -66,8 +66,22 @@ def _condition(scope: dict) -> str:
 
 def _select(policy: dict) -> str:
     lines = []
-    for name, scope in policy['scopes'].items():
-        keyword = 'elsif' if lines else 'if'
+    # A Stop can omit the attachment. Select the echo format by authenticated
+    # sender, independently of the SSID or port needed by Start and Interim.
+    for client in policy['clients']:
+        if client.get('accounting_correlation') == 'reply_username':
+            lines.extend(
+                [
+                    f'        if ("%{{client:shortname}}" == "{client["name"]}") {{',
+                    '            update control {',
+                    '                Tmp-Integer-9 := 1',
+                    '            }',
+                    '        }',
+                ]
+            )
+
+    for index, (name, scope) in enumerate(policy['scopes'].items()):
+        keyword = 'elsif' if index else 'if'
         lines.extend(
             [
                 f'        {keyword} ({_condition(scope)}) {{',
@@ -99,15 +113,32 @@ def _listeners(policy: dict) -> str:
 
 
 def _accounting(policy: dict) -> str:
+    # RFC 2865 sections 5.1 and 5.25. Decode the selected echo only. Matching
+    # the hex expansion checks the entire User-Name, including embedded NULs.
+    # The journal also validates the 48 lowercase hex characters of the token.
     return (
         """    accounting {
 """
         + _select(policy)
         + """
+        if (&control:Tmp-Integer-9 == 1) {
+            if (!&request:User-Name[1] &&
+                "%{hex:&request:User-Name}" =~ /^6c72312d([0-9a-f]{96})$/) {
+                update control {
+                    Tmp-String-5 := "%{1}"
+                }
+            }
+        }
+        else {
+            update control {
+                Tmp-String-5 := "%{hex:&request:Class}"
+            }
+        }
         if (!&request:Acct-Status-Type[1] &&
             (&request:Acct-Status-Type == Accounting-On ||
             &request:Acct-Status-Type == Accounting-Off ||
-            (!&request:Class[1] && !&request:Acct-Session-Id[1] &&
+            (&control:Tmp-String-5 && !&request:Class[1] && !&request:Acct-Session-Id[1] &&
+            (!&request:Class || &control:Tmp-String-5 == "%{hex:&request:Class}") &&
             (&request:Acct-Status-Type == Stop ||
             (!&request:Calling-Station-Id[1] && !&request:Event-Timestamp[1] &&
             !&request:Acct-Delay-Time[1] && !&request:Acct-Session-Time[1] &&
@@ -160,6 +191,11 @@ def _result() -> str:
         }
         update reply {
             Class := "%{control:Tmp-String-4}"
+        }
+        if (&control:Tmp-Integer-9 == 1) {
+            update reply {
+                User-Name := "lr1-%{control:Tmp-String-4}"
+            }
         }
         if (&control:Tmp-Integer-2 > 0) {
             update reply {
