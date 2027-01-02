@@ -16,18 +16,18 @@
     "router-policy-agent": {
       "files": {
         "THIRD-PARTY-NOTICES": "0df5220caf743ad683903cbfc3d3c1df23819ac2b81d7ed163b6fa343e0ead62",
-        "component-release.json": "1fc4fb93264c88cce69aad140f701a4254d57b0aa94731ddd4162c4041493064",
-        "router-policy-collector_0.1.27_amd64.deb": "ef732ec8baefd8a477c72b374f3a81e4085a17421e7b12be012cbbbfa888e2d0",
-        "router-policy-helper_0.1.27_amd64.deb": "716448cff8e3288a04edd8b61637cf408ca056f86a5489e15159980fe97c772a",
-        "router-policy-reader_0.1.27_amd64.deb": "26a892e47f2ce37dd4bf69824b1ea0463332107d96e80f412b87fe782843f3ed",
-        "sbom.cdx.json": "9958461cea05172fcb9b2d1a5eb0c49e15ad3d41de5599d22883c5b4094c5616",
-        "security.txt": "e53f0f3ff80545760a87106dac1219d88550f2b48b35e88b432aa1b88be1bdf5",
-        "update-record.json": "5374583a1653de703ee0fcddf675b45cb8f97ae236f67256441d514cc2822baa"
+        "component-release.json": "4b4010428b39a3d9707ff783a46dea8bd0ad8433ba3a33ad8b3356bb4bbf2e32",
+        "router-policy-collector_0.1.28_amd64.deb": "f321f02e952c72d8c1cc0f1ed6ec233e1054ebc7f8f7b0d5f3aacd2628c3d552",
+        "router-policy-helper_0.1.28_amd64.deb": "22be9796ee9402f20d202efc7bb6ad7cfd9d01d8c4a121fd93962ab3eedfae5e",
+        "router-policy-reader_0.1.28_amd64.deb": "b0b439ce11b2b11fdf60dffa936791feee386e931b5a731bc067fb6b1e4cc866",
+        "sbom.cdx.json": "2e9949eead88af50340781bf4b56a03119b6e93131b64b497f1fa34f8b8bc323",
+        "security.txt": "73fe1eece5c3466c2ae28f7d83b1722943a5d3500f204561e6043a804c138bc3",
+        "update-record.json": "dff6bf694f735c778945485536a2b3f747ea1037ceadb914e3a3635970770f82"
       },
       "repository": "Lanrith/router-policy-agent",
-      "source_commit": "a5e9993182d14766cb6523612b92fac185e8eb93",
-      "tag": "v0.1.27",
-      "workflow_commit": "a5e9993182d14766cb6523612b92fac185e8eb93"
+      "source_commit": "6d7d91254534a3d12b7c791b62f280f7bd5aaa44",
+      "tag": "v0.1.28",
+      "workflow_commit": "6d7d91254534a3d12b7c791b62f280f7bd5aaa44"
     }
   },
   "custom_package_inputs": {
