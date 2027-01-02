@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from lanrith.runtime.radius import journal, links, outage
+from lanrith.runtime.radius import admission, journal, links, outage
 from lanrith.runtime.radius.decision import Decision, Response
 
 
@@ -28,7 +28,7 @@ class ReceiptTests(unittest.TestCase):
             'on_upstream_reject': 'reject',
             'outage_cache': True,
         }
-        self.link = self.enterContext(patch.object(links, '_version', return_value='2/3'))
+        self.link = self.enterContext(patch.object(links, '_read', return_value={'devices': '2/3'}))
         self.scope['links'] = {'devices': {'interface': 'lan.22', 'parent': 'lan'}}
         for name in ['ready', 'cache-ready']:
             (self.root / name).write_bytes(journal.READY)
@@ -52,6 +52,28 @@ class ReceiptTests(unittest.TestCase):
             frame = json.loads((self.root / name).read_bytes())
             self.assertEqual(frame['event']['admission']['id'], token)
             self.assertEqual(frame['cursor'], int(token[:16], 16))
+
+    def test_accounting_requires_the_admission_class(self) -> None:
+        """An acknowledged interim with a matching station and session still needs Class."""
+        token = journal.append('lab', {'admission': {'id': 'b' * 32}}, 1_000)
+        path = self.root / 'events'
+        initial = path.read_bytes()
+        station = b'02-11-22-33-44-55'.hex()
+        fields = ['1234', 'port', station, b'22'.hex(), '61', '0', '60', '192.0.2.3', '']
+
+        def interim(echo: str) -> None:
+            values = ['lab', 'Interim-Update', '61', echo, *fields]
+            with patch('sys.argv', ['radius-admission', 'account', *('x' + v for v in values)]):
+                self.assertEqual(admission.main(), 0)
+
+        interim('')
+        interim(token.encode().hex()[:-2])
+        self.assertEqual(path.read_bytes(), initial)
+
+        interim(token.encode().hex())
+        frame = json.loads(path.read_bytes()[len(initial) :])
+        self.assertEqual(frame['event']['interim']['admission_id'], token)
+        self.assertEqual(frame['cursor'], 2)
 
     def test_stalled_journal(self) -> None:
         """Keep the admission cache independent and never heal a gap implicitly."""
@@ -107,16 +129,16 @@ class ReceiptTests(unittest.TestCase):
         """Evict under the original cache key and validate again at reply time."""
         for version in ['', '2/4']:
             with self.subTest(version=version):
-                self.link.return_value = '2/3'
+                self.link.return_value = {'devices': '2/3'}
                 self.resolve(Response('accept', 22))
                 _, hit = self.resolve(Response('timeout'))
                 self.assertTrue(hit.valid())
 
-                self.link.return_value = version
+                self.link.return_value = {'devices': version} if version else {}
                 self.assertFalse(hit.valid())
                 self.assertEqual(self.resolve(Response('timeout')), (Decision(), None))
 
-                self.link.return_value = '2/3'
+                self.link.return_value = {'devices': '2/3'}
                 self.assertEqual(self.resolve(Response('timeout')), (Decision(), None))
 
     def test_ambiguous_result_evicts(self) -> None:

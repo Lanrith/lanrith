@@ -1,4 +1,4 @@
-"""Give the optional outage cache a read-only measure of upstream silence."""
+"""Expose host link state and optional upstream counters to isolated FreeRADIUS."""
 
 import ipaddress
 
@@ -6,6 +6,8 @@ from lanrith.compiler.radius import scopes
 
 SOCKET = 'lanrith-radius-replies.socket'
 SERVICE = 'lanrith-radius-replies@.service'
+LINK_SOCKET = 'lanrith-radius-links.socket'
+LINK_SERVICE = 'lanrith-radius-links.service'
 UNITS = 'usr/lib/systemd/system/'
 
 
@@ -28,9 +30,30 @@ def counter(value: dict) -> list[str]:
 
 
 def units(*, cache: bool) -> dict:
-    """Serve one fixed counter and accept no arguments or input from the proxy."""
-    if not cache:
-        return {}
+    """Answer from the routing namespace without giving the proxy access to it."""
+    return {
+        UNITS + LINK_SOCKET: (
+            '[Unit]\nDescription=Local RADIUS link observation\n'
+            '[Socket]\nListenStream=/run/lanrith-radius-links.sock\n'
+            'SocketUser=root\nSocketGroup=freerad\nSocketMode=0660\nBacklog=64\n'
+        ),
+        UNITS + LINK_SERVICE: (
+            '[Unit]\nDescription=Check configured RADIUS links on the router\n'
+            f'Requires={LINK_SOCKET}\nAfter={LINK_SOCKET}\n'
+            '[Service]\nType=exec\nDynamicUser=yes\n'
+            'ExecStart=/usr/lib/lanrith/radius-admission links\n'
+            'CapabilityBoundingSet=\nNoNewPrivileges=yes\nRestrictNamespaces=yes\n'
+            'RestrictAddressFamilies=AF_INET AF_UNIX\nIPAddressDeny=any\n'
+            'PrivateDevices=yes\nPrivateTmp=yes\nProtectSystem=strict\nProtectHome=yes\n'
+            'ProtectKernelModules=yes\nProtectKernelTunables=yes\nProtectControlGroups=yes\n'
+            'Restart=on-failure\nRestartSec=1s\nTimeoutStopSec=1s\n'
+            'TasksMax=2\nMemoryMax=64M\nLimitCORE=0\n'
+        ),
+        **(_counter_units() if cache else {}),
+    }
+
+
+def _counter_units() -> dict:
     return {
         UNITS + SOCKET: (
             '[Unit]\nDescription=Local RADIUS reply counter\n'
@@ -53,5 +76,6 @@ def units(*, cache: bool) -> dict:
 
 
 def dependency(*, cache: bool) -> str:
-    """Keep the counter optional for independent authentication and accounting."""
-    return f'[Unit]\nWants={SOCKET}\nAfter={SOCKET}\n' if cache else ''
+    """Warm the link observer without coupling the lifetime of FreeRADIUS to it."""
+    observers = f'{LINK_SERVICE} {SOCKET}' if cache else LINK_SERVICE
+    return f'[Unit]\nWants={observers}\nAfter={observers}\n'

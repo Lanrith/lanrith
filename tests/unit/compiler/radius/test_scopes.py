@@ -230,6 +230,17 @@ class ScopedAdmissionTests(unittest.TestCase):
         files = radius.render(normal)
 
         self.assertEqual(observation.counter(normal), [])
+        service = files[observation.UNITS + observation.LINK_SERVICE]
+        socket = files[observation.UNITS + observation.LINK_SOCKET]
+        proxy = files['etc/systemd/system/freeradius.service.d/65-lanrith-scopes.conf']
+        self.assertIn('Wants=' + observation.LINK_SERVICE, proxy)
+        self.assertIn('After=' + observation.LINK_SERVICE, proxy)
+        self.assertNotIn('NetworkNamespacePath=', service)
+        self.assertIn('DynamicUser=yes', service)
+        self.assertIn('CapabilityBoundingSet=\n', service)
+        self.assertIn('IPAddressDeny=any', service)
+        self.assertIn('SocketGroup=freerad', socket)
+        self.assertIn('SocketMode=0660', socket)
         self.assertNotIn(observation.UNITS + observation.SERVICE, files)
         self.assertNotIn(observation.UNITS + observation.SOCKET, files)
         self.assertNotIn('Tmp-Integer-8 := 1', files['etc/freeradius/3.0/sites-enabled/default'])

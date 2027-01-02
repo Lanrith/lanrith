@@ -200,6 +200,55 @@ class AdditiveTests(unittest.TestCase):
             any(name.startswith('etc/systemd/system/lanrith-policy-') for name in files)
         )
 
+    def test_directory_source_is_an_explicit_transport_choice(self) -> None:
+        """Retain a pinned source without changing the proxy or directory identity."""
+        for family, address, gateway, source in (
+            ('ip', '192.168.10.30', '192.168.10.1', '10.255.254.30'),
+            ('ip6', 'fd42:1234:5678:10::30', 'fd42:1234:5678:10::1', 'fd42:1234:5678:fe02::30'),
+        ):
+            value = site()
+            directory = value['identity']['directories']['directory']
+            directory.update(url='ldap+starttls://ldap.example.test', addresses=[address])
+            original = render.render(value)
+            directory['source_service'] = 'radius'
+            dedicated = render.render(value)
+
+            self.assertNotIn('chain directory_source', original['etc/nftables.conf'])
+            self.assertEqual(original[READER], dedicated[READER])
+            proxy = 'usr/share/lanrith/radius.json'
+            self.assertEqual(original[proxy], dedicated[proxy])
+            self.assertEqual(
+                [
+                    s.strip()
+                    for s in dedicated['etc/nftables.conf'].splitlines()
+                    if 'meta iif 0' in s
+                ],
+                [
+                    (
+                        'meta iif 0 meta skuid "router-policy-reader" '
+                        f'oifname "lan.1" {family} saddr {{ {gateway} }} '
+                        f'{family} daddr {address} tcp dport 389 snat {family} to {source}'
+                    )
+                ],
+            )
+
+            value['identity']['additive'] = {'mode': 'disabled'}
+            with self.assertRaisesRegex(ReleaseError, 'directory source service'):
+                render.render(value)
+
+    def test_clock_access(self) -> None:
+        """Query the private command socket as the daemon user without capabilities."""
+        files = render.render(site())
+        observer = files[UNITS + 'router-policy-clock.service']
+        facts = files[UNITS + 'router-policy-facts.service']
+
+        self.assertIn('Wants=router-policy-clock.service', facts)
+        self.assertIn('User=_chrony\nGroup=_chrony', observer)
+        self.assertIn('ReadWritePaths=-/run/chrony\n', observer)
+        self.assertIn('RestrictAddressFamilies=AF_UNIX\n', observer)
+        self.assertIn('CapabilityBoundingSet=\n', observer)
+        self.assertIn('CapabilityBoundingSet=\n', facts)
+
     def test_enforce(self) -> None:
         """Keep signed credentials stable while qualifying an exact migration."""
         value = site()

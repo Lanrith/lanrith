@@ -1,9 +1,14 @@
-"""Check local network mappings as the unprivileged FreeRADIUS account."""
+"""Check configured links in the routing namespace for the isolated RADIUS service."""
 
 import errno
 import fcntl
+import json
+import os
+import re
 import socket
 import struct
+import time
+from contextlib import suppress
 
 # The Linux ifreq and vlan_ioctl_args layouts on the amd64 image. Only
 # getters are used. No route socket, capabilities or policy agent required.
@@ -15,6 +20,9 @@ GET_VID = 9
 IFF_UP = 0x1
 IFF_RUNNING = 0x40
 ACTIVE = IFF_UP | IFF_RUNNING
+SOCKET = '/run/lanrith-radius-links.sock'
+MAX_REPLY = 16384
+TIMEOUT = 0.75
 
 
 def _active(channel: socket.socket, name: str) -> int:
@@ -62,22 +70,60 @@ def _version(channel: socket.socket, mapping: dict, vlan: int) -> str:
     return f'{lower}/{index}'
 
 
-def current(scope: dict) -> dict:
-    """Keep only the network names that still resolve to this attachment."""
-    networks = {}
+def _versions(mappings: dict) -> dict:
     versions = {}
-    try:
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as channel:
-            for name, vlan in scope['networks'].items():
-                try:
-                    version = _version(channel, scope['links'][name], vlan)
-                except (KeyError, OSError, TypeError, ValueError):
-                    continue
-
-                if version:
-                    networks[name] = vlan
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as channel:
+        for name, (mapping, vlan) in mappings.items():
+            with suppress(OSError):
+                if version := _version(channel, mapping, vlan):
                     versions[name] = version
-    except OSError:
-        networks.clear()
-        versions.clear()
+    return versions
+
+
+def serve(scopes: dict) -> None:
+    """Only sample the signed mappings, once per connection. Never read a request."""
+    if os.getenv('LISTEN_PID') != str(os.getpid()) or os.getenv('LISTEN_FDS') != '1':
+        raise ValueError
+    mappings = {
+        name: (scope['links'][name], vlan)
+        for scope in scopes.values()
+        for name, vlan in scope['networks'].items()
+    }
+    with socket.socket(fileno=3) as listener:
+        while True:
+            client, _ = listener.accept()
+            with client, suppress(OSError):
+                client.settimeout(TIMEOUT)
+                client.sendall(json.dumps(_versions(mappings)).encode())
+
+
+def _read() -> dict:
+    deadline = time.clock_gettime(time.CLOCK_BOOTTIME) + TIMEOUT
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as channel:
+        channel.settimeout(TIMEOUT)
+        channel.connect(SOCKET)
+        credentials = channel.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12)
+        if struct.unpack('3i', credentials)[1] != 0:
+            raise ValueError
+        with channel.makefile('rb') as stream:
+            data = stream.read(MAX_REPLY + 1)
+        if len(data) > MAX_REPLY or time.clock_gettime(time.CLOCK_BOOTTIME) > deadline:
+            raise ValueError
+
+    versions = json.loads(data)
+    if not isinstance(versions, dict) or not all(
+        re.fullmatch(r'[1-9][0-9]{0,9}/[1-9][0-9]{0,9}', v) for v in versions.values()
+    ):
+        raise ValueError
+    return versions
+
+
+def current(scope: dict) -> dict:
+    """Keep only this attachment's networks with a fresh, host-verified link."""
+    try:
+        observed = _read()
+    except (OSError, ValueError, TypeError, RecursionError):
+        observed = {}
+    networks = {name: vlan for name, vlan in scope['networks'].items() if name in observed}
+    versions = {name: observed[name] for name in networks}
     return {**scope, 'networks': networks, 'versions': versions}

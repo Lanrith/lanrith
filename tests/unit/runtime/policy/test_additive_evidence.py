@@ -74,6 +74,41 @@ class EvidenceTests(unittest.TestCase):
             with self.subTest(line=line), self.assertRaises(ValueError):
                 facts.uncertainty(line)
 
+    def test_clock_provenance(self) -> None:
+        """Do not refresh stale samples or reuse observations from an earlier boot."""
+        source = {
+            'schema': 1,
+            'synchronized': True,
+            'boot': 'current',
+            'sampled': TIME,
+            'uncertainty_ms': 14,
+        }
+        with (
+            patch.object(facts.pwd, 'getpwnam') as identity,
+            patch.object(paths, 'boot', return_value='current'),
+            patch.object(paths, 'now', return_value={**TIME, 'boot_ms': 5200}),
+            patch.object(facts, 'read_snapshot', return_value=source) as read,
+        ):
+            identity.return_value.pw_uid = 100
+            self.assertEqual(facts.clock_proof(), source)
+            read.assert_called_once_with(facts.CLOCK, 100)
+            identity.assert_called_once_with('_chrony')
+
+            for change in (
+                {'synchronized': False},
+                {'boot': 'old'},
+                {'uncertainty_ms': -1},
+                {'sampled': {**TIME, 'utc_ms': False}},
+                {'sampled': {**TIME, 'boot_ms': 5201}},
+                {'sampled': {**TIME, 'boot_ms': 3199}},
+            ):
+                read.return_value = {**source, **change}
+                with self.subTest(change=change):
+                    self.assertFalse(facts.clock_proof()['synchronized'])
+
+            read.side_effect = FileNotFoundError
+            self.assertFalse(facts.clock_proof()['synchronized'])
+
     def test_lease(self) -> None:
         """Check complete, consistent leases with strict original expiration."""
 

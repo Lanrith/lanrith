@@ -9,12 +9,13 @@ OWNER = 'router-policy-reconcile'
 COLLECTOR = 'router-policy-collector'
 HELPER = 'router-policy-helper'
 FACTS = 'router-policy-facts'
+CLOCK = 'router-policy-clock'
 INSTALL = 'router-policy-extension'
 
 
 def services(mode: str) -> list[str]:
     """Report worker health separately from independent system readiness."""
-    names = [READER, COLLECTOR, OWNER, FACTS]
+    names = [READER, COLLECTOR, OWNER, FACTS, CLOCK]
     if mode == 'enforce':
         names.extend([INSTALL, HELPER])
     return [name + '.service' for name in names]
@@ -127,8 +128,19 @@ def render(value: dict, mode: str, directory: dict) -> dict:
                 else f'InaccessiblePaths=-{STATE} -/run/router-policy-helper\n'
             ),
         ),
+        CLOCK + '.service': (
+            '[Unit]\nDescription=Sample the local chrony tracking state\n'
+            'After=chrony.service\nStartLimitIntervalSec=0\n'
+            '[Service]\nType=exec\nUser=_chrony\nGroup=_chrony\n'
+            'ExecStart=/usr/lib/lanrith/policy-facts clock\n'
+            'RuntimeDirectory=router-policy-clock\nRuntimeDirectoryMode=0750\n'
+            'ReadWritePaths=-/run/chrony\nRestart=on-failure\nRestartSec=2s\n'
+            'InaccessiblePaths=-/var/lib/lanrith -/run/lanrith-radius -/etc/router-policy-agent\n'
+            + _restrictions('AF_UNIX')
+        ),
         FACTS + '.service': (
             '[Unit]\nDescription=Read local routing, time and ownership evidence\n'
+            f'Wants={CLOCK}.service\n'
             'After=local-fs.target systemd-networkd.service\nStartLimitIntervalSec=0\n'
             '[Service]\nType=exec\nUser=root\n'
             'SupplementaryGroups=_chrony router-policy-leases router-policy-helper '

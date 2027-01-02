@@ -137,6 +137,55 @@ class CompiledRuntimeTests(unittest.TestCase):
             self.assertIn('usr/share/lanrith/nat46.json', files)
             self.assertIn('usr/share/lanrith/nat64.json', files)
 
+    def test_additive_workers_can_traverse_only_their_final_configuration(self) -> None:
+        """Keep the build overlay private, then give workers search access without listing."""
+        with tempfile.TemporaryDirectory() as temporary:
+            secret = Path(temporary)
+            self_signed_rsa(secret / 'test.key', secret / 'test.crt', common_name='test')
+            root = secret / 'image'
+            config.write(policy_image.declaration(secret), root)
+            directory = root / 'etc/router-policy-agent'
+            self.assertEqual(directory.stat().st_mode & 0o777, 0o700)
+            (directory / 'profile-v1.json').write_text('{}')
+            (root / 'etc/group').write_text(
+                'router-policy-ipc:x:101:\n'
+                'router-policy-reader:x:102:\n'
+                'router-policy-helper:x:103:\n'
+            )
+
+            with (
+                patch.object(finalize_image, '_policy_capability'),
+                patch.object(finalize_image, '_directory_authorities'),
+                patch.object(os, 'chown') as assign,
+                patch.object(subprocess, 'run') as run,
+            ):
+                finalize_image.finalize_additive(root)
+
+            self.assertEqual(directory.stat().st_mode & 0o777, 0o710)
+            assign.assert_any_call(directory, 0, 101)
+            for path, group in (
+                (directory / 'agent-v1.json', 101),
+                (directory / 'reader-v1.json', 102),
+                (directory / 'profile-v1.json', 103),
+                (root / 'etc/nftables.conf', 103),
+            ):
+                self.assertEqual(path.stat().st_mode & 0o777, 0o640)
+                assign.assert_any_call(path, 0, group)
+
+            commands = [call.args[0] for call in run.call_args_list]
+            checks = {
+                (args[1], args[-2], Path(args[-1]).name)
+                for args in commands
+                if '/usr/bin/router-policy-check' in args
+            }
+            for role in ('reader', 'collector', 'reconcile', 'helper'):
+                identity = f'--userspec=router-policy-{role}:router-policy-ipc'
+                self.assertIn((identity, 'config', 'agent-v1.json'), checks)
+            self.assertIn(
+                ('--userspec=router-policy-reader:router-policy-ipc', 'provider', 'reader-v1.json'),
+                checks,
+            )
+
     def test_only_consumed_additive_inputs_leave_the_image(self) -> None:
         """Remove the empty build directory and fail closed on an unexpected input."""
         for name in ('additive-shadow.nft', 'additive-preview.json', 'unexpected'):
